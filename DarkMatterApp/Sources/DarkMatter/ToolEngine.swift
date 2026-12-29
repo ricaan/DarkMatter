@@ -18,6 +18,33 @@ struct ToolExecutionResult {
     var errorText: String? = nil
 }
 
+enum ActiveSubprocessRegistry {
+    private static let lock = NSLock()
+    private static var active: [ObjectIdentifier: Process] = [:]
+
+    static func register(_ proc: Process) {
+        lock.lock()
+        active[ObjectIdentifier(proc)] = proc
+        lock.unlock()
+    }
+
+    static func unregister(_ proc: Process) {
+        lock.lock()
+        active.removeValue(forKey: ObjectIdentifier(proc))
+        lock.unlock()
+    }
+
+    static func terminateAll() {
+        lock.lock()
+        let procs = Array(active.values)
+        active.removeAll()
+        lock.unlock()
+        for proc in procs where proc.isRunning {
+            EngineManager.terminateProcessTree(rootPID: proc.processIdentifier, graceSeconds: 0.5)
+        }
+    }
+}
+
 enum ToolEngine {
     static let skipDirs: Set<String> = [
         ".git", ".hg", ".svn", "node_modules", "__pycache__", ".pytest_cache",
@@ -402,6 +429,7 @@ enum ToolEngine {
                 let start = Date()
                 do {
                     try proc.run()
+                    ActiveSubprocessRegistry.register(proc)
                 } catch {
                     cont.resume(returning: err("Failed to start command: \(error.localizedDescription)"))
                     return
@@ -410,10 +438,12 @@ enum ToolEngine {
                 let sem = DispatchSemaphore(value: 0)
                 proc.terminationHandler = { _ in sem.signal() }
                 if sem.wait(timeout: .now() + .seconds(timeout)) == .timedOut {
-                    proc.terminate()
+                    EngineManager.terminateProcessTree(rootPID: proc.processIdentifier, graceSeconds: 0.5)
+                    ActiveSubprocessRegistry.unregister(proc)
                     cont.resume(returning: err("Command timed out after \(timeout)s: \(command)"))
                     return
                 }
+                ActiveSubprocessRegistry.unregister(proc)
 
                 let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
                 let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
@@ -806,7 +836,10 @@ enum ToolEngine {
                     proc.standardOutput = Pipe()
                 }
                 proc.standardError = Pipe()
-                do { try proc.run() } catch {
+                do {
+                    try proc.run()
+                    ActiveSubprocessRegistry.register(proc)
+                } catch {
                     try? handle?.close()
                     cont.resume(returning: false)
                     return
@@ -814,11 +847,13 @@ enum ToolEngine {
                 let sem = DispatchSemaphore(value: 0)
                 proc.terminationHandler = { _ in sem.signal() }
                 if sem.wait(timeout: .now() + .seconds(timeout)) == .timedOut {
-                    proc.terminate()
+                    EngineManager.terminateProcessTree(rootPID: proc.processIdentifier, graceSeconds: 0.5)
+                    ActiveSubprocessRegistry.unregister(proc)
                     try? handle?.close()
                     cont.resume(returning: false)
                     return
                 }
+                ActiveSubprocessRegistry.unregister(proc)
                 try? handle?.close()
                 cont.resume(returning: proc.terminationStatus == 0)
             }

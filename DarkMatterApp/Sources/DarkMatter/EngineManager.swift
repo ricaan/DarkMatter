@@ -2,12 +2,13 @@ import Foundation
 
 @MainActor
 final class EngineManager: ObservableObject {
-    static let splashSupportDir = FileManager.default.homeDirectoryForCurrentUser
+    nonisolated static let splashSupportDir = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Splash")
     static let sharedModelsDir = splashSupportDir.appendingPathComponent("models")
     static let hfCacheDir = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".cache/huggingface/hub")
     static let packagedSplashRoot = URL(fileURLWithPath: "/Applications/Splash.app/Contents/Resources/splash")
+    nonisolated static let enginePIDFile = splashSupportDir.appendingPathComponent("DarkMatter/engine.pid")
 
     @Published var splashURL: String = "http://127.0.0.1:8000"
     @Published var isConnected: Bool = false
@@ -24,6 +25,7 @@ final class EngineManager: ObservableObject {
     private var process: Process?
     private var outputPipe: Pipe?
     private var pollTimer: Timer?
+    private var activePort: Int = 8000
 
     var runtimeAvailable: Bool {
         let py = Self.packagedSplashRoot.appendingPathComponent("python/bin/python3")
@@ -33,6 +35,7 @@ final class EngineManager: ObservableObject {
     }
 
     init() {
+        Self.cleanupStaleEnginePIDFile()
         refreshSharedModels()
         refreshDiskSpace()
         Task { await probe() }
@@ -44,8 +47,15 @@ final class EngineManager: ObservableObject {
     }
 
     func shutdown() {
+        shutdownSync()
+    }
+
+    /// Synchronously stops any Splash engine tree launched by DarkMatter so port 8000 is always freed on quit.
+    func shutdownSync() {
         pollTimer?.invalidate()
+        pollTimer = nil
         stopEngine()
+        Self.cleanupStaleEnginePIDFile()
     }
 
     func refreshDiskSpace() {
@@ -76,7 +86,11 @@ final class EngineManager: ObservableObject {
             isConnected = true
             liveModels = items.compactMap { m in
                 guard let id = m["id"] as? String else { return nil }
-                return LiveModelInfo(id: id, maxModelLen: m["max_model_len"] as? Int)
+                return LiveModelInfo(
+                    id: id,
+                    maxModelLen: m["max_model_len"] as? Int,
+                    vision: (m["vision"] as? Bool) ?? false
+                )
             }
             // Pull live memory pressure & cache hit rate from /status for M4 16GB visibility
             if let stURL = URL(string: "\(base)/status") {
@@ -233,6 +247,7 @@ final class EngineManager: ObservableObject {
             }
         }
         proc.terminationHandler = { [weak self] p in
+            Self.removePIDFile(matching: p.processIdentifier)
             Task { @MainActor in
                 self?.managedRunning = false
                 self?.appendLog("[engine exited with status \(p.terminationStatus)]")
@@ -244,7 +259,9 @@ final class EngineManager: ObservableObject {
         do {
             try proc.run()
             process = proc
+            activePort = port
             managedRunning = true
+            Self.writePIDFile(pid: proc.processIdentifier, port: port)
         } catch {
             lastError = "Failed to launch engine: \(error.localizedDescription)"
             managedRunning = false
@@ -253,12 +270,127 @@ final class EngineManager: ObservableObject {
 
     func stopEngine() {
         outputPipe?.fileHandleForReading.readabilityHandler = nil
-        if let proc = process, proc.isRunning {
-            proc.terminate()
+        outputPipe = nil
+        if let proc = process {
+            let pid = proc.processIdentifier
+            let port = activePort
+            process = nil
+            if proc.isRunning || Self.isPIDAlive(pid) {
+                Self.terminateProcessTree(rootPID: pid, graceSeconds: 1.5)
+            }
+            Self.removePIDFile(matching: pid)
+            Self.removeStaleServeLock(port: port, ownedBy: pid)
         }
-        process = nil
         managedRunning = false
         activeManagedModel = ""
+        isConnected = false
+        liveModels = []
+    }
+
+    // MARK: - Guaranteed Process-Tree Cleanup
+
+    nonisolated static func childPIDs(of pid: pid_t) -> [pid_t] {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        proc.arguments = ["-P", "\(pid)"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+        do { try proc.run() } catch { return [] }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        let text = String(decoding: data, as: UTF8.self)
+        return text.split(whereSeparator: { $0.isWhitespace }).compactMap { pid_t($0) }
+    }
+
+    nonisolated static func collectDescendants(of pid: pid_t, visited: inout Set<pid_t>) -> [pid_t] {
+        guard visited.insert(pid).inserted else { return [] }
+        var result: [pid_t] = []
+        for child in childPIDs(of: pid) {
+            result.append(contentsOf: collectDescendants(of: child, visited: &visited))
+        }
+        result.append(pid) // bottom-up: children before parent
+        return result
+    }
+
+    nonisolated static func isPIDAlive(_ pid: pid_t) -> Bool {
+        kill(pid, 0) == 0
+    }
+
+    nonisolated static func terminateProcessTree(rootPID: pid_t, graceSeconds: Double = 1.5) {
+        guard rootPID > 1 else { return }
+        var visited = Set<pid_t>()
+        let pids = collectDescendants(of: rootPID, visited: &visited)
+        for pid in pids { kill(pid, SIGTERM) }
+
+        let deadline = Date().addingTimeInterval(graceSeconds)
+        while Date() < deadline {
+            if pids.allSatisfy({ !isPIDAlive($0) }) { return }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        // Re-scan in case a child spawned a helper during shutdown, then force-kill.
+        var finalVisited = Set<pid_t>()
+        let survivors = Set(pids).union(collectDescendants(of: rootPID, visited: &finalVisited))
+        for pid in survivors where isPIDAlive(pid) {
+            kill(pid, SIGKILL)
+        }
+    }
+
+    private nonisolated static func commandLine(of pid: pid_t) -> String {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
+        proc.arguments = ["-p", "\(pid)", "-o", "command="]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+        do { try proc.run() } catch { return "" }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private nonisolated static func writePIDFile(pid: pid_t, port: Int) {
+        try? FileManager.default.createDirectory(at: enginePIDFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let payload: [String: Any] = ["pid": Int(pid), "port": port]
+        if let data = try? JSONSerialization.data(withJSONObject: payload) {
+            try? data.write(to: enginePIDFile)
+        }
+    }
+
+    private nonisolated static func removePIDFile(matching pid: pid_t) {
+        guard let data = try? Data(contentsOf: enginePIDFile),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let saved = obj["pid"] as? Int, saved == Int(pid) else { return }
+        try? FileManager.default.removeItem(at: enginePIDFile)
+    }
+
+    /// Cleans up an orphaned Splash process left behind only if a previous DarkMatter crashed or was force-quit.
+    private nonisolated static func cleanupStaleEnginePIDFile() {
+        guard let data = try? Data(contentsOf: enginePIDFile),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let savedPID = obj["pid"] as? Int else { return }
+        let pid = pid_t(savedPID)
+        let port = (obj["port"] as? Int) ?? 8000
+        if isPIDAlive(pid) {
+            let cmd = commandLine(of: pid)
+            if cmd.contains("launcher.py") || cmd.contains("server.server") || cmd.contains("engine/splash") {
+                terminateProcessTree(rootPID: pid, graceSeconds: 1.0)
+                removeStaleServeLock(port: port, ownedBy: pid)
+            }
+        }
+        try? FileManager.default.removeItem(at: enginePIDFile)
+    }
+
+    private nonisolated static func removeStaleServeLock(port: Int, ownedBy pid: pid_t) {
+        let runtimeDir = splashSupportDir.appendingPathComponent("runtime")
+        let lockFile = runtimeDir.appendingPathComponent("serve-\(port).lock")
+        let jsonFile = runtimeDir.appendingPathComponent("serve-\(port).json")
+        if let data = try? Data(contentsOf: lockFile),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let lockPID = obj["pid"] as? Int, lockPID == Int(pid) {
+            try? FileManager.default.removeItem(at: lockFile)
+            try? FileManager.default.removeItem(at: jsonFile)
+        }
     }
 
     /// Switches directly to `modelId` from the main chat window (restarting the managed engine if needed).

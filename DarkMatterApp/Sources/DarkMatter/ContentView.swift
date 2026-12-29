@@ -1,30 +1,104 @@
 import AppKit
 import SwiftUI
 
+private enum AppearancePreference: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: return L10n.t("System", "Sistema")
+        case .light: return L10n.t("Light", "Claro")
+        case .dark: return L10n.t("Dark", "Oscuro")
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
 struct ContentView: View {
     @ObservedObject var store: AgentStore
+    @AppStorage("dm_appearance") private var appearanceRaw: String = AppearancePreference.system.rawValue
     @State private var draft: String = ""
+    @State private var showProfileMenu: Bool = false
     @FocusState private var composerFocused: Bool
 
+    private var preferredScheme: ColorScheme? {
+        (AppearancePreference(rawValue: appearanceRaw) ?? .system).colorScheme
+    }
+
     var body: some View {
-        HStack(spacing: 0) {
-            ChatSidebarView(store: store, engine: store.engine)
-                .frame(width: 232)
-            dividerLine
-            ChatMainView(store: store, engine: store.engine, draft: $draft, composerFocused: $composerFocused)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if store.showInspector {
-                dividerLine
-                CollapsibleRightPanel(store: store, engine: store.engine)
-                    .frame(width: 328)
+        ZStack(alignment: .bottomLeading) {
+            if store.showSettings {
+                // Full two-column ChatGPT macOS-style Settings (Screenshot 2)
+                SettingsWorkspaceView(store: store, engine: store.engine)
+                    .transition(.opacity)
+            } else {
+                HStack(spacing: 0) {
+                    ChatSidebarView(
+                        store: store,
+                        engine: store.engine,
+                        showProfileMenu: $showProfileMenu
+                    )
+                    .frame(width: 236)
+                    .overlay(alignment: .trailing) {
+                        Rectangle().fill(DMTheme.border).frame(width: 0.75)
+                            .ignoresSafeArea()
+                    }
+                    .zIndex(10)
+
+                    ChatMainView(store: store, engine: store.engine, draft: $draft, composerFocused: $composerFocused)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if store.showInspector {
+                        CollapsibleRightPanel(store: store, engine: store.engine)
+                            .frame(width: 328)
+                            .overlay(alignment: .leading) {
+                                Rectangle().fill(DMTheme.border).frame(width: 0.75)
+                                    .ignoresSafeArea()
+                            }
+                    }
+                }
+                .ignoresSafeArea(.container, edges: .top)
+                .transition(.opacity)
+            }
+
+            // Floating frosted context card (Screenshot 3) anchored above sidebar footer
+            if showProfileMenu && !store.showSettings {
+                Color.black.opacity(0.001)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(.easeOut(duration: 0.14)) { showProfileMenu = false }
+                    }
+                    .zIndex(20)
+
+                SidebarContextCard(
+                    store: store,
+                    engine: store.engine,
+                    dismissMenu: {
+                        withAnimation(.easeOut(duration: 0.14)) { showProfileMenu = false }
+                    }
+                )
+                .padding(.leading, 10)
+                .padding(.bottom, 58)
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottomLeading)))
+                .zIndex(30)
             }
         }
-        .background(DMTheme.canvas)
-        .preferredColorScheme(.dark)
+        .animation(.easeInOut(duration: 0.16), value: store.showSettings)
+        .preferredColorScheme(preferredScheme)
         .frame(minWidth: 920, minHeight: 620)
-        .sheet(isPresented: $store.showSettings) {
-            SettingsSheetView(store: store, engine: store.engine)
-                .preferredColorScheme(.dark)
+        .sheet(isPresented: $store.showFreefall) {
+            FreefallSheetView(store: store, engine: store.engine, freefall: store.freefall)
+                .preferredColorScheme(preferredScheme)
         }
     }
 
@@ -33,24 +107,25 @@ struct ContentView: View {
     }
 }
 
-// MARK: - Left Sidebar (ChatGPT macOS minimal style)
+// MARK: - Left Sidebar (Frosted behind-window glass, ChatGPT macOS style)
 
 private struct ChatSidebarView: View {
     @ObservedObject var store: AgentStore
     @ObservedObject var engine: EngineManager
+    @Binding var showProfileMenu: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            // Brand header
+            // Brand header (clear of macOS traffic lights)
             HStack(spacing: 9) {
                 DarkMatterLogoBadge(size: 26)
                 Text("DarkMatter")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(DMFont.demi(15))
                     .foregroundStyle(DMTheme.textPrimary)
                 Spacer()
             }
             .padding(.horizontal, 14)
-            .padding(.top, 14)
+            .padding(.top, 38)
             .padding(.bottom, 12)
 
             // New Chat row (flat ChatGPT style)
@@ -60,7 +135,7 @@ private struct ChatSidebarView: View {
                         .font(.system(size: 13))
                         .foregroundStyle(DMTheme.accentOrangeLight)
                     Text(L10n.newChat)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(DMFont.medium(13.5))
                         .foregroundStyle(DMTheme.textPrimary)
                     Spacer()
                 }
@@ -75,7 +150,7 @@ private struct ChatSidebarView: View {
             // Recents header
             HStack {
                 Text(L10n.recents)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(DMFont.medium(11.5))
                     .foregroundStyle(DMTheme.textMuted)
                 Spacer()
             }
@@ -87,7 +162,7 @@ private struct ChatSidebarView: View {
                 LazyVStack(spacing: 1) {
                     if store.conversations.isEmpty {
                         Text(L10n.emptyChats)
-                            .font(.system(size: 11.5))
+                            .font(DMFont.regular(11.5))
                             .foregroundStyle(DMTheme.textMuted)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
@@ -97,7 +172,7 @@ private struct ChatSidebarView: View {
                             let isActive = conv.id == store.currentConvId
                             HStack(spacing: 8) {
                                 Text(conv.title)
-                                    .font(.system(size: 12.5, weight: isActive ? .medium : .regular))
+                                    .font(isActive ? DMFont.medium(12.5) : DMFont.regular(12.5))
                                     .foregroundStyle(isActive ? DMTheme.textPrimary : DMTheme.textSecondary)
                                     .lineLimit(1)
                                 Spacer()
@@ -124,33 +199,64 @@ private struct ChatSidebarView: View {
 
             Rectangle().fill(DMTheme.divider).frame(height: 1)
 
-            // Minimal footer: status dot + Settings
-            Button(action: { store.showSettings = true }) {
-                HStack(spacing: 9) {
-                    Circle()
-                        .fill(statusColor)
-                        .frame(width: 7, height: 7)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(L10n.settings)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(DMTheme.textPrimary)
-                        Text(statusLabel)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(DMTheme.textMuted)
-                            .lineLimit(1)
+            // Minimal footer matching OpenAI Skydive placement: profile/context card trigger left + clover Freefall icon right
+            HStack(spacing: 8) {
+                Button(action: {
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        showProfileMenu.toggle()
                     }
-                    Spacer()
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(DMTheme.textSecondary)
+                }) {
+                    HStack(spacing: 9) {
+                        ZStack {
+                            Circle()
+                                .fill(DMTheme.elevated.opacity(0.9))
+                                .frame(width: 26, height: 26)
+                                .overlay(Circle().strokeBorder(DMTheme.borderStrong, lineWidth: 1))
+                            Text("DM")
+                                .font(DMFont.bold(9.5))
+                                .foregroundStyle(DMTheme.brandGradient)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("DarkMatter")
+                                .font(DMFont.medium(12.5))
+                                .foregroundStyle(DMTheme.textPrimary)
+                            HStack(spacing: 4) {
+                                Circle().fill(statusColor).frame(width: 5.5, height: 5.5)
+                                Text(statusLabel)
+                                    .font(DMFont.regular(10.5))
+                                    .foregroundStyle(DMTheme.textMuted)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .background(
+                        showProfileMenu ? DMTheme.overlayTint : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    )
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+
+                // Quick Settings gear button replacing the Freefall clover icon
+                SettingsSidebarButton {
+                    showProfileMenu = false
+                    store.showSettings = true
+                }
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 10)
         }
-        .background(DMTheme.sidebar)
+        .background(
+            FrostedBackground(
+                material: .sidebar,
+                blendingMode: .behindWindow,
+                tintColor: DMTheme.sidebarTint
+            )
+            .ignoresSafeArea()
+        )
     }
 
     private var statusColor: Color {
@@ -194,7 +300,7 @@ private struct ChatMainView: View {
                 } label: {
                     HStack(spacing: 5) {
                         Text(store.messages.isEmpty ? "DarkMatter" : store.currentConvTitle)
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(DMFont.demi(14))
                             .foregroundStyle(DMTheme.textPrimary)
                             .lineLimit(1)
                         Image(systemName: "chevron.down")
@@ -203,6 +309,7 @@ private struct ChatMainView: View {
                     }
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
 
                 Spacer()
@@ -236,7 +343,8 @@ private struct ChatMainView: View {
                 .help(L10n.togglePanel)
             }
             .padding(.horizontal, 18)
-            .padding(.vertical, 10)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
             .background(DMTheme.canvas)
 
             // Messages stream
@@ -270,7 +378,7 @@ private struct ChatMainView: View {
                                 HStack(spacing: 7) {
                                     ProgressView().controlSize(.mini).tint(DMTheme.accentOrange)
                                     Text(store.statusText)
-                                        .font(.system(size: 12))
+                                        .font(DMFont.regular(12))
                                         .foregroundStyle(DMTheme.textMuted)
                                 }
                                 .frame(maxWidth: 740, alignment: .leading)
@@ -292,7 +400,7 @@ private struct ChatMainView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     TextField(L10n.askPlaceholder, text: $draft, axis: .vertical)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 14))
+                        .font(DMFont.regular(14.5))
                         .foregroundStyle(DMTheme.textPrimary)
                         .lineLimit(1...7)
                         .focused(composerFocused)
@@ -302,7 +410,7 @@ private struct ChatMainView: View {
                             if !NSEvent.modifierFlags.contains(.shift) { send() }
                         }
 
-                    // Bottom toolbar inside bubble (like image 2)
+                    // Bottom toolbar inside bubble
                     HStack(spacing: 6) {
                         Button(action: { store.pickWorkspace() }) {
                             Image(systemName: "plus")
@@ -365,7 +473,7 @@ private struct ChatMainView: View {
                                         .foregroundStyle(DMTheme.brandGradient)
                                 }
                                 Text(compactDisplayModel)
-                                    .font(.system(size: 11.5, weight: .medium))
+                                    .font(DMFont.medium(11.5))
                                     .foregroundStyle(DMTheme.textSecondary)
                                     .lineLimit(1)
                                 Image(systemName: "chevron.down")
@@ -374,7 +482,7 @@ private struct ChatMainView: View {
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
-                            .background(Color.white.opacity(0.04), in: Capsule())
+                            .background(DMTheme.overlayTint, in: Capsule())
                         }
                         .menuStyle(.borderlessButton)
                         .fixedSize()
@@ -402,7 +510,7 @@ private struct ChatMainView: View {
                                     .font(.system(size: 10))
                                     .foregroundStyle(store.reasoningLevel == .off ? DMTheme.accentBlue : DMTheme.accentOrangeLight)
                                 Text(L10n.effortLabel(store.reasoningLevel))
-                                    .font(.system(size: 11.5, weight: .medium))
+                                    .font(DMFont.medium(11.5))
                                     .foregroundStyle(DMTheme.textSecondary)
                                 Image(systemName: "chevron.down")
                                     .font(.system(size: 8, weight: .semibold))
@@ -410,7 +518,7 @@ private struct ChatMainView: View {
                             }
                             .padding(.horizontal, 7)
                             .padding(.vertical, 4)
-                            .background(Color.white.opacity(0.04), in: Capsule())
+                            .background(DMTheme.overlayTint, in: Capsule())
                         }
                         .menuStyle(.borderlessButton)
                         .fixedSize()
@@ -435,7 +543,7 @@ private struct ChatMainView: View {
                                     .font(.system(size: 10))
                                     .foregroundStyle(store.permissionMode == .auto ? DMTheme.accentOrangeLight : DMTheme.textMuted)
                                 Text(L10n.modeLabel(store.permissionMode))
-                                    .font(.system(size: 11.5, weight: .medium))
+                                    .font(DMFont.medium(11.5))
                                     .foregroundStyle(DMTheme.textSecondary)
                             }
                             .padding(.horizontal, 8)
@@ -521,16 +629,16 @@ private struct MinimalWelcomeView: View {
                 .shadow(color: DMTheme.accentOrange.opacity(0.26), radius: 22)
 
             Text(L10n.welcomeTitle)
-                .font(.system(size: 24, weight: .semibold))
+                .font(DMFont.medium(28))
                 .foregroundStyle(DMTheme.textPrimary)
 
             HStack(spacing: 8) {
                 ForEach(starters, id: \.0) { item in
                     Button(action: { onSelect(item.1) }) {
                         Text(item.0)
-                            .font(.system(size: 12, weight: .medium))
+                            .font(DMFont.medium(12.5))
                             .foregroundStyle(DMTheme.textSecondary)
-                            .padding(.horizontal, 13)
+                            .padding(.horizontal, 14)
                             .padding(.vertical, 8)
                             .background(DMTheme.surface, in: Capsule())
                             .overlay(Capsule().strokeBorder(DMTheme.border))
@@ -554,7 +662,7 @@ private struct MessageRow: View {
             HStack {
                 Spacer(minLength: 90)
                 Text(msg.text)
-                    .font(.system(size: 14))
+                    .font(DMFont.regular(14.5))
                     .foregroundStyle(DMTheme.textPrimary)
                     .textSelection(.enabled)
                     .padding(.horizontal, 15)
@@ -629,7 +737,7 @@ private struct CompactPlanCard: View {
                         .font(.system(size: 11))
                         .foregroundStyle(DMTheme.accentOrangeLight)
                     Text("\(L10n.activePlan) (\(done)/\(steps.count))")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(DMFont.medium(12))
                         .foregroundStyle(DMTheme.textSecondary)
                     Spacer()
                     Image(systemName: "chevron.right")
@@ -644,7 +752,7 @@ private struct CompactPlanCard: View {
                 }
             }
         }
-        .background(Color(hex: 0x0A0A0C), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
     }
 
@@ -685,7 +793,7 @@ private struct CompactActivityView: View {
                 }) {
                     HStack(spacing: 8) {
                         Text(summaryLabel)
-                            .font(.system(size: 12.5))
+                            .font(DMFont.regular(12.5))
                             .foregroundStyle(msg.isStreaming ? DMTheme.textSecondary : DMTheme.textMuted)
                             .lineLimit(1)
                         if secs > 0 {
@@ -717,7 +825,7 @@ private struct CompactActivityView: View {
                                         .font(.system(size: 10))
                                         .foregroundStyle(DMTheme.accentOrangeLight)
                                     Text(L10n.reasoning)
-                                        .font(.system(size: 11.5, weight: .medium))
+                                        .font(DMFont.medium(11.5))
                                         .foregroundStyle(DMTheme.textSecondary)
                                     Spacer()
                                     Image(systemName: msg.reasoningExpanded ? "chevron.down" : "chevron.right")
@@ -743,7 +851,7 @@ private struct CompactActivityView: View {
                                 .frame(maxHeight: 190)
                             }
                         }
-                        .background(Color(hex: 0x0A0A0D), in: RoundedRectangle(cornerRadius: 8))
+                        .background(DMTheme.codeBg, in: RoundedRectangle(cornerRadius: 8))
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DMTheme.border))
                     }
 
@@ -803,7 +911,7 @@ private struct CompactToolRow: View {
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundStyle(DMTheme.textSecondary)
                     Text(call.summary)
-                        .font(.system(size: 11.5))
+                        .font(DMFont.regular(11.5))
                         .foregroundStyle(DMTheme.textMuted)
                         .lineLimit(1)
                     Spacer()
@@ -831,21 +939,21 @@ private struct CompactToolRow: View {
                                 .font(.system(size: 14))
                                 .foregroundStyle(DMTheme.accentOrangeLight)
                             Text(URL(fileURLWithPath: pdf).lastPathComponent)
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(DMFont.demi(12))
                                 .foregroundStyle(DMTheme.textPrimary)
                                 .lineLimit(1)
                             Spacer()
                             Button(L10n.openPDF) {
                                 NSWorkspace.shared.open(URL(fileURLWithPath: pdf))
                             }
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(DMFont.demi(11))
                             .buttonStyle(.borderedProminent)
                             .tint(DMTheme.accentOrange)
                             .controlSize(.mini)
                             Button(L10n.showInFinder) {
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: pdf)])
                             }
-                            .font(.system(size: 11))
+                            .font(DMFont.regular(11))
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
                         }
@@ -857,11 +965,11 @@ private struct CompactToolRow: View {
                             Link(destination: URL(string: src.url) ?? URL(string: "https://example.com")!) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(src.title)
-                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .font(DMFont.demi(11.5))
                                         .foregroundStyle(DMTheme.accentBlue)
                                     if !src.snippet.isEmpty {
                                         Text(src.snippet)
-                                            .font(.system(size: 11))
+                                            .font(DMFont.regular(11))
                                             .foregroundStyle(DMTheme.textSecondary)
                                             .lineLimit(2)
                                     }
@@ -886,7 +994,7 @@ private struct CompactToolRow: View {
                     }
                 }
                 .padding(10)
-                .background(Color(hex: 0x08080B), in: RoundedRectangle(cornerRadius: 8))
+                .background(DMTheme.codeBg, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DMTheme.border))
                 .padding(.top, 4)
             }
@@ -930,7 +1038,7 @@ private struct CollapsibleRightPanel: View {
         VStack(spacing: 0) {
             HStack {
                 Text(L10n.panel)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(DMFont.demi(12.5))
                     .foregroundStyle(DMTheme.textPrimary)
                 Spacer()
                 Button(action: {
@@ -960,7 +1068,7 @@ private struct CollapsibleRightPanel: View {
                             if let hit = engine.cacheHitRate {
                                 HStack {
                                     Text("Prefix Cache")
-                                        .font(.system(size: 11))
+                                        .font(DMFont.regular(11))
                                         .foregroundStyle(DMTheme.textMuted)
                                     Spacer()
                                     Text(String(format: "%.0f%%", hit * 100))
@@ -971,7 +1079,7 @@ private struct CollapsibleRightPanel: View {
                             if !engine.memoryPressure.isEmpty {
                                 HStack {
                                     Text(L10n.memory)
-                                        .font(.system(size: 11))
+                                        .font(DMFont.regular(11))
                                         .foregroundStyle(DMTheme.textMuted)
                                     Spacer()
                                     Text(engine.memoryPressure)
@@ -995,7 +1103,7 @@ private struct CollapsibleRightPanel: View {
                                             .font(.system(size: 11))
                                             .foregroundStyle(step.status == "done" ? DMTheme.success : (step.status == "in_progress" ? DMTheme.accentOrange : DMTheme.textMuted))
                                         Text(step.title)
-                                            .font(.system(size: 11.5))
+                                            .font(DMFont.regular(11.5))
                                             .foregroundStyle(step.status == "done" ? DMTheme.textMuted : DMTheme.textSecondary)
                                             .strikethrough(step.status == "done")
                                     }
@@ -1009,7 +1117,7 @@ private struct CollapsibleRightPanel: View {
                             HStack(spacing: 6) {
                                 Button(action: { store.pickWorkspace() }) {
                                     Label(L10n.changeFolder, systemImage: "folder.badge.gearshape")
-                                        .font(.system(size: 11, weight: .medium))
+                                        .font(DMFont.medium(11))
                                         .foregroundStyle(DMTheme.textPrimary)
                                         .padding(.horizontal, 9)
                                         .padding(.vertical, 5)
@@ -1040,7 +1148,7 @@ private struct CollapsibleRightPanel: View {
                     ) {
                         if store.openFilePath.isEmpty {
                             Text(L10n.editorEmpty)
-                                .font(.system(size: 11.5))
+                                .font(DMFont.regular(11.5))
                                 .foregroundStyle(DMTheme.textMuted)
                         } else {
                             VStack(alignment: .leading, spacing: 6) {
@@ -1049,7 +1157,7 @@ private struct CollapsibleRightPanel: View {
                                         Button(store.previewMarkdown ? L10n.edit : L10n.preview) {
                                             store.previewMarkdown.toggle()
                                         }
-                                        .font(.system(size: 10.5))
+                                        .font(DMFont.regular(10.5))
                                         .buttonStyle(.bordered)
                                         .controlSize(.mini)
                                     }
@@ -1057,7 +1165,7 @@ private struct CollapsibleRightPanel: View {
                                     Button(store.saveFlash ? L10n.saved : L10n.save) {
                                         store.saveOpenFile()
                                     }
-                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .font(DMFont.demi(10.5))
                                     .buttonStyle(.borderedProminent)
                                     .tint(DMTheme.accentOrange)
                                     .controlSize(.mini)
@@ -1085,7 +1193,7 @@ private struct CollapsibleRightPanel: View {
                     ) {
                         if store.changes.isEmpty {
                             Text(L10n.noChanges)
-                                .font(.system(size: 11.5))
+                                .font(DMFont.regular(11.5))
                                 .foregroundStyle(DMTheme.textMuted)
                         } else {
                             VStack(spacing: 8) {
@@ -1101,7 +1209,7 @@ private struct CollapsibleRightPanel: View {
                                                 store.openFile(relPath: ch.path)
                                                 openEditor = true
                                             }
-                                            .font(.system(size: 10))
+                                            .font(DMFont.regular(10))
                                             .buttonStyle(.plain)
                                             .foregroundStyle(DMTheme.accentBlue)
                                         }
@@ -1122,7 +1230,7 @@ private struct CollapsibleRightPanel: View {
                                     }) {
                                         HStack {
                                             Text(art.title)
-                                                .font(.system(size: 11.5))
+                                                .font(DMFont.regular(11.5))
                                                 .foregroundStyle(DMTheme.accentBlue)
                                                 .lineLimit(1)
                                             Spacer()
@@ -1164,7 +1272,7 @@ private struct CollapsibleSection<Content: View>: View {
                         .font(.system(size: 11))
                         .foregroundStyle(isExpanded ? DMTheme.accentOrangeLight : DMTheme.textMuted)
                     Text(title)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(DMFont.demi(12))
                         .foregroundStyle(DMTheme.textPrimary)
                         .lineLimit(1)
                     Spacer()
@@ -1188,214 +1296,680 @@ private struct CollapsibleSection<Content: View>: View {
     }
 }
 
-// MARK: - Settings Sheet (ALL technical controls at the TOP)
+// MARK: - Floating Context Card (Screenshot 3 style)
 
-private struct SettingsSheetView: View {
+private struct SidebarContextCard: View {
     @ObservedObject var store: AgentStore
     @ObservedObject var engine: EngineManager
-    @Environment(\.dismiss) private var dismiss
+    let dismissMenu: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                DarkMatterLogoBadge(size: 24)
-                Text(L10n.settings)
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(DMTheme.textPrimary)
+        VStack(alignment: .leading, spacing: 0) {
+            // Header
+            HStack(spacing: 11) {
+                DarkMatterLogoBadge(size: 32)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("DarkMatter")
+                        .font(DMFont.demi(13.5))
+                        .foregroundStyle(DMTheme.textPrimary)
+                    Text(engine.isConnected ? (engine.liveModels.first.map { L10n.compactModelName($0.id) } ?? L10n.activeModel) : L10n.offline)
+                        .font(DMFont.regular(11.5))
+                        .foregroundStyle(DMTheme.textMuted)
+                        .lineLimit(1)
+                }
                 Spacer()
-                Button(L10n.done) { dismiss() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DMTheme.accentOrange)
-                    .controlSize(.small)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 14)
-            .background(DMTheme.sidebar)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
 
             Rectangle().fill(DMTheme.divider).frame(height: 1)
+                .padding(.horizontal, 12)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text(L10n.techHeader)
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(DMTheme.accentOrangeLight)
-                        .tracking(0.8)
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            Text(L10n.sharedStorage)
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(DMTheme.textPrimary)
-                            Spacer()
-                            Text("ZERO DUPLICATION")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(DMTheme.accentBlue)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(DMTheme.accentBlue.opacity(0.12), in: Capsule())
-                        }
-                        Text("\(L10n.modelsLabel): \(EngineManager.sharedModelsDir.path)")
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(DMTheme.textSecondary)
-                            .textSelection(.enabled)
-                        Text("HF Cache: \(EngineManager.hfCacheDir.path)")
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(DMTheme.textSecondary)
-                            .textSelection(.enabled)
-                        HStack(spacing: 14) {
-                            Text(String(format: "\(L10n.freeDisk): %.1f GiB", engine.diskFreeGiB))
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(DMTheme.accentBlue)
-                            if let hit = engine.cacheHitRate {
-                                Text(String(format: "Cache hit: %.0f%%", hit * 100))
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundStyle(DMTheme.accentOrangeLight)
-                            }
-                            if !engine.memoryPressure.isEmpty {
-                                Text("\(L10n.memory): \(engine.memoryPressure)")
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundStyle(engine.memoryPressure == "nominal" ? DMTheme.success : DMTheme.warning)
-                            }
-                        }
-                    }
-                    .padding(13)
-                    .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 11))
-                    .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(DMTheme.border))
-
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(L10n.splashEndpoint)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(DMTheme.textPrimary)
-                        HStack {
-                            TextField("http://127.0.0.1:8000", text: $engine.splashURL)
-                                .textFieldStyle(.plain)
-                                .font(.system(size: 12, design: .monospaced))
-                                .padding(7)
-                                .background(DMTheme.canvas, in: RoundedRectangle(cornerRadius: 7))
-                                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(DMTheme.border))
-                            Button(L10n.connect) {
-                                store.saveConfig()
-                                Task { await engine.probe() }
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                    .padding(13)
-                    .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 11))
-                    .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(DMTheme.border))
-
-                    VStack(alignment: .leading, spacing: 9) {
-                        HStack {
-                            Text(L10n.engineLauncher)
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(DMTheme.textPrimary)
-                            Spacer()
-                            if engine.managedRunning {
-                                Button(L10n.stopEngine, role: .destructive) { engine.stopEngine() }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                            } else {
-                                Button(action: { engine.refreshSharedModels() }) {
-                                    Image(systemName: "arrow.clockwise").font(.system(size: 11.5))
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(DMTheme.textSecondary)
-                            }
-                        }
-
-                        Picker("Preset", selection: $store.selectedPreset) {
-                            ForEach(EnginePreset.allCases) { p in
-                                Text(p.label).tag(p)
-                            }
-                        }
-                        .labelsHidden()
-
-                        if let err = engine.lastError {
-                            Text(err).font(.system(size: 11)).foregroundStyle(DMTheme.danger)
-                        }
-
-                        ForEach(engine.sharedModels) { m in
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(m.id)
-                                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(DMTheme.textPrimary)
-                                        .lineLimit(1)
-                                    HStack(spacing: 5) {
-                                        TagPill(text: m.sizeHuman, color: DMTheme.textSecondary)
-                                        TagPill(text: m.source, color: m.source == "Splash Ready" ? DMTheme.success : DMTheme.accentBlue)
-                                        if m.supportsNVFP4 { TagPill(text: "NVFP4", color: DMTheme.accentOrangeLight) }
-                                    }
-                                }
-                                Spacer()
-                                Button(m.ready ? L10n.start : L10n.incomplete) {
-                                    engine.startEngine(modelId: m.id, preset: store.selectedPreset)
-                                }
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 6)
-                                .foregroundStyle(m.ready ? Color.black.opacity(0.92) : DMTheme.textMuted)
-                                .background(m.ready ? AnyShapeStyle(DMTheme.brandGradient) : AnyShapeStyle(DMTheme.elevated), in: RoundedRectangle(cornerRadius: 7))
-                                .buttonStyle(.plain)
-                                .disabled(!m.ready || engine.managedRunning)
-                            }
-                            .padding(10)
-                            .background(DMTheme.canvas, in: RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DMTheme.border))
-                        }
-
-                        if !engine.logs.isEmpty {
-                            ScrollView {
-                                Text(engine.logs.joined(separator: "\n"))
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(DMTheme.textSecondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .textSelection(.enabled)
-                                    .padding(8)
-                            }
-                            .frame(maxHeight: 150)
-                            .background(Color.black, in: RoundedRectangle(cornerRadius: 7))
-                            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(DMTheme.border))
-                        }
-                    }
-                    .padding(13)
-                    .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 11))
-                    .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(DMTheme.border))
-
-                    Text(L10n.permissionsHeader)
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(DMTheme.textMuted)
-                        .tracking(0.8)
-                        .padding(.top, 4)
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        Picker("", selection: $store.permissionMode) {
-                            ForEach(PermissionMode.allCases) { mode in
-                                Text(L10n.modeLabel(mode)).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-
-                        Text(L10n.modeHint(store.permissionMode))
-                            .font(.system(size: 11))
-                            .foregroundStyle(DMTheme.textMuted)
-
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                            CapToggle(title: L10n.webLabel, icon: "globe", isOn: $store.enableWeb)
-                            CapToggle(title: L10n.filesLabel, icon: "doc.text", isOn: $store.enableFiles)
-                            CapToggle(title: L10n.shellLabel, icon: "terminal", isOn: $store.enableShell)
-                            CapToggle(title: L10n.thinkLabel, icon: "sparkles", isOn: $store.enableThinking)
-                        }
-                    }
-                    .padding(13)
-                    .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 11))
-                    .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(DMTheme.border))
+            VStack(spacing: 2) {
+                ContextMenuRow(
+                    icon: "speedometer",
+                    title: L10n.livePerformance,
+                    trailingText: nil,
+                    showChevron: true
+                ) {
+                    dismissMenu()
+                    withAnimation(.easeInOut(duration: 0.16)) { store.showInspector = true }
                 }
-                .padding(20)
+
+                ContextMenuRow(
+                    icon: "play.circle",
+                    title: "Freefall",
+                    trailingText: nil,
+                    showChevron: false,
+                    badge: L10n.t("Beta Integration", "Integración Beta")
+                ) {
+                    dismissMenu()
+                    store.showFreefall = true
+                }
+
+                ContextMenuRow(
+                    icon: "folder",
+                    title: L10n.attachWorkspace,
+                    trailingText: "⌘O",
+                    showChevron: false
+                ) {
+                    dismissMenu()
+                    store.pickWorkspace()
+                }
+
+                ContextMenuRow(
+                    icon: "sidebar.right",
+                    title: L10n.togglePanel,
+                    trailingText: "⇧⌘I",
+                    showChevron: false
+                ) {
+                    dismissMenu()
+                    withAnimation(.easeInOut(duration: 0.16)) { store.showInspector.toggle() }
+                }
+
+                ContextMenuRow(
+                    icon: "gearshape",
+                    title: L10n.settings,
+                    trailingText: "⌘,",
+                    showChevron: false
+                ) {
+                    dismissMenu()
+                    store.showSettings = true
+                }
+            }
+            .padding(6)
+
+            Rectangle().fill(DMTheme.divider).frame(height: 1)
+                .padding(.horizontal, 12)
+
+            VStack(spacing: 2) {
+                ContextMenuRow(
+                    icon: "arrow.clockwise",
+                    title: L10n.refreshModels,
+                    trailingText: nil,
+                    showChevron: false
+                ) {
+                    dismissMenu()
+                    engine.refreshSharedModels()
+                }
+
+                ContextMenuRow(
+                    icon: "square.and.pencil",
+                    title: L10n.newChat,
+                    trailingText: "⌘N",
+                    showChevron: false
+                ) {
+                    dismissMenu()
+                    store.newChat()
+                }
+            }
+            .padding(6)
+        }
+        .frame(width: 248)
+        .background(
+            FrostedBackground(
+                material: .popover,
+                blendingMode: .withinWindow,
+                tintColor: DMTheme.glassTint
+            )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(DMTheme.borderStrong, lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.24), radius: 22, y: 10)
+    }
+}
+
+private struct SettingsSidebarButton: View {
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: hovering ? "gearshape.fill" : "gearshape")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(hovering ? AnyShapeStyle(DMTheme.brandGradient) : AnyShapeStyle(DMTheme.cloverIdle))
+                .frame(width: 32, height: 32)
+                .background(
+                    hovering ? DMTheme.overlayTint : Color.clear,
+                    in: Circle()
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            withAnimation(.easeOut(duration: 0.14)) { hovering = inside }
+        }
+        .help("\(L10n.settings) (⌘,)")
+        .accessibilityLabel(L10n.settings)
+    }
+}
+
+private struct ContextMenuRow: View {
+    let icon: String
+    let title: String
+    let trailingText: String?
+    let showChevron: Bool
+    var badge: String? = nil
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 13.5, weight: .regular))
+                    .foregroundStyle(DMTheme.textSecondary)
+                    .frame(width: 18)
+                Text(title)
+                    .font(DMFont.regular(13))
+                    .foregroundStyle(DMTheme.textPrimary)
+                    .lineLimit(1)
+                if let badge {
+                    Text(badge)
+                        .font(DMFont.demi(9.5))
+                        .textCase(.uppercase)
+                        .tracking(0.5)
+                        .foregroundStyle(DMTheme.accentOrange)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(DMTheme.accentOrange.opacity(0.13), in: Capsule())
+                }
+                Spacer(minLength: 6)
+                if let hint = trailingText {
+                    Text(hint)
+                        .font(DMFont.regular(11.5))
+                        .foregroundStyle(DMTheme.textMuted)
+                } else if showChevron {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(DMTheme.textMuted)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7.5)
+            .background(
+                hovering ? DMTheme.overlayTint : Color.clear,
+                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+// MARK: - Two-Column Settings Workspace (Screenshot 2 style, technical controls at TOP)
+
+private enum SettingsCategory: String, CaseIterable, Identifiable {
+    case engine
+    case storage
+    case general
+    case freefall
+    case logs
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .engine: return L10n.catEngineTitle
+        case .storage: return L10n.catStorageTitle
+        case .general: return L10n.catGeneralTitle
+        case .freefall: return L10n.catFreefallTitle
+        case .logs: return L10n.catLogsTitle
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .engine: return L10n.catEngineSub
+        case .storage: return L10n.catStorageSub
+        case .general: return L10n.catGeneralSub
+        case .freefall: return L10n.catFreefallSub
+        case .logs: return L10n.catLogsSub
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .engine: return "cpu"
+        case .storage: return "externaldrive"
+        case .general: return "gearshape"
+        case .freefall: return "play.circle"
+        case .logs: return "terminal"
+        }
+    }
+}
+
+private struct SettingsWorkspaceView: View {
+    @ObservedObject var store: AgentStore
+    @ObservedObject var engine: EngineManager
+    @AppStorage("dm_appearance") private var appearanceRaw: String = AppearancePreference.system.rawValue
+
+    @State private var selected: SettingsCategory = .engine
+    @State private var searchQuery: String = ""
+
+    private var filteredCategories: [SettingsCategory] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return SettingsCategory.allCases }
+        return SettingsCategory.allCases.filter {
+            $0.title.lowercased().contains(q) || $0.subtitle.lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            // Left frosted settings rail (Screenshot 2)
+            VStack(alignment: .leading, spacing: 0) {
+                Button(action: { store.showSettings = false }) {
+                    HStack(spacing: 7) {
+                        Image(systemName: "arrow.left")
+                            .font(.system(size: 12, weight: .medium))
+                        Text(L10n.backToApp)
+                            .font(DMFont.medium(13))
+                    }
+                    .foregroundStyle(DMTheme.textSecondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 36)
+                .padding(.horizontal, 8)
+
+                // Search bar pill
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DMTheme.textMuted)
+                    TextField(L10n.searchSettings, text: $searchQuery)
+                        .textFieldStyle(.plain)
+                        .font(DMFont.regular(12.5))
+                        .foregroundStyle(DMTheme.textPrimary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6.5)
+                .background(DMTheme.overlayTint, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DMTheme.border))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        settingsGroup(title: L10n.sectionEngine, items: [.engine, .storage])
+                        settingsGroup(title: L10n.sectionApp, items: [.general, .freefall, .logs])
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.top, 6)
+                }
+                Spacer()
+            }
+            .frame(width: 232)
+            .background(
+                FrostedBackground(
+                    material: .sidebar,
+                    blendingMode: .behindWindow,
+                    tintColor: DMTheme.sidebarTint
+                )
+                .ignoresSafeArea()
+            )
+            .overlay(alignment: .trailing) {
+                Rectangle().fill(DMTheme.border).frame(width: 0.75)
+                    .ignoresSafeArea()
+            }
+
+            // Right spacious pane (Screenshot 2: clean title + hairline-separated rows)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(selected.title)
+                        .font(DMFont.bold(24))
+                        .foregroundStyle(DMTheme.textPrimary)
+                    Text(selected.subtitle)
+                        .font(DMFont.regular(13))
+                        .foregroundStyle(DMTheme.textMuted)
+                        .padding(.top, 4)
+                        .padding(.bottom, 26)
+
+                    switch selected {
+                    case .engine:
+                        engineSection
+                    case .storage:
+                        storageSection
+                    case .general:
+                        generalSection
+                    case .freefall:
+                        freefallSection
+                    case .logs:
+                        logsSection
+                    }
+                }
+                .frame(maxWidth: 720, alignment: .leading)
+                .padding(.horizontal, 48)
+                .padding(.top, 48)
+                .padding(.bottom, 40)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .background(DMTheme.canvas)
+        }
+        .ignoresSafeArea(.container, edges: .top)
+    }
+
+    @ViewBuilder
+    private func settingsGroup(title: String, items: [SettingsCategory]) -> some View {
+        let visible = items.filter { filteredCategories.contains($0) }
+        if !visible.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(DMFont.medium(11))
+                    .foregroundStyle(DMTheme.textMuted)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 2)
+                ForEach(visible) { cat in
+                    let isSel = selected == cat
+                    Button(action: { selected = cat }) {
+                        HStack(spacing: 9) {
+                            Image(systemName: cat.icon)
+                                .font(.system(size: 13))
+                                .foregroundStyle(isSel ? DMTheme.textPrimary : DMTheme.textSecondary)
+                                .frame(width: 18)
+                            Text(cat.title)
+                                .font(isSel ? DMFont.medium(13) : DMFont.regular(13))
+                                .foregroundStyle(isSel ? DMTheme.textPrimary : DMTheme.textSecondary)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(isSel ? DMTheme.overlayTint : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(isSel ? DMTheme.accentBlue.opacity(0.85) : Color.clear, lineWidth: 1.25)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
-        .background(DMTheme.canvas)
-        .frame(width: 580, height: 640)
+    }
+
+    private func settingsSectionHeading(_ text: String) -> some View {
+        Text(text)
+            .font(DMFont.demi(12.5))
+            .foregroundStyle(DMTheme.textPrimary)
+            .padding(.top, 18)
+            .padding(.bottom, 8)
+    }
+
+    private func settingsRow<Control: View>(
+        title: String,
+        description: String,
+        @ViewBuilder control: () -> Control
+    ) -> some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 20) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(DMFont.medium(13.5))
+                        .foregroundStyle(DMTheme.textPrimary)
+                    Text(description)
+                        .font(DMFont.regular(12))
+                        .foregroundStyle(DMTheme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 16)
+                control()
+            }
+            .padding(.vertical, 16)
+            Rectangle().fill(DMTheme.divider).frame(height: 1)
+        }
+    }
+
+    private var engineSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            settingsSectionHeading(L10n.splashEndpoint)
+
+            settingsRow(
+                title: L10n.splashEndpoint,
+                description: L10n.t("Auto-connects to Splash.app if already running on port 8000.", "Se conecta automáticamente a Splash.app si ya está abierto en el puerto 8000.")
+            ) {
+                HStack(spacing: 8) {
+                    TextField("http://127.0.0.1:8000", text: $engine.splashURL)
+                        .textFieldStyle(.plain)
+                        .font(DMFont.mono(11.5))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .frame(width: 210)
+                        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(DMTheme.border))
+                    Button(L10n.connect) {
+                        store.saveConfig()
+                        Task { await engine.probe() }
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+
+            settingsRow(
+                title: L10n.engineLauncher,
+                description: L10n.t("M4 16 GB tuning profile with capped 2 GiB SSD prefix cache.", "Perfil optimizado para M4 16 GB con caché en disco limitada a 2 GiB.")
+            ) {
+                Picker("", selection: $store.selectedPreset) {
+                    ForEach(EnginePreset.allCases) { p in
+                        Text(p.label).tag(p)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 240)
+            }
+
+            if let err = engine.lastError {
+                Text(err)
+                    .font(DMFont.regular(12))
+                    .foregroundStyle(DMTheme.danger)
+                    .padding(.top, 10)
+            }
+
+            HStack {
+                settingsSectionHeading(L10n.installedModels)
+                Spacer()
+                if engine.managedRunning {
+                    Button(L10n.stopEngine, role: .destructive) { engine.stopEngine() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                } else {
+                    Button(action: { engine.refreshSharedModels() }) {
+                        Label(L10n.refreshModels, systemImage: "arrow.clockwise")
+                            .font(DMFont.medium(11.5))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+
+            ForEach(engine.sharedModels) { m in
+                settingsRow(
+                    title: m.id,
+                    description: "\(m.sizeHuman) · \(m.source)\(m.supportsNVFP4 ? " · NVFP4" : "")"
+                ) {
+                    Button(m.ready ? L10n.start : L10n.incomplete) {
+                        engine.startEngine(modelId: m.id, preset: store.selectedPreset)
+                    }
+                    .font(DMFont.demi(12))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .foregroundStyle(m.ready ? Color.black.opacity(0.92) : DMTheme.textMuted)
+                    .background(m.ready ? AnyShapeStyle(DMTheme.brandGradient) : AnyShapeStyle(DMTheme.elevated), in: RoundedRectangle(cornerRadius: 7))
+                    .buttonStyle(.plain)
+                    .disabled(!m.ready || engine.managedRunning)
+                }
+            }
+        }
+    }
+
+    private var storageSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            settingsSectionHeading(L10n.sharedStorage)
+
+            settingsRow(
+                title: L10n.modelsLabel,
+                description: EngineManager.sharedModelsDir.path
+            ) {
+                TagPill(text: "ZERO DUPLICATION", color: DMTheme.accentBlue)
+            }
+
+            settingsRow(
+                title: "HF Cache",
+                description: EngineManager.hfCacheDir.path
+            ) {
+                Text(String(format: "%.1f GiB free", engine.diskFreeGiB))
+                    .font(DMFont.mono(11.5))
+                    .foregroundStyle(DMTheme.accentBlue)
+            }
+
+            if let hit = engine.cacheHitRate {
+                settingsRow(
+                    title: "Prefix Cache",
+                    description: L10n.t("Shareable KV/state cache reused across multi-turn prompts.", "Caché KV reutilizada entre turnos para reducir TTFT.")
+                ) {
+                    Text(String(format: "%.0f%%", hit * 100))
+                        .font(DMFont.mono(12, weight: .semibold))
+                        .foregroundStyle(DMTheme.accentOrangeLight)
+                }
+            }
+
+            if !engine.memoryPressure.isEmpty {
+                settingsRow(
+                    title: L10n.memory,
+                    description: L10n.t("Reported live by your running Splash engine.", "Reportado en vivo por el motor Splash activo.")
+                ) {
+                    Text(engine.memoryPressure)
+                        .font(DMFont.mono(11.5))
+                        .foregroundStyle(engine.memoryPressure == "nominal" ? DMTheme.success : DMTheme.warning)
+                }
+            }
+        }
+    }
+
+    private var generalSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            settingsSectionHeading(L10n.t("Appearance", "Apariencia"))
+
+            settingsRow(
+                title: L10n.t("Theme", "Tema"),
+                description: L10n.t("Automatically follows macOS Light / Dark mode by default.", "Sigue automáticamente el modo Claro / Oscuro de macOS.")
+            ) {
+                Picker("", selection: $appearanceRaw) {
+                    ForEach(AppearancePreference.allCases) { opt in
+                        Text(opt.label).tag(opt.rawValue)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 140)
+            }
+
+            settingsSectionHeading(L10n.permissionsHeader)
+
+            settingsRow(
+                title: L10n.modeLabel(store.permissionMode),
+                description: L10n.modeHint(store.permissionMode)
+            ) {
+                Picker("", selection: $store.permissionMode) {
+                    ForEach(PermissionMode.allCases) { mode in
+                        Text(L10n.modeLabel(mode)).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 140)
+            }
+
+            settingsRow(
+                title: L10n.attachWorkspace,
+                description: store.workspaceURL.path
+            ) {
+                Button(L10n.changeBtn) { store.pickWorkspace() }
+                    .buttonStyle(.bordered)
+            }
+
+            settingsSectionHeading(L10n.t("Capabilities", "Herramientas"))
+
+            settingsRow(
+                title: L10n.webLabel,
+                description: L10n.t("Allows web_search and fetch_url (never bypasses CAPTCHAs).", "Permite web_search y fetch_url (nunca evade CAPTCHAs).")
+            ) {
+                Toggle("", isOn: $store.enableWeb).labelsHidden().toggleStyle(.switch).tint(DMTheme.accentBlue)
+            }
+
+            settingsRow(
+                title: L10n.filesLabel,
+                description: L10n.t("Allows reading, writing, editing, and creating PDFs inside the workspace.", "Permite leer, escribir, editar y crear PDFs dentro del workspace.")
+            ) {
+                Toggle("", isOn: $store.enableFiles).labelsHidden().toggleStyle(.switch).tint(DMTheme.accentBlue)
+            }
+
+            settingsRow(
+                title: L10n.shellLabel,
+                description: L10n.t("Allows running local shell commands with confirmation in Ask mode.", "Permite ejecutar comandos locales con confirmación en modo Ask.")
+            ) {
+                Toggle("", isOn: $store.enableShell).labelsHidden().toggleStyle(.switch).tint(DMTheme.accentBlue)
+            }
+
+            settingsRow(
+                title: L10n.thinkLabel,
+                description: L10n.t("Enables expandable reasoning traces before responses.", "Activa el bloque desplegable de razonamiento antes de responder.")
+            ) {
+                Toggle("", isOn: $store.enableThinking).labelsHidden().toggleStyle(.switch).tint(DMTheme.accentBlue)
+            }
+        }
+    }
+
+    private var freefallSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            settingsRow(
+                title: L10n.t("Freefall (Beta Integration)", "Freefall (Integración Beta)"),
+                description: L10n.t("Runs locally with zero permission prompts until you click inside Freefall. Stops completely on quit.", "Corre localmente sin pedir permisos hasta que presiones dentro de Freefall. Se cierra totalmente al salir.")
+            ) {
+                HStack(spacing: 8) {
+                    TagPill(text: "BETA", color: DMTheme.accentOrange)
+                    Button(L10n.open) {
+                        store.showSettings = false
+                        store.showFreefall = true
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(DMTheme.accentOrange)
+                }
+            }
+
+            settingsRow(
+                title: L10n.freefallKillHint,
+                description: L10n.t("Installed only while Freefall is actively running.", "Se instala únicamente mientras Freefall está ejecutándose.")
+            ) {
+                TagPill(text: "Esc × 2", color: DMTheme.accentOrangeLight)
+            }
+        }
+    }
+
+    private var logsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if engine.logs.isEmpty {
+                Text(L10n.t("No managed engine logs yet.", "Sin registros del motor administrado todavía."))
+                    .font(DMFont.regular(13))
+                    .foregroundStyle(DMTheme.textMuted)
+            } else {
+                ScrollView {
+                    Text(engine.logs.joined(separator: "\n"))
+                        .font(DMFont.mono(10.5))
+                        .foregroundStyle(DMTheme.textSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .padding(14)
+                }
+                .frame(minHeight: 280, maxHeight: 460)
+                .background(DMTheme.codeBg, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DMTheme.border))
+            }
+        }
     }
 }
 
@@ -1426,7 +2000,7 @@ private struct FileTreeRow: View {
                         .foregroundStyle(isActive ? DMTheme.accentBlue : DMTheme.textMuted)
                 }
                 Text(node.name)
-                    .font(.system(size: 11.5))
+                    .font(DMFont.regular(11.5))
                     .foregroundStyle(isActive ? DMTheme.textPrimary : DMTheme.textSecondary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
@@ -1466,7 +2040,7 @@ private struct CapToggle: View {
                 Image(systemName: icon)
                     .font(.system(size: 11))
                     .foregroundStyle(isOn ? DMTheme.accentOrangeLight : DMTheme.textMuted)
-                Text(title).font(.system(size: 11.5, weight: .medium))
+                Text(title).font(DMFont.medium(11.5))
                 Spacer()
                 Circle()
                     .fill(isOn ? DMTheme.accentBlue : DMTheme.borderStrong)
@@ -1496,14 +2070,14 @@ private struct MarkdownBlockView: View {
                 } else {
                     if let attr = try? AttributedString(markdown: seg.content, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
                         Text(attr)
-                            .font(.system(size: 14.5))
+                            .font(DMFont.regular(14.5))
                             .foregroundStyle(DMTheme.textPrimary)
-                            .lineSpacing(4.5)
+                            .lineSpacing(5)
                             .textSelection(.enabled)
                             .tint(DMTheme.accentBlue)
                     } else {
                         Text(seg.content)
-                            .font(.system(size: 14.5))
+                            .font(DMFont.regular(14.5))
                             .foregroundStyle(DMTheme.textPrimary)
                             .textSelection(.enabled)
                     }
@@ -1565,7 +2139,7 @@ private struct CodeBlockView: View {
                         copied = false
                     }
                 }
-                .font(.system(size: 10.5, weight: .medium))
+                .font(DMFont.medium(10.5))
                 .foregroundStyle(DMTheme.textSecondary)
                 .buttonStyle(.plain)
             }
@@ -1576,12 +2150,12 @@ private struct CodeBlockView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(code)
                     .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(Color(hex: 0xE5E7EB))
+                    .foregroundStyle(DMTheme.codeText)
                     .textSelection(.enabled)
                     .padding(12)
             }
         }
-        .background(Color(hex: 0x0A0A0E), in: RoundedRectangle(cornerRadius: 10))
+        .background(DMTheme.codeBg, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DMTheme.border))
     }
 }
@@ -1619,7 +2193,7 @@ private struct ApprovalCardView: View {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.shield.fill").foregroundStyle(DMTheme.accentOrangeLight)
                 Text(L10n.permissionRequired(item.toolName))
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(DMFont.demi(12.5))
                     .foregroundStyle(DMTheme.accentOrangeLight)
             }
             Text(item.argumentsJSON)
@@ -1652,7 +2226,7 @@ private struct TagPill: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 9.5, weight: .semibold))
+            .font(DMFont.demi(9.5))
             .foregroundStyle(color)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)

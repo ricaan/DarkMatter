@@ -200,6 +200,7 @@ struct SharedModelInfo: Identifiable, Equatable {
 struct LiveModelInfo: Identifiable, Equatable {
     let id: String
     let maxModelLen: Int?
+    let vision: Bool
 }
 
 struct ConversationSummary: Identifiable, Codable, Equatable {

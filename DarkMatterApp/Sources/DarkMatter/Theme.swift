@@ -1,34 +1,60 @@
+import AppKit
 import SwiftUI
 
 enum DMTheme {
-    // Negro puro / obsidiana minimalista estilo ChatGPT macOS
-    static let canvas       = Color(hex: 0x050507)
-    static let sidebar      = Color(hex: 0x0A0A0D)
-    static let surface      = Color(hex: 0x111116)
-    static let elevated     = Color(hex: 0x18181F)
-    static let hover        = Color(hex: 0x1F1F28)
-    static let userBubble   = Color(hex: 0x1B1B23)
+    private static func isDark(_ appearance: NSAppearance) -> Bool {
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
 
-    static let border       = Color.white.opacity(0.08)
-    static let borderStrong = Color.white.opacity(0.14)
-    static let divider      = Color.white.opacity(0.06)
+    static func adaptive(
+        light: UInt32, lightAlpha: Double = 1.0,
+        dark: UInt32, darkAlpha: Double = 1.0
+    ) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            if isDark(appearance) {
+                return NSColor(hex: dark, alpha: darkAlpha)
+            } else {
+                return NSColor(hex: light, alpha: lightAlpha)
+            }
+        })
+    }
 
-    static let textPrimary   = Color(hex: 0xF5F5F7)
-    static let textSecondary = Color(hex: 0xA1A1AA)
-    static let textMuted     = Color(hex: 0x6B6B76)
+    // Superficies adaptativas (Light Mode estilo ChatGPT macOS ↔ Dark Mode obsidiana)
+    static let canvas       = adaptive(light: 0xFFFFFF, dark: 0x050507)
+    static let sidebar      = adaptive(light: 0xF3F3F5, dark: 0x0A0A0D)
+    static let dock         = adaptive(light: 0xF5F5F7, dark: 0x0A0A0D)
+    static let surface      = adaptive(light: 0xF7F7F8, dark: 0x111116)
+    static let elevated     = adaptive(light: 0xECECEF, dark: 0x18181F)
+    static let hover        = adaptive(light: 0xE5E5EA, dark: 0x1F1F28)
+    static let userBubble   = adaptive(light: 0xF0F0F3, dark: 0x1B1B23)
+    static let codeBg       = adaptive(light: 0xF5F5F7, dark: 0x0A0A0E)
+    static let codeText     = adaptive(light: 0x1D1D22, dark: 0xE5E7EB)
+    static let overlayTint  = adaptive(light: 0x000000, lightAlpha: 0.055, dark: 0xFFFFFF, darkAlpha: 0.07)
+    static let sidebarTint  = adaptive(light: 0xF5F5F7, lightAlpha: 0.42, dark: 0x0A0A0E, darkAlpha: 0.42)
+    static let glassTint    = adaptive(light: 0xFFFFFF, lightAlpha: 0.78, dark: 0x16161B, darkAlpha: 0.76)
+    static let tooltipTint  = adaptive(light: 0x18181B, lightAlpha: 0.90, dark: 0x101014, darkAlpha: 0.78)
+    static let cloverIdle   = adaptive(light: 0x5E5E68, dark: 0xC4C4CC)
 
-    // Esquema principal: anaranjado neón claro → azul eléctrico
-    static let accentOrange      = Color(hex: 0xFF8A3D)
-    static let accentOrangeLight = Color(hex: 0xFFA861)
-    static let accentBlue        = Color(hex: 0x38BDF8)
+    static let border       = adaptive(light: 0x000000, lightAlpha: 0.08, dark: 0xFFFFFF, darkAlpha: 0.08)
+    static let borderStrong = adaptive(light: 0x000000, lightAlpha: 0.14, dark: 0xFFFFFF, darkAlpha: 0.14)
+    static let divider      = adaptive(light: 0x000000, lightAlpha: 0.07, dark: 0xFFFFFF, darkAlpha: 0.06)
+
+    static let textPrimary   = adaptive(light: 0x141416, dark: 0xF5F5F7)
+    static let textSecondary = adaptive(light: 0x52525B, dark: 0xA1A1AA)
+    static let textMuted     = adaptive(light: 0x7A7A85, dark: 0x6B6B76)
+
+    // Esquema principal: anaranjado neón → azul eléctrico (con contraste optimizado en Light y Dark)
+    static let accentOrange      = adaptive(light: 0xEA580C, dark: 0xFF8A3D)
+    static let accentOrangeLight = adaptive(light: 0xF97316, dark: 0xFFA861)
+    static let accentBlue        = adaptive(light: 0x0284C7, dark: 0x38BDF8)
     static let accentBlueDeep    = Color(hex: 0x2563EB)
 
-    static let success = Color(hex: 0x34D399)
-    static let warning = Color(hex: 0xFBBF24)
-    static let danger  = Color(hex: 0xF87171)
+    static let success = adaptive(light: 0x059669, dark: 0x34D399)
+    static let warning = adaptive(light: 0xD97706, dark: 0xFBBF24)
+    static let danger  = adaptive(light: 0xDC2626, dark: 0xF87171)
 
     static let brandGradient = LinearGradient(
-        colors: [accentOrangeLight, accentOrange, accentBlue],
+        colors: [Color(hex: 0xFFA861), Color(hex: 0xFF8A3D), Color(hex: 0x38BDF8)],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
@@ -39,9 +65,96 @@ enum DMTheme {
         endPoint: .trailing
     )
 
-    static let diffAddBg = Color(hex: 0x34D399).opacity(0.12)
-    static let diffDelBg = Color(hex: 0xF87171).opacity(0.12)
-    static let diffHdrBg = Color(hex: 0x38BDF8).opacity(0.09)
+    static let diffAddBg = Color(hex: 0x34D399).opacity(0.14)
+    static let diffDelBg = Color(hex: 0xF87171).opacity(0.14)
+    static let diffHdrBg = Color(hex: 0x38BDF8).opacity(0.11)
+}
+
+/// Tipografía nativa limpia estilo ChatGPT macOS (Apple SF Pro).
+enum DMFont {
+    static func heavy(_ size: CGFloat) -> Font { .system(size: size, weight: .bold, design: .default) }
+    static func bold(_ size: CGFloat) -> Font { .system(size: size, weight: .bold, design: .default) }
+    static func demi(_ size: CGFloat) -> Font { .system(size: size, weight: .semibold, design: .default) }
+    static func medium(_ size: CGFloat) -> Font { .system(size: size, weight: .medium, design: .default) }
+    static func regular(_ size: CGFloat) -> Font { .system(size: size, weight: .regular, design: .default) }
+    static func micro(_ size: CGFloat = 10) -> Font { .system(size: size, weight: .semibold, design: .default) }
+    static func mono(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight, design: .monospaced)
+    }
+}
+
+/// Fondo translúcido nativo de macOS (se adapta automáticamente a Light y Dark Mode).
+struct FrostedBackground: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .sidebar
+    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+    var state: NSVisualEffectView.State = .active
+    var tintColor: Color = DMTheme.sidebarTint
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = state
+        let overlay = NSView()
+        overlay.wantsLayer = true
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(overlay)
+        NSLayoutConstraint.activate([
+            overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            overlay.topAnchor.constraint(equalTo: view.topAnchor),
+            overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        applyTint(to: overlay, in: view)
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+        nsView.state = state
+        if let overlay = nsView.subviews.first {
+            applyTint(to: overlay, in: nsView)
+        }
+    }
+
+    private func applyTint(to overlay: NSView, in view: NSVisualEffectView) {
+        let targetAppearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
+        if let app = targetAppearance {
+            app.performAsCurrentDrawingAppearance {
+                overlay.layer?.backgroundColor = NSColor(tintColor).cgColor
+            }
+        } else {
+            overlay.layer?.backgroundColor = NSColor(tintColor).cgColor
+        }
+    }
+}
+
+extension NSColor {
+    convenience init(hex: UInt32, alpha: Double = 1.0) {
+        self.init(
+            srgbRed: CGFloat((hex >> 16) & 0xFF) / 255.0,
+            green: CGFloat((hex >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(hex & 0xFF) / 255.0,
+            alpha: CGFloat(alpha)
+        )
+    }
+}
+
+struct EditorialMicroLabel: View {
+    let text: String
+    var color: Color = DMTheme.textMuted
+    var size: CGFloat = 10
+
+    var body: some View {
+        Text(text)
+            .font(DMFont.micro(size))
+            .textCase(.uppercase)
+            .tracking(1.1)
+            .foregroundStyle(color)
+    }
 }
 
 extension Color {
@@ -97,10 +210,10 @@ struct DarkMatterLogoBadge: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                .fill(Color(hex: 0x050507))
+                .fill(Color(hex: 0x09090C))
                 .overlay(
                     RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                        .strokeBorder(DMTheme.brandGradient.opacity(0.45), lineWidth: 1)
+                        .strokeBorder(DMTheme.brandGradient.opacity(0.55), lineWidth: 1)
                 )
             GravitationalDShape()
                 .fill(DMTheme.brandGradient, style: FillStyle(eoFill: true))

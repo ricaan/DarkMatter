@@ -2,14 +2,38 @@ import AppKit
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var store: AgentStore?
+    private var signalSources: [DispatchSourceSignal] = []
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-        NSApp.appearance = NSAppearance(named: .darkAqua)
+        // Follow macOS system appearance (Light / Dark) automatically.
+        NSApp.appearance = nil
         NSApp.activate(ignoringOtherApps: true)
+        installTerminationSignals()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        store?.shutdownAll()
+    }
+
+    private func installTerminationSignals() {
+        for sig in [SIGTERM, SIGINT] {
+            signal(sig, SIG_IGN)
+            let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            src.setEventHandler { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.store?.shutdownAll()
+                }
+                exit(0)
+            }
+            src.resume()
+            signalSources.append(src)
+        }
     }
 }
 
@@ -21,12 +45,20 @@ struct DarkMatterApp: App {
     var body: some Scene {
         WindowGroup("DarkMatter") {
             ContentView(store: store)
-                .onDisappear {
-                    store.engine.shutdown()
+                .font(DMFont.regular(13.5))
+                .onAppear {
+                    appDelegate.store = store
+                    if let window = NSApp.windows.first {
+                        window.isOpaque = false
+                        window.backgroundColor = .clear
+                        window.titlebarAppearsTransparent = true
+                        window.titleVisibility = .hidden
+                        window.styleMask.insert(.fullSizeContentView)
+                        window.isMovableByWindowBackground = true
+                    }
                 }
         }
-        .windowStyle(.titleBar)
-        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1320, height: 820)
         .commands {
             CommandGroup(replacing: .appSettings) {

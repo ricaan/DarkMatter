@@ -94,4 +94,64 @@ final class DarkMatterTests: XCTestCase {
         XCTAssertGreaterThan(data.count, 500)
         XCTAssertEqual(String(decoding: data.prefix(5), as: UTF8.self), "%PDF-")
     }
+
+    func testTerminateProcessTreeKillsParentAndChild() throws {
+        let childPIDFile = FileManager.default.temporaryDirectory.appendingPathComponent("dm_child_\(UUID().uuidString).pid")
+        defer { try? FileManager.default.removeItem(at: childPIDFile) }
+
+        let parent = Process()
+        parent.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        parent.arguments = ["-c", "sleep 60 & echo $! > '\(childPIDFile.path)'; wait"]
+        try parent.run()
+        let parentPID = parent.processIdentifier
+
+        var childPID: pid_t = 0
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline {
+            if let text = try? String(contentsOf: childPIDFile, encoding: .utf8),
+               let parsed = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                childPID = parsed
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTAssertGreaterThan(childPID, 1)
+        XCTAssertTrue(EngineManager.isPIDAlive(parentPID))
+        XCTAssertTrue(EngineManager.isPIDAlive(childPID))
+
+        EngineManager.terminateProcessTree(rootPID: parentPID, graceSeconds: 1.5)
+        Thread.sleep(forTimeInterval: 0.1)
+
+        XCTAssertFalse(EngineManager.isPIDAlive(parentPID), "Parent process should be terminated")
+        XCTAssertFalse(EngineManager.isPIDAlive(childPID), "Child process should be terminated")
+    }
+
+    @MainActor
+    func testFreefallActionParsingAndCleanShutdown() {
+        let raw = #"Sure! {"type":"click","element_index":2,"message":"Clicking Save"}"#
+        let action = FreefallController.parseAction(from: raw)
+        XCTAssertNotNil(action)
+        XCTAssertEqual(action?.type, "click")
+        XCTAssertEqual(action?.elementIndex, 2)
+
+        let elements = [
+            FreefallUIElement(index: 2, role: "Button", title: "Save", x: 100, y: 200, w: 80, h: 40)
+        ]
+        let pt = FreefallController.resolvePoint(for: action!, elements: elements)
+        XCTAssertEqual(pt, CGPoint(x: 140, y: 220))
+
+        // Ensure <think> blocks with braces do not corrupt JSON action parsing
+        let withThink = #"<think>Considering {"draft": true}</think>{"type":"point","element_index":2,"message":"Look here"}"#
+        let parsed2 = FreefallController.parseAction(from: withThink)
+        XCTAssertEqual(parsed2?.type, "point")
+        XCTAssertEqual(parsed2?.elementIndex, 2)
+
+        // Lazy startup: nothing running, clean shutdown is idempotent
+        let ff = FreefallController()
+        XCTAssertFalse(ff.isRunning)
+        XCTAssertFalse(ff.isListening)
+        ff.shutdownAll()
+        XCTAssertFalse(ff.isRunning)
+        XCTAssertFalse(ff.isListening)
+    }
 }

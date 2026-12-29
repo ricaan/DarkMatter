@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ricaan/DarkMatter/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/release-v1.0.0-ff6b2c?style=flat-square" alt="Release v1.0.0"></a>
+  <a href="https://github.com/ricaan/DarkMatter/releases/tag/v2.0.0"><img src="https://img.shields.io/badge/release-v2.0.0-ff6b2c?style=flat-square" alt="Release v2.0.0"></a>
   <img src="https://img.shields.io/badge/platform-Apple%20Silicon%20(arm64)-0a0a0d?style=flat-square" alt="Apple Silicon">
   <img src="https://img.shields.io/badge/macOS-15.0%2B-38bdf8?style=flat-square" alt="macOS 15+">
   <img src="https://img.shields.io/badge/license-Apache--2.0-34d399?style=flat-square" alt="Apache-2.0">
@@ -24,7 +24,8 @@
 
 ## Highlights
 
-- **Ultra-clean ChatGPT-inspired dark UI** — Pure obsidian black (`#050507`) with a neon-orange → electric-blue accent gradient, compact **model switcher** and **thinking effort selector** right inside the chat bubble, minimal sidebar (`New chat`, `Recents`, `Settings`), and automatic **English / Spanish** system localization.
+- **Native macOS design with frosted glass & auto Light/Dark Mode** — Seamless `.hiddenTitleBar` layout with a real behind-window translucent frosted sidebar (`NSVisualEffectView`), crisp **Apple SF Pro** typography, neon-orange → electric-blue accents, and automatic **Light / Dark Mode** following macOS (plus a `System / Light / Dark` override in Settings). Automatic **English / Spanish** localization.
+- **Two-column Settings & floating context card** — Clean ChatGPT macOS-inspired Settings workspace (`← Back to app`, live search, hairline-separated rows, all technical controls at the top) plus a frosted context popover from the sidebar footer with quick actions and shortcuts (`⌘O`, `⇧⌘I`, `⌘,`, `⌘N`).
 - **Zero model duplication** — Reads directly from Splash's shared directories (`~/Library/Application Support/Splash/models` and `~/.cache/huggingface/hub`). Conversations stay cleanly separated in `~/Library/Application Support/Splash/DarkMatter/`.
 - **Collapsible right panel** (hidden by default) — Live `tok/s` & `TTFT` telemetry, Prefix Cache hit rate, memory-pressure warnings, active task plan, workspace file explorer, editable code preview, unified diffs, and saved artifacts.
 - **Native agentic tools (100% pure Swift)**
@@ -32,13 +33,16 @@
   - **Workspace files:** `list_dir`, `read_file`, `search_files`, `write_file`, `edit_file`, `delete_file` (strictly confined to the active workspace with live unified diffs)
   - **One-step PDF creation:** `create_pdf` renders styled Markdown/HTML PDFs locally via headless Chrome (with macOS `cupsfilter` fallback), plus inline **Open PDF** & **Finder** buttons
   - **Terminal & planning:** `run_command`, `update_plan`, `save_artifact`
+- **Freefall (Beta Integration)** — Optional native Swift computer-use companion inspired by [`walidboulanouar/freefall`](https://github.com/walidboulanouar/freefall) (MIT). Accessible from the sidebar footer's context menu (`Freefall · Beta Integration`) and **Settings → Freefall**. Supports **Dry Run / Guide / Drive** modes powered directly by your local Splash model (`Vision + AX` for multimodal models, `AX` mode for text-only models), strict lazy permissions (zero prompts at startup), and a double-`Esc` kill switch.
+- **Guaranteed clean shutdown** — Automatically terminates any Splash server, Metal worker, tool subprocess, Freefall overlay, mic/speech task, and key monitor when DarkMatter closes so port `8000` is always freed for `Splash.app`.
 - **Compact, non-cluttered thinking controls** — Explicit `reasoning_effort` control (`Off / Min / Low / Med / High / Max`, defaulting to **`Low`** so models like `Inkling-2-Mini` don't overthink simple turns), and all intermediate tool steps in a turn collapse into **one clean expandable row** with live elapsed timer.
 - **Permission modes** — `Ask` (inline Allow Once / Allow All This Turn / Deny before writes, deletes & shell), `Auto`, and `Read`.
-- **Technical controls up top in Settings (`⌘,`)** — Shared storage paths, disk free space, Splash endpoint, **M4 16 GB engine presets**, model launcher, and live engine logs.
+
+See **[CHANGELOG.md](CHANGELOG.md)** for full release notes.
 
 ## Download & Install (macOS Apple Silicon)
 
-1. Download **`DarkMatter-1.0.0-macOS-arm64.zip`** from **[GitHub Releases](https://github.com/ricaan/DarkMatter/releases/tag/v1.0.0)** (or **[andersslabs.com/apps/darkmatter](https://andersslabs.com/apps/darkmatter/)**).
+1. Download **`DarkMatter-2.0.0-macOS-arm64.zip`** from **[GitHub Releases](https://github.com/ricaan/DarkMatter/releases/tag/v2.0.0)** (or **[andersslabs.com/apps/darkmatter](https://andersslabs.com/apps/darkmatter/)**).
 2. Unzip and drag **`DarkMatter.app`** into `/Applications/`.
 3. Make sure **[Splash.app](https://github.com/incoai/splash)** is installed (DarkMatter auto-connects if Splash is running on `http://127.0.0.1:8000`, or launches Splash's engine directly from Settings / the chat model menu).
 
@@ -48,9 +52,9 @@
 xattr -dr com.apple.quarantine /Applications/DarkMatter.app
 ```
 
-**SHA-256 (`DarkMatter-1.0.0-macOS-arm64.zip`):**
+**SHA-256 (`DarkMatter-2.0.0-macOS-arm64.zip`):**
 ```text
-79daf2c9df7044c2de66c149c7c93676540c4f7ed320431e9cf8ab6a37c33a00
+2ab622e0f868f5448858da09a81e4aa99f0a49c8cfb112a114ad3d86fedfe3af
 ```
 
 ## M4 16 GB Benchmark (`Inkling-2-Mini-GGUF:UD-Q2_K_XL`)
@@ -106,6 +110,7 @@ DarkMatter is released under the **[Apache License 2.0](LICENSE)**.
 See **[CREDITS.md](CREDITS.md)** and **[NOTICE](NOTICE)** for full attribution — special thanks to:
 
 - **[Inco AI — Splash](https://github.com/incoai/splash)** (`Apache-2.0`) for the incredible Apple Silicon local inference engine, Metal kernels, and DFlash2 speculative decoding.
+- **[Freefall (`walidboulanouar/freefall`)](https://github.com/walidboulanouar/freefall)** (`MIT`) for inspiring DarkMatter's native Swift **Freefall** Beta integration.
 - **[Bart Explains Local AI](https://github.com/Barty-Bart/local-ai-resources)** for the 16 GB Mac tuning experiments that informed DarkMatter's M4 16 GB presets.
 - **[Unsloth](https://huggingface.co/unsloth)**, the **Qwen** team, and the **Inkling-2-Mini** authors for local GGUF quantizations and open weights.
 

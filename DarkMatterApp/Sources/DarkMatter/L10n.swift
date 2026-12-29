@@ -115,6 +115,21 @@ enum L10n {
     static var openPDF: String { t("Open PDF", "Abrir PDF") }
     static var showInFinder: String { t("Finder", "Finder") }
     static var effortTitle: String { t("Thinking effort", "Esfuerzo de pensamiento") }
+    static var backToApp: String { t("Back to app", "Volver a la app") }
+    static var searchSettings: String { t("Search", "Buscar") }
+    static var catEngineTitle: String { t("Engine & Models", "Motor y Modelos") }
+    static var catEngineSub: String { t("Manage your local Splash server, M4 presets, and installed models", "Administra tu servidor local de Splash, presets M4 y modelos instalados") }
+    static var catStorageTitle: String { t("Shared Storage", "Almacenamiento") }
+    static var catStorageSub: String { t("Zero-duplication paths shared directly with Splash.app", "Rutas sin duplicación compartidas directamente con Splash.app") }
+    static var catGeneralTitle: String { t("General & Permissions", "General y Permisos") }
+    static var catGeneralSub: String { t("Set approval behavior, workspace access, and agent capabilities", "Configura permisos de aprobación, carpeta de trabajo y herramientas") }
+    static var catFreefallTitle: String { t("Freefall", "Freefall") }
+    static var catFreefallSub: String { t("Optional lazy-permission desktop companion powered by local models", "Asistente de escritorio opcional con permisos diferidos y modelos locales") }
+    static var catLogsTitle: String { t("Engine Logs", "Registros del motor") }
+    static var catLogsSub: String { t("Inspect live output from DarkMatter-managed Splash processes", "Inspecciona la salida en vivo del motor Splash iniciado por DarkMatter") }
+    static var sectionEngine: String { t("Engine", "Motor") }
+    static var sectionApp: String { t("App", "Aplicación") }
+    static var changeBtn: String { t("Change", "Cambiar") }
 
     static func effortLabel(_ level: ReasoningLevel) -> String {
         switch level {
@@ -124,6 +139,34 @@ enum L10n {
         case .medium: return t("Med", "Medio")
         case .high: return t("High", "Alto")
         case .xhigh: return t("Max", "Máx")
+        }
+    }
+
+    // Freefall (Skydive-style local computer-use companion)
+    static var openFreefall: String { t("Open Freefall", "Abrir Freefall") }
+    static var freefallSubtitle: String { t("Local screen & voice assistant powered by your Splash model", "Asistente local de pantalla y voz conectado a tu modelo Splash") }
+    static var freefallPlaceholder: String { t("Tell Freefall what to do on your Mac…", "Dile a Freefall qué hacer en tu Mac…") }
+    static var freefallRun: String { t("Run", "Ejecutar") }
+    static var freefallStop: String { t("Stop", "Detener") }
+    static var freefallPermissions: String { t("Permissions (only requested when you click Allow)", "Permisos (solo se piden al presionar Permitir)") }
+    static var freefallGrant: String { t("Allow", "Permitir") }
+    static var freefallGranted: String { t("Granted", "Activo") }
+    static var freefallAccessibility: String { t("Accessibility", "Accesibilidad") }
+    static var freefallAccessibilityDesc: String { t("Read UI buttons & control mouse/keyboard", "Leer botones y controlar mouse/teclado") }
+    static var freefallScreen: String { t("Screen Recording", "Grabación de pantalla") }
+    static var freefallScreenDesc: String { t("Optional — enables vision on multimodal models", "Opcional — activa visión en modelos multimodales") }
+    static var freefallMic: String { t("Microphone & Speech", "Micrófono y voz") }
+    static var freefallMicDesc: String { t("Optional — speak commands instead of typing", "Opcional — dicta comandos por voz") }
+    static var freefallKillHint: String { t("Press Esc twice anytime to stop immediately.", "Presiona Esc dos veces para detener al instante.") }
+    static var freefallVisionActive: String { t("Vision + AX", "Visión + AX") }
+    static var freefallAXOnly: String { t("AX Text Mode", "Modo texto AX") }
+    static var freefallNoModel: String { t("Connect a Splash model in Settings first.", "Conecta un modelo de Splash en Ajustes primero.") }
+    static var freefallCredit: String { t("Inspired by Freefall (MIT) · Runs 100% locally via Splash", "Basado en Freefall (MIT) · 100% local con Splash") }
+    static func freefallModeLabel(_ mode: String) -> String {
+        switch mode {
+        case "dry_run": return t("Dry Run", "Simular")
+        case "guide": return t("Guide", "Guiar")
+        default: return t("Drive", "Controlar")
         }
     }
 

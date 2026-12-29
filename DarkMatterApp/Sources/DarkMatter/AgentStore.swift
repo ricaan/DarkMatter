@@ -33,6 +33,7 @@ final class AgentStore: ObservableObject {
 
     @Published var showInspector: Bool = false
     @Published var showSettings: Bool = false
+    @Published var showFreefall: Bool = false
     @Published var inspectorTab: InspectorTab = .editor
     @Published var openFilePath: String = ""
     @Published var openFileContent: String = ""
@@ -41,6 +42,7 @@ final class AgentStore: ObservableObject {
     @Published var saveFlash: Bool = false
 
     let engine = EngineManager()
+    let freefall = FreefallController()
 
     private var apiHistory: [SavedMessage] = []
     private var runTask: Task<Void, Never>? = nil
@@ -303,11 +305,23 @@ final class AgentStore: ObservableObject {
             pendingApproval = nil
             cont.resume(returning: .deny)
         }
+        ActiveSubprocessRegistry.terminateAll()
         isRunning = false
         statusText = "Stopped"
         if let idx = messages.indices.last, messages[idx].isStreaming {
             messages[idx].isStreaming = false
         }
+    }
+
+    private var didShutDown = false
+
+    /// Complete teardown called when DarkMatter closes/quits: cancels tasks, stops Freefall/mic/overlay, kills tool subprocesses, and frees Splash port.
+    func shutdownAll() {
+        guard !didShutDown else { return }
+        didShutDown = true
+        freefall.shutdownAll()
+        stopGeneration()
+        engine.shutdownSync()
     }
 
     // MARK: - Agent Loop (Streaming OpenAI SSE to Splash)

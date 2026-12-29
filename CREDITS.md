@@ -20,5 +20,9 @@ DarkMatter is an independent native macOS workspace built around existing open-s
 - **Google Chrome / Chromium / Brave / Edge headless** (optional, user-installed) & macOS `cupsfilter` — Used locally by `create_pdf`.
 - **markdown-it** & **highlight.js** (optional Python studio UI) — Referenced when using the companion browser UI.
 
+## Optional Computer-Use Integration (Freefall)
+- **[Freefall (`walidboulanouar/freefall`)](https://github.com/walidboulanouar/freefall)** — MIT License  
+  Inspired DarkMatter's native Swift **Freefall** companion (`FreefallEngine.swift` / `FreefallView.swift`): Dry Run / Guide / Drive modes, Accessibility + optional ScreenCaptureKit observation, double-`Esc` kill switch, and lazy per-feature permissions running directly against your local Splash model.
+
 ## DarkMatter Design, Branding & Code
 - **Anderss Labs / Richard Anderson** — Native SwiftUI/AppKit macOS client (`DarkMatterApp/`), *Gravitational D* logo & `.icns`, native Swift tool engine, EN/ES localization, documentation, and website section at [andersslabs.com/apps/darkmatter](https://andersslabs.com/apps/darkmatter/).

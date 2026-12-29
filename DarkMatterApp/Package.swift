@@ -13,6 +13,14 @@ let package = Package(
             path: "Sources/DarkMatter",
             swiftSettings: [
                 .swiftLanguageMode(.v5)
+            ],
+            linkerSettings: [
+                .linkedFramework("ApplicationServices"),
+                .linkedFramework("ScreenCaptureKit"),
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("Speech"),
+                .linkedFramework("CoreGraphics"),
+                .linkedFramework("AppKit")
             ]
         ),
         .testTarget(
