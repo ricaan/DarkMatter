@@ -1,0 +1,14 @@
+DarkMatter
+Copyright 2026 Anderss Labs (Richard Anderson)
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+This product integrates with (and does NOT redistribute binaries from) Splash:
+  incoai/splash — https://github.com/incoai/splash
+  Licensed under the Apache License, Version 2.0.
+
+See CREDITS.md for full third-party acknowledgments.

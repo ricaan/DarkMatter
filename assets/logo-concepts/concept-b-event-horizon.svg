@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>DarkMatter — Concept B: Event Horizon</title>
+  <!-- Two opposing tapered lensing arcs warped around an empty singularity core.
+       Diagonal gap cut along 45° axis; outer r=96, inner offset eclipse r=62. -->
+  <path fill="#0b0f1a" d="
+    M 196 60
+    A 96 96 0 0 0 42 171
+    L 76 151
+    A 58 58 0 0 1 169 87
+    Z
+  "/>
+  <path fill="#0b0f1a" d="
+    M 60 196
+    A 96 96 0 0 0 214 85
+    L 180 105
+    A 58 58 0 0 1 87 169
+    Z
+  "/>
+</svg>

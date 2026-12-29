@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>DarkMatter — Concept C: DM Monolith</title>
+  <!-- Heavy architectural M-in-singularity: two opposing void channels carve a dense square block into an M prism. -->
+  <path fill="#0b0f1a" fill-rule="evenodd" d="
+    M 32 48
+    L 90 48
+    L 128 118
+    L 166 48
+    L 224 48
+    L 224 208
+    L 182 208
+    L 182 114
+    L 128 208
+    L 74 114
+    L 74 208
+    L 32 208
+    Z
+  "/>
+  <circle fill="#0b0f1a" cx="128" cy="54" r="16"/>
+</svg>

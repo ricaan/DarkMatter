@@ -1,0 +1,27 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "DarkMatter",
+    platforms: [.macOS(.v15)],
+    products: [
+        .executable(name: "DarkMatter", targets: ["DarkMatter"])
+    ],
+    targets: [
+        .executableTarget(
+            name: "DarkMatter",
+            path: "Sources/DarkMatter",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
+        .testTarget(
+            name: "DarkMatterTests",
+            dependencies: ["DarkMatter"],
+            path: "Tests/DarkMatterTests",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        )
+    ]
+)

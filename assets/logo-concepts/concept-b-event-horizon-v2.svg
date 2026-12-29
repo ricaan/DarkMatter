@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>DarkMatter Event Horizon (Alternate)</title>
+  <!-- Exact 135°/45° diagonal split lensing arcs for Concept B -->
+  <path fill="#0b0f1a" d="
+    M 196 60
+    A 96 96 0 0 0 45 176
+    L 76 158
+    A 60 60 0 0 1 170 86
+    Z
+  "/>
+  <path fill="#0b0f1a" d="
+    M 60 196
+    A 96 96 0 0 0 211 80
+    L 180 98
+    A 60 60 0 0 1 86 170
+    Z
+  "/>
+</svg>

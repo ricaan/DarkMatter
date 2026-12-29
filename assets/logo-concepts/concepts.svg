@@ -1,0 +1,233 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1600" height="840" viewBox="0 0 1600 840"><defs><filter id="grey"><feColorMatrix type="saturate" values="0"/></filter></defs><rect width="1600" height="840" fill="#f7f7f4"/><text x="60" y="78" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="40" font-weight="700" fill="#161616">Logo concepts</text><text x="60" y="116" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" fill="#6b6b6b">Concepts for review — pick a direction (or tell me what you like in each).</text><rect x="60" y="150" width="474.667" height="630" rx="18" fill="#fff" stroke="#161616" stroke-width="2"/><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="90" y="190" width="414.667" height="300" preserveAspectRatio="xMidYMid meet">
+  <title>DarkMatter — Concept A: Gravitational D</title>
+  <!-- Outer bold geometric D mass with an eccentric gravitational-lens void (fill-rule evenodd).
+       Vertical spine x=38..126, rounded semicircle arc outer r=92 centered at (126, 128).
+       Inner offset void circle r=48 centered at (136, 128) pulls the right edge into a sleek lensing crescent. -->
+  <path fill="#0b0f1a" fill-rule="evenodd" d="
+    M 38 56
+    Q 38 36 58 36
+    L 126 36
+    A 92 92 0 1 1 126 220
+    L 58 220
+    Q 38 220 38 200
+    Z
+    M 136 80
+    A 48 48 0 1 0 136 176
+    A 48 48 0 1 0 136 80
+    Z
+  "/>
+</svg>
+</g><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="90" y="516" width="64" height="64" preserveAspectRatio="xMidYMid meet">
+  <title>DarkMatter — Concept A: Gravitational D</title>
+  <!-- Outer bold geometric D mass with an eccentric gravitational-lens void (fill-rule evenodd).
+       Vertical spine x=38..126, rounded semicircle arc outer r=92 centered at (126, 128).
+       Inner offset void circle r=48 centered at (136, 128) pulls the right edge into a sleek lensing crescent. -->
+  <path fill="#0b0f1a" fill-rule="evenodd" d="
+    M 38 56
+    Q 38 36 58 36
+    L 126 36
+    A 92 92 0 1 1 126 220
+    L 58 220
+    Q 38 220 38 200
+    Z
+    M 136 80
+    A 48 48 0 1 0 136 176
+    A 48 48 0 1 0 136 80
+    Z
+  "/>
+</svg>
+</g><text x="122" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">64px</text><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="180" y="548" width="32" height="32" preserveAspectRatio="xMidYMid meet">
+  <title>DarkMatter — Concept A: Gravitational D</title>
+  <!-- Outer bold geometric D mass with an eccentric gravitational-lens void (fill-rule evenodd).
+       Vertical spine x=38..126, rounded semicircle arc outer r=92 centered at (126, 128).
+       Inner offset void circle r=48 centered at (136, 128) pulls the right edge into a sleek lensing crescent. -->
+  <path fill="#0b0f1a" fill-rule="evenodd" d="
+    M 38 56
+    Q 38 36 58 36
+    L 126 36
+    A 92 92 0 1 1 126 220
+    L 58 220
+    Q 38 220 38 200
+    Z
+    M 136 80
+    A 48 48 0 1 0 136 176
+    A 48 48 0 1 0 136 80
+    Z
+  "/>
+</svg>
+</g><text x="196" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">32px</text><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="238" y="564" width="16" height="16" preserveAspectRatio="xMidYMid meet">
+  <title>DarkMatter — Concept A: Gravitational D</title>
+  <!-- Outer bold geometric D mass with an eccentric gravitational-lens void (fill-rule evenodd).
+       Vertical spine x=38..126, rounded semicircle arc outer r=92 centered at (126, 128).
+       Inner offset void circle r=48 centered at (136, 128) pulls the right edge into a sleek lensing crescent. -->
+  <path fill="#0b0f1a" fill-rule="evenodd" d="
+    M 38 56
+    Q 38 36 58 36
+    L 126 36
+    A 92 92 0 1 1 126 220
+    L 58 220
+    Q 38 220 38 200
+    Z
+    M 136 80
+    A 48 48 0 1 0 136 176
+    A 48 48 0 1 0 136 80
+    Z
+  "/>
+</svg>
+</g><text x="246" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">16px</text><text x="90.0" y="636" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="26" font-weight="700" fill="#161616">A · Gravitational D</text><text x="90.0" y="664" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="700" fill="#161616" letter-spacing="1.5">RECOMMENDED</text><text x="90.0" y="698" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" fill="#555">Bold D mass with an eccentric void pulling</text><text x="90.0" y="724" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" fill="#555">light inward</text><rect x="562.667" y="150" width="474.667" height="630" rx="18" fill="#fff" stroke="#e4e4e0" stroke-width="1"/><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="592.667" y="190" width="414.667" height="300" preserveAspectRatio="xMidYMid meet">
+  <title>DarkMatter — Concept B: Event Horizon</title>
+  <!-- Two opposing tapered lensing arcs warped around an empty singularity core.
+       Diagonal gap cut along 45° axis; outer r=96, inner offset eclipse r=62. -->
+  <path fill="#0b0f1a" d="
+    M 196 60
+    A 96 96 0 0 0 42 171
+    L 76 151
+    A 58 58 0 0 1 169 87
+    Z
+  "/>
+  <path fill="#0b0f1a" d="
+    M 60 196
+    A 96 96 0 0 0 214 85
+    L 180 105
+    A 58 58 0 0 1 87 169
+    Z
+  "/>
+</svg>
+</g><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="592.667" y="516" width="64" height="64" preserveAspectRatio="xMidYMid meet">
+  <title>DarkMatter — Concept B: Event Horizon</title>
+  <!-- Two opposing tapered lensing arcs warped around an empty singularity core.
+       Diagonal gap cut along 45° axis; outer r=96, inner offset eclipse r=62. -->
+  <path fill="#0b0f1a" d="
+    M 196 60
+    A 96 96 0 0 0 42 171
+    L 76 151
+    A 58 58 0 0 1 169 87
+    Z
+  "/>
+  <path fill="#0b0f1a" d="
+    M 60 196
+    A 96 96 0 0 0 214 85
+    L 180 105
+    A 58 58 0 0 1 87 169
+    Z
+  "/>
+</svg>
+</g><text x="624.667" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">64px</text><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="682.667" y="548" width="32" height="32" preserveAspectRatio="xMidYMid meet">
+  <title>DarkMatter — Concept B: Event Horizon</title>
+  <!-- Two opposing tapered lensing arcs warped around an empty singularity core.
+       Diagonal gap cut along 45° axis; outer r=96, inner offset eclipse r=62. -->
+  <path fill="#0b0f1a" d="
+    M 196 60
+    A 96 96 0 0 0 42 171
+    L 76 151
+    A 58 58 0 0 1 169 87
+    Z
+  "/>
+  <path fill="#0b0f1a" d="
+    M 60 196
+    A 96 96 0 0 0 214 85
+    L 180 105
+    A 58 58 0 0 1 87 169
+    Z
+  "/>
+</svg>
+</g><text x="698.667" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">32px</text><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="740.667" y="564" width="16" height="16" preserveAspectRatio="xMidYMid meet">
+  <title>DarkMatter — Concept B: Event Horizon</title>
+  <!-- Two opposing tapered lensing arcs warped around an empty singularity core.
+       Diagonal gap cut along 45° axis; outer r=96, inner offset eclipse r=62. -->
+  <path fill="#0b0f1a" d="
+    M 196 60
+    A 96 96 0 0 0 42 171
+    L 76 151
+    A 58 58 0 0 1 169 87
+    Z
+  "/>
+  <path fill="#0b0f1a" d="
+    M 60 196
+    A 96 96 0 0 0 214 85
+    L 180 105
+    A 58 58 0 0 1 87 169
+    Z
+  "/>
+</svg>
+</g><text x="748.667" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">16px</text><text x="592.6666666666667" y="636" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="26" font-weight="700" fill="#161616">B · Event Horizon</text><text x="592.6666666666667" y="670" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" fill="#555">Two warped lensing arcs orbiting an empty</text><text x="592.6666666666667" y="696" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" fill="#555">singularity</text><rect x="1065.33" y="150" width="474.667" height="630" rx="18" fill="#fff" stroke="#e4e4e0" stroke-width="1"/><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="1095.33" y="190" width="414.667" height="300" preserveAspectRatio="xMidYMid meet">
+  <title>DarkMatter — Concept C: DM Monolith</title>
+  <!-- Heavy architectural M-in-singularity: two opposing void channels carve a dense square block into an M prism. -->
+  <path fill="#0b0f1a" fill-rule="evenodd" d="
+    M 32 48
+    L 90 48
+    L 128 118
+    L 166 48
+    L 224 48
+    L 224 208
+    L 182 208
+    L 182 114
+    L 128 208
+    L 74 114
+    L 74 208
+    L 32 208
+    Z
+  "/>
+  <circle fill="#0b0f1a" cx="128" cy="54" r="16"/>
+</svg>
+</g><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="1095.33" y="516" width="64" height="64" preserveAspectRatio="xMidYMid meet">
+  <title>DarkMatter — Concept C: DM Monolith</title>
+  <!-- Heavy architectural M-in-singularity: two opposing void channels carve a dense square block into an M prism. -->
+  <path fill="#0b0f1a" fill-rule="evenodd" d="
+    M 32 48
+    L 90 48
+    L 128 118
+    L 166 48
+    L 224 48
+    L 224 208
+    L 182 208
+    L 182 114
+    L 128 208
+    L 74 114
+    L 74 208
+    L 32 208
+    Z
+  "/>
+  <circle fill="#0b0f1a" cx="128" cy="54" r="16"/>
+</svg>
+</g><text x="1127.33" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">64px</text><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="1185.33" y="548" width="32" height="32" preserveAspectRatio="xMidYMid meet">
+  <title>DarkMatter — Concept C: DM Monolith</title>
+  <!-- Heavy architectural M-in-singularity: two opposing void channels carve a dense square block into an M prism. -->
+  <path fill="#0b0f1a" fill-rule="evenodd" d="
+    M 32 48
+    L 90 48
+    L 128 118
+    L 166 48
+    L 224 48
+    L 224 208
+    L 182 208
+    L 182 114
+    L 128 208
+    L 74 114
+    L 74 208
+    L 32 208
+    Z
+  "/>
+  <circle fill="#0b0f1a" cx="128" cy="54" r="16"/>
+</svg>
+</g><text x="1201.33" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">32px</text><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="1243.33" y="564" width="16" height="16" preserveAspectRatio="xMidYMid meet">
+  <title>DarkMatter — Concept C: DM Monolith</title>
+  <!-- Heavy architectural M-in-singularity: two opposing void channels carve a dense square block into an M prism. -->
+  <path fill="#0b0f1a" fill-rule="evenodd" d="
+    M 32 48
+    L 90 48
+    L 128 118
+    L 166 48
+    L 224 48
+    L 224 208
+    L 182 208
+    L 182 114
+    L 128 208
+    L 74 114
+    L 74 208
+    L 32 208
+    Z
+  "/>
+  <circle fill="#0b0f1a" cx="128" cy="54" r="16"/>
+</svg>
+</g><text x="1251.33" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">16px</text><text x="1095.3333333333335" y="636" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="26" font-weight="700" fill="#161616">C · DM Monolith</text><text x="1095.3333333333335" y="670" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" fill="#555">Architectural M prism crowned by an unseen</text><text x="1095.3333333333335" y="696" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" fill="#555">floating mass</text></svg>

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>DarkMatter — Concept A: Gravitational D</title>
+  <!-- Outer bold geometric D mass with an eccentric gravitational-lens void (fill-rule evenodd).
+       Vertical spine x=38..126, rounded semicircle arc outer r=92 centered at (126, 128).
+       Inner offset void circle r=48 centered at (136, 128) pulls the right edge into a sleek lensing crescent. -->
+  <path fill="#0b0f1a" fill-rule="evenodd" d="
+    M 38 56
+    Q 38 36 58 36
+    L 126 36
+    A 92 92 0 1 1 126 220
+    L 58 220
+    Q 38 220 38 200
+    Z
+    M 136 80
+    A 48 48 0 1 0 136 176
+    A 48 48 0 1 0 136 80
+    Z
+  "/>
+</svg>

@@ -1,0 +1,110 @@
+#!/bin/sh
+set -eu
+
+# Follow symlinks if placed on PATH.
+script=$0
+while [ -L "$script" ]; do
+    target=$(readlink -- "$script")
+    case $target in
+        /*) script=$target ;;
+        *) script=$(dirname -- "$script")/$target ;;
+    esac
+done
+ROOT=$(CDPATH= cd -P -- "$(dirname -- "$script")" && pwd -P)
+
+# Always reuse regular Splash's model directory & HF cache (zero duplication).
+export SPLASH_DATA_DIR="${SPLASH_DATA_DIR:-$HOME/Library/Application Support/Splash}"
+export HF_HUB_CACHE="${HF_HUB_CACHE:-$HOME/.cache/huggingface/hub}"
+
+# Prefer Splash.app's bundled Python 3.13, then .venv, then system python3.
+PYTHON=""
+for candidate in \
+    "/Applications/Splash.app/Contents/Resources/splash/python/bin/python3" \
+    "$ROOT/.venv/bin/python" \
+    python3.13 \
+    python3; do
+    if [ -x "$candidate" ] || command -v "$candidate" >/dev/null 2>&1; then
+        PYTHON="$candidate"
+        break
+    fi
+done
+
+if [ -z "$PYTHON" ]; then
+    echo "DarkMatter needs Python 3 (or Splash.app installed in /Applications)." >&2
+    exit 1
+fi
+
+cmd="${1:-studio}"
+if [ $# -gt 0 ]; then
+    shift
+fi
+
+case "$cmd" in
+    studio)
+        exec "$PYTHON" -u "$ROOT/server/darkmatter_server.py" --open "$@"
+        ;;
+    serve)
+        # Example: ./darkmatter serve --model unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL --preset m4_16gb_chat
+        model=""
+        preset="m4_16gb_chat"
+        extra=""
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --model)
+                    model="${2:-}"; shift 2 ;;
+                --preset)
+                    preset="${2:-m4_16gb_chat}"; shift 2 ;;
+                *)
+                    extra="$extra $1"; shift ;;
+            esac
+        done
+        if [ -z "$model" ]; then
+            echo "Usage: ./darkmatter serve --model <OWNER/REPO:VARIANT> [--preset m4_16gb_chat|m4_16gb_fast|m4_16gb_quiet]" >&2
+            echo "Run './darkmatter models' to see models already downloaded in Splash's shared folder." >&2
+            exit 1
+        fi
+        # shellcheck disable=SC2086
+        exec "$PYTHON" -u "$ROOT/server/darkmatter_server.py" --open --auto-start-model "$model" --preset "$preset" $extra
+        ;;
+    models)
+        exec "$PYTHON" -c '
+import sys
+sys.path.insert(0, "'"$ROOT"'")
+from server.darkmatter_server import SHARED_MODELS_DIR, HF_HUB_CACHE_DIR, scan_shared_models
+print("Shared Splash models dir :", SHARED_MODELS_DIR)
+print("Shared HF Hub cache dir  :", HF_HUB_CACHE_DIR)
+print()
+models = scan_shared_models()
+if not models:
+    print("No models found yet.")
+else:
+    for m in models:
+        tag = "Splash Ready" if m["source"] == "splash_prepared" else "HF Cache"
+        print("  - %s  [%s]  (%s)" % (m["id"], m["size_human"], tag))
+'
+        ;;
+    status)
+        exec "$PYTHON" -c '
+import sys, json
+sys.path.insert(0, "'"$ROOT"'")
+from server.darkmatter_server import _probe_splash, SHARED_MODELS_DIR, HF_HUB_CACHE_DIR, scan_shared_models
+probe = _probe_splash("http://127.0.0.1:8000")
+print(json.dumps({
+    "splash_api_reachable": probe["reachable"],
+    "splash_url": probe["url"],
+    "live_models": [m.get("id") for m in probe.get("models", [])],
+    "shared_models_dir": str(SHARED_MODELS_DIR),
+    "hf_cache_dir": str(HF_HUB_CACHE_DIR),
+    "shared_models_count": len(scan_shared_models()),
+}, indent=2))
+'
+        ;;
+    *)
+        echo "DarkMatter commands:"
+        echo "  ./darkmatter                     Launch Studio UI (auto-connects to Splash on :8000)"
+        echo "  ./darkmatter serve --model ID    Start Splash engine (M4 16GB preset) + Studio UI"
+        echo "  ./darkmatter models              List models shared with Splash.app (zero duplication)"
+        echo "  ./darkmatter status              Show Splash connection & shared paths"
+        exit 1
+        ;;
+esac
