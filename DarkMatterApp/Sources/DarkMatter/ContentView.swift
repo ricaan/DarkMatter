@@ -1028,6 +1028,17 @@ private struct ChatMainView: View {
 
                         // Compact Skill / Folder reference picker inside the chat bubble
                         Menu {
+                            Button(action: { store.pickTemporaryFolder() }) {
+                                Label(L10n.t("Choose Folder…", "Elegir carpeta…"), systemImage: "folder.badge.plus")
+                            }
+                            .disabled(store.isRunning)
+                            if store.workspaceBeforeTemp != nil {
+                                Button(action: { store.clearTemporaryFolder() }) {
+                                    Label(L10n.t("Remove Folder", "Quitar carpeta"), systemImage: "folder.badge.minus")
+                                }
+                                .disabled(store.isRunning)
+                            }
+                            Divider()
                             if store.activeClassId != nil {
                                 Button(role: .destructive, action: { store.setSkillReference(classId: nil) }) {
                                     Label(L10n.detachClass, systemImage: "xmark.circle")
@@ -1069,7 +1080,7 @@ private struct ChatMainView: View {
                             }
                         } label: {
                             HStack(spacing: 4) {
-                                Image(systemName: store.activeClass == nil ? "at" : "folder.fill")
+                                Image(systemName: store.activeClass == nil && store.workspaceBeforeTemp == nil ? "at" : "folder.fill")
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(store.activeClass.map { Color(hex: $0.colorHex) } ?? DMTheme.textMuted)
                                 Text(skillChipLabel)
@@ -1221,6 +1232,9 @@ private struct ChatMainView: View {
     }
 
     private var skillChipLabel: String {
+        if store.workspaceBeforeTemp != nil {
+            return store.workspaceURL.lastPathComponent
+        }
         guard let cls = store.activeClass else {
             return L10n.t("Folder", "Carpeta")
         }

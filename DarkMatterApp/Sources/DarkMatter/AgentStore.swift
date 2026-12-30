@@ -21,6 +21,7 @@ struct ChatAttachment: Identifiable, Equatable, Sendable {
 @MainActor
 final class AgentStore: ObservableObject {
     @Published var workspaceURL: URL
+    @Published var workspaceBeforeTemp: URL? = nil
     @Published var recentWorkspaces: [URL] = []
     @Published var classes: [ClassFolder] = []
     @Published var selectedClassId: String? = nil
@@ -406,7 +407,7 @@ final class AgentStore: ObservableObject {
 
     func saveConfig() {
         var obj: [String: Any] = [
-            "workspace": workspaceURL.path,
+            "workspace": (workspaceBeforeTemp ?? workspaceURL).path,
             "recent_workspaces": recentWorkspaces.map(\.path),
             "splash_url": engine.splashURL,
             "reasoning_level": reasoningLevel.rawValue,
@@ -456,6 +457,7 @@ final class AgentStore: ObservableObject {
 
     func switchWorkspace(to url: URL, openBrowser: Bool = true) {
         guard FileManager.default.fileExists(atPath: url.path) else { return }
+        workspaceBeforeTemp = nil
         workspaceURL = url.resolvingSymlinksInPath()
         ensureRecentWorkspace(workspaceURL)
         saveConfig()
@@ -464,6 +466,27 @@ final class AgentStore: ObservableObject {
         if openBrowser {
             sidebarSection = .workspace
         }
+    }
+
+    /// Carpeta solo para el chat actual: no se guarda en la configuración ni en recientes.
+    func pickTemporaryFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url?.resolvingSymlinksInPath() else { return }
+        let home = FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path
+        guard url.path != "/", url.path != home else { return }
+        if workspaceBeforeTemp == nil { workspaceBeforeTemp = workspaceURL }
+        workspaceURL = url
+        refreshTree()
+    }
+
+    func clearTemporaryFolder() {
+        guard let previous = workspaceBeforeTemp else { return }
+        workspaceBeforeTemp = nil
+        workspaceURL = previous
+        refreshTree()
     }
 
     func removeRecentWorkspace(_ url: URL) {
@@ -802,6 +825,7 @@ final class AgentStore: ObservableObject {
             saveCurrentConversation()
         }
         stopGeneration()
+        if currentConvId != rec.id { clearTemporaryFolder() }
         currentConvId = rec.id
         currentConvTitle = rec.title
         apiHistory = rec.messages
@@ -852,6 +876,7 @@ final class AgentStore: ObservableObject {
             saveCurrentConversation()
         }
         stopGeneration()
+        clearTemporaryFolder()
         currentConvId = nil
         currentConvTitle = "New Chat"
         apiHistory = []
