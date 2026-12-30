@@ -239,6 +239,7 @@ enum MessageRole: String, Codable {
 }
 
 struct UIMessage: Identifiable {
+    var replyModelLabel: String? = nil
     let id: String
     let role: MessageRole
     var text: String

@@ -94,11 +94,9 @@ final class AgentStore: ObservableObject {
     @Published var requestedSettingsCategory: String? = nil
     @Published var pinnedSkillIds: Set<String> = []
 
-    private var apiHistory: [SavedMessage] = []
-    private var runTask: Task<Void, Never>? = nil
+    let coordinator = ChatGenerationCoordinator()
     private var attachmentTasks: [UUID: Task<ChatAttachment?, Never>] = [:]
-    private var approvalContinuation: CheckedContinuation<ApprovalDecision, Never>? = nil
-    private var allowAllThisTurn: Bool = false
+    private var apiHistory: [SavedMessage] = []
 
     static let stateDir: URL = EngineManager.splashSupportDir.appendingPathComponent("DarkMatter")
     static let convsDir: URL = stateDir.appendingPathComponent("conversations")
@@ -153,6 +151,14 @@ final class AgentStore: ObservableObject {
                     }
                 }
             }
+        }
+    
+        NotificationCenter.default.addObserver(
+            forName: NSNotification.Name("dm.stopLocalAgent"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.stopGeneration() }
         }
     }
 
@@ -479,6 +485,12 @@ final class AgentStore: ObservableObject {
         guard url.path != "/", url.path != home else { return }
         if workspaceBeforeTemp == nil { workspaceBeforeTemp = workspaceURL }
         workspaceURL = url
+        if let id = currentConvId {
+            coordinator.updateSession(id) { s in
+                s.workspaceBeforeTemp = workspaceBeforeTemp
+                s.workspaceURL = url
+            }
+        }
         refreshTree()
     }
 
@@ -486,6 +498,12 @@ final class AgentStore: ObservableObject {
         guard let previous = workspaceBeforeTemp else { return }
         workspaceBeforeTemp = nil
         workspaceURL = previous
+        if let id = currentConvId {
+            coordinator.updateSession(id) { s in
+                s.workspaceBeforeTemp = nil
+                s.workspaceURL = previous
+            }
+        }
         refreshTree()
     }
 
@@ -796,12 +814,23 @@ final class AgentStore: ObservableObject {
 
     /// Writes a conversation snapshot atomically under its explicit ID so switching chats
     /// during generation can never overwrite another conversation or lose messages.
-    func saveConversationSnapshot(id: String, title: String, workspacePath: String, messages: [SavedMessage]) {
+    func saveConversationSnapshot(id: String, title: String, workspacePath: String, messages: [SavedMessage], bumpDate: Bool = true) {
         guard !messages.isEmpty, !deletedConvIds.contains(id) else { return }
+        let fileURL = Self.convsDir.appendingPathComponent("\(id).json")
+        var effectiveDate = Date()
+        if !bumpDate,
+           let existingData = try? Data(contentsOf: fileURL),
+           let existingRec = try? {
+               let d = JSONDecoder()
+               d.dateDecodingStrategy = .iso8601
+               return try d.decode(ConversationRecord.self, from: existingData)
+           }() {
+            effectiveDate = existingRec.updatedAt
+        }
         let rec = ConversationRecord(
             id: id,
             title: title,
-            updatedAt: Date(),
+            updatedAt: effectiveDate,
             workspacePath: workspacePath,
             messages: messages
         )
@@ -814,25 +843,73 @@ final class AgentStore: ObservableObject {
         refreshConversations()
     }
 
-    func loadConversation(_ id: String) {
-        let url = Self.convsDir.appendingPathComponent("\(id).json")
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let data = try? Data(contentsOf: url),
-              let rec = try? decoder.decode(ConversationRecord.self, from: data) else { return }
-        // Persist any in-progress chat BEFORE cancelling and switching away!
-        if currentConvId != rec.id && !apiHistory.isEmpty {
-            saveCurrentConversation()
+    private func commitActiveViewToCoordinator() {
+        guard let id = currentConvId else { return }
+        if coordinator.isRunning(id) {
+            // While running, coordinator owns live messages/history/plan/alerts — only sync user-editable metadata.
+            coordinator.updateSession(id) { s in
+                s.title = currentConvTitle
+            }
+            return
         }
-        stopGeneration()
-        if currentConvId != rec.id { clearTemporaryFolder() }
-        currentConvId = rec.id
-        currentConvTitle = rec.title
-        apiHistory = rec.messages
-        // Group consecutive assistant/tool steps from the same turn into a single compact UIMessage.
+        coordinator.ensureSession(
+            id: id,
+            title: currentConvTitle,
+            workspaceURL: workspaceURL,
+            workspaceBeforeTemp: workspaceBeforeTemp,
+            activeClassId: activeClassId,
+            activeClassSubfolder: activeClassSubfolder
+        )
+        coordinator.updateSession(id) { s in
+            s.title = currentConvTitle
+            s.workspaceURL = workspaceURL
+            s.workspaceBeforeTemp = workspaceBeforeTemp
+            s.activeClassId = activeClassId
+            s.activeClassSubfolder = activeClassSubfolder
+            s.messages = messages
+            s.apiHistory = apiHistory
+            s.planSteps = planSteps
+            s.modelAlert = modelAlert
+            s.statusText = statusText
+            s.latestMetrics = latestMetrics
+        }
+    }
+
+    private func applySessionToView(_ state: ConversationSessionState) {
+        currentConvId = state.id
+        currentConvTitle = state.title
+        workspaceURL = state.workspaceURL
+        workspaceBeforeTemp = state.workspaceBeforeTemp
+        activeClassId = state.activeClassId
+        activeClassSubfolder = state.activeClassSubfolder
+        messages = state.messages
+        apiHistory = state.apiHistory
+        planSteps = state.planSteps
+        modelAlert = state.modelAlert
+        statusText = state.statusText
+        latestMetrics = state.latestMetrics
+        isRunning = state.isRunning
+        isGeneratingImage = state.isGeneratingImage
+        imageGenProgress = state.imageGenProgress
+        imageGenStage = state.imageGenStage
+        imageGenStartedAt = state.imageGenStartedAt
+        imageGenETASeconds = state.imageGenETASeconds
+        currentTurnStartedAt = state.currentTurnStartedAt
+        lastModelActivityAt = state.lastModelActivityAt
+        pendingApproval = state.pendingApproval
+    }
+
+    private func mutateSession(_ id: String, _ block: (inout ConversationSessionState) -> Void) {
+        coordinator.updateSession(id, mutate: block)
+        if currentConvId == id, let updated = coordinator.session(for: id) {
+            applySessionToView(updated)
+        }
+    }
+
+    private func parseMessages(from saved: [SavedMessage]) -> [UIMessage] {
         var grouped: [UIMessage] = []
         var activeAssistant: UIMessage? = nil
-        for m in rec.messages {
+        for m in saved {
             switch m.role {
             case "user":
                 if let pending = activeAssistant { grouped.append(pending); activeAssistant = nil }
@@ -857,13 +934,75 @@ final class AgentStore: ObservableObject {
             }
         }
         if let pending = activeAssistant { grouped.append(pending) }
-        messages = grouped
-        planSteps = []
-        modelAlert = nil
+        return grouped
+    }
+
+    func loadConversation(_ id: String) {
+        if currentConvId == id, let live = coordinator.session(for: id) {
+            applySessionToView(live)
+            return
+        }
+        // Preserve current chat state in coordinator & on disk WITHOUT stopping background generation!
+        commitActiveViewToCoordinator()
+        if let prevId = currentConvId, let prev = coordinator.session(for: prevId), !prev.apiHistory.isEmpty {
+            saveConversationSnapshot(id: prev.id, title: prev.title, workspacePath: prev.workspaceURL.path, messages: prev.apiHistory, bumpDate: false)
+        } else if let curId = currentConvId, !apiHistory.isEmpty {
+            saveConversationSnapshot(id: curId, title: currentConvTitle, workspacePath: workspaceURL.path, messages: apiHistory, bumpDate: false)
+        }
+
+        // If target conversation already has a live session in coordinator (e.g. still generating in background),
+        // restore it directly so streamed chunks are preserved seamlessly!
+        if let existing = coordinator.session(for: id) {
+            applySessionToView(existing)
+            refreshTree()
+            return
+        }
+
+        let url = Self.convsDir.appendingPathComponent("\(id).json")
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let data = try? Data(contentsOf: url),
+              let rec = try? decoder.decode(ConversationRecord.self, from: data) else { return }
+
+        let baseWorkspace = workspaceBeforeTemp ?? workspaceURL
+        let recWorkspace = FileManager.default.fileExists(atPath: rec.workspacePath)
+            ? URL(fileURLWithPath: rec.workspacePath)
+            : baseWorkspace
+        let tempBefore: URL? = (recWorkspace.resolvingSymlinksInPath().path != baseWorkspace.resolvingSymlinksInPath().path)
+            ? baseWorkspace
+            : nil
+        let grouped = parseMessages(from: rec.messages)
+        let state = coordinator.ensureSession(
+            id: rec.id,
+            title: rec.title,
+            workspaceURL: recWorkspace,
+            workspaceBeforeTemp: tempBefore
+        )
+        _ = state
+        coordinator.updateSession(rec.id) { s in
+            s.title = rec.title
+            s.workspaceURL = recWorkspace
+            s.workspaceBeforeTemp = tempBefore
+            s.messages = grouped
+            s.apiHistory = rec.messages
+            s.planSteps = []
+            s.modelAlert = nil
+            s.isRunning = false
+            s.statusText = "Ready"
+        }
+        if let loaded = coordinator.session(for: rec.id) {
+            applySessionToView(loaded)
+        }
+        refreshTree()
     }
 
     func deleteConversation(_ id: String) {
         deletedConvIds.insert(id)
+        let wasActiveSlot = coordinator.isActiveSlot(id)
+        coordinator.removeSession(id)
+        if wasActiveSlot {
+            ActiveSubprocessRegistry.terminateAllAsync()
+        }
         if currentConvId == id {
             newChat(saveCurrent: false)
         }
@@ -873,49 +1012,60 @@ final class AgentStore: ObservableObject {
     }
 
     func newChat(saveCurrent: Bool = true) {
-        if saveCurrent && !apiHistory.isEmpty {
-            saveCurrentConversation()
+        if saveCurrent {
+            commitActiveViewToCoordinator()
+            if let prevId = currentConvId, let prev = coordinator.session(for: prevId), !prev.apiHistory.isEmpty {
+                saveConversationSnapshot(id: prev.id, title: prev.title, workspacePath: prev.workspaceURL.path, messages: prev.apiHistory)
+            } else if !apiHistory.isEmpty {
+                saveCurrentConversation()
+            }
         }
-        stopGeneration()
-        clearTemporaryFolder()
+        // DO NOT stop background generation in previous chat when starting a new chat!
+        if let previous = workspaceBeforeTemp {
+            workspaceBeforeTemp = nil
+            workspaceURL = previous
+            refreshTree()
+        }
         currentConvId = nil
         currentConvTitle = "New Chat"
         apiHistory = []
         messages = []
         planSteps = []
         modelAlert = nil
+        pendingApproval = nil
+        isRunning = false
+        isGeneratingImage = false
+        imageGenProgress = 0.0
+        imageGenStage = ""
+        imageGenStartedAt = nil
+        imageGenETASeconds = nil
+        currentTurnStartedAt = nil
+        statusText = "Ready"
         latestMetrics = "Ready"
     }
 
     // MARK: - Approvals & Stop
 
     func resolveApproval(_ decision: ApprovalDecision) {
-        pendingApproval = nil
-        if decision == .allowTurn {
-            allowAllThisTurn = true
-            approvalContinuation?.resume(returning: .allowOnce)
-        } else {
-            approvalContinuation?.resume(returning: decision)
+        guard let id = currentConvId else { return }
+        coordinator.resolveApproval(for: id, decision: decision)
+        if let updated = coordinator.session(for: id) {
+            applySessionToView(updated)
         }
-        approvalContinuation = nil
     }
 
     func stopGeneration() {
-        watchdogTask?.cancel()
-        watchdogTask = nil
-        runTask?.cancel()
-        runTask = nil
-        if let cont = approvalContinuation {
-            approvalContinuation = nil
-            pendingApproval = nil
-            cont.resume(returning: .deny)
+        guard let id = currentConvId else { return }
+        stopGeneration(for: id)
+    }
+
+    func stopGeneration(for id: String) {
+        let wasActiveSlot = coordinator.cancel(id)
+        if wasActiveSlot {
+            ActiveSubprocessRegistry.terminateAllAsync()
         }
-        ActiveSubprocessRegistry.terminateAll()
-        isRunning = false
-        statusText = "Stopped"
-        if let idx = messages.indices.last, messages[idx].isStreaming {
-            messages[idx].isStreaming = false
-            messages[idx].endedAt = Date()
+        if currentConvId == id, let updated = coordinator.session(for: id) {
+            applySessionToView(updated)
         }
     }
 
@@ -926,7 +1076,8 @@ final class AgentStore: ObservableObject {
         guard !didShutDown else { return }
         didShutDown = true
         freefall.shutdownAll()
-        stopGeneration()
+        coordinator.cancelAll()
+        ActiveSubprocessRegistry.terminateAll()
         engine.shutdownSync()
     }
 
@@ -1359,9 +1510,256 @@ final class AgentStore: ObservableObject {
         return (displayPrompt, modelPrompt, imageDataURLs, imageThumbs)
     }
 
+
+
+    private func sendHybridPrompt(_ text: String) {
+        guard GeminiCloudClient.hasAPIKey else {
+            sendPromptWithForceLocal(text)
+            return
+        }
+        let targetConvId = currentConvId ?? String(UUID().uuidString.prefix(12))
+        guard !coordinator.isRunning(targetConvId) else { return }
+
+        if apiHistory.isEmpty {
+            currentConvTitle = String(text.prefix(44)) + (text.count > 44 ? "…" : "")
+        }
+        currentConvId = targetConvId
+        let convTitle = currentConvTitle
+        let convWorkspace = workspaceURL
+        let wsPath = convWorkspace.path
+
+        coordinator.ensureSession(
+            id: targetConvId,
+            title: convTitle,
+            workspaceURL: convWorkspace,
+            workspaceBeforeTemp: workspaceBeforeTemp,
+            activeClassId: activeClassId,
+            activeClassSubfolder: activeClassSubfolder
+        )
+
+        let priorHistory: [GeminiCloudClient.ChatMessage] = apiHistory.compactMap { msg in
+            let role = msg.role == "assistant" ? "model" : (msg.role == "user" ? "user" : "")
+            guard !role.isEmpty, let content = msg.content, !content.isEmpty else { return nil }
+            return GeminiCloudClient.ChatMessage(role: role, text: content)
+        }
+
+        let userMsg = UIMessage(role: .user, text: text, timestamp: Date())
+        var placeholderAssistant = UIMessage(role: .assistant, text: "", timestamp: Date())
+        placeholderAssistant.replyModelLabel = "Gemini · \(GeminiCloudClient.selectedModel)"
+        messages.append(userMsg)
+        messages.append(placeholderAssistant)
+        apiHistory.append(SavedMessage(role: "user", content: text, image_data_urls: nil, timestamp: Date()))
+
+        let assistantIndex = messages.count - 1
+        let startedAt = Date()
+        isRunning = true
+        statusText = "Gemini..."
+
+        _ = coordinator.beginTask(id: targetConvId) { [weak self] in
+            guard let self else { return }
+            self.mutateSession(targetConvId) { s in
+                s.isRunning = true
+                s.statusText = "Gemini..."
+                s.currentTurnStartedAt = startedAt
+                s.messages = self.messages
+                s.apiHistory = self.apiHistory
+            }
+            do {
+                let route = try await GeminiCloudClient.routeHybrid(
+                    history: priorHistory,
+                    userMessage: text,
+                    workspacePath: wsPath
+                )
+                switch route {
+                case .answer(let reply):
+                    NotificationCenter.default.post(name: NSNotification.Name("dm.stopLocalAgent"), object: nil)
+                    let modelTag = "Gemini · \(GeminiCloudClient.selectedModel)"
+                    self.mutateSession(targetConvId) { s in
+                        if assistantIndex < s.messages.count {
+                            s.messages[assistantIndex].text = reply
+                            s.messages[assistantIndex].replyModelLabel = modelTag
+                        }
+                        s.apiHistory.append(SavedMessage(role: "assistant", content: reply, image_data_urls: nil, timestamp: Date()))
+                        s.isRunning = false
+                        s.statusText = "Ready"
+                        s.currentTurnStartedAt = nil
+                    }
+                    if self.currentConvId == targetConvId {
+                        if assistantIndex < self.messages.count {
+                            self.messages[assistantIndex].text = reply
+                            self.messages[assistantIndex].replyModelLabel = modelTag
+                        }
+                        self.apiHistory.append(SavedMessage(role: "assistant", content: reply, image_data_urls: nil, timestamp: Date()))
+                        self.isRunning = false
+                        self.statusText = "Ready"
+                    }
+                case .delegateLocal(let instruction):
+                    // Quitamos el placeholder de Gemini Y la burbuja de usuario duplicada antes de despertar al agente local
+                    let userIdx = assistantIndex - 1
+                    self.mutateSession(targetConvId) { s in
+                        if assistantIndex < s.messages.count {
+                            s.messages.remove(at: assistantIndex)
+                        }
+                        if userIdx >= 0 && userIdx < s.messages.count && s.messages[userIdx].role == .user {
+                            s.messages.remove(at: userIdx)
+                        }
+                        if let last = s.apiHistory.last, last.role == "user" {
+                            s.apiHistory.removeLast()
+                        }
+                        s.isRunning = false
+                        s.statusText = "Local (Agente)..."
+                    }
+                    if self.currentConvId == targetConvId {
+                        if assistantIndex < self.messages.count {
+                            self.messages.remove(at: assistantIndex)
+                        }
+                        if userIdx >= 0 && userIdx < self.messages.count && self.messages[userIdx].role == .user {
+                            self.messages.remove(at: userIdx)
+                        }
+                        if let last = self.apiHistory.last, last.role == "user" {
+                            self.apiHistory.removeLast()
+                        }
+                        self.isRunning = false
+                        self.statusText = "Local (Agente)..."
+                    }
+                    self.sendPromptWithForceLocal(instruction)
+                }
+            } catch {
+                let errText = "Error Gemini: \(error.localizedDescription)"
+                self.mutateSession(targetConvId) { s in
+                    if assistantIndex < s.messages.count {
+                        s.messages[assistantIndex].text = errText
+                        s.messages[assistantIndex].replyModelLabel = "Gemini"
+                    }
+                    s.isRunning = false
+                    s.statusText = "Error"
+                    s.currentTurnStartedAt = nil
+                }
+                if self.currentConvId == targetConvId {
+                    if assistantIndex < self.messages.count {
+                        self.messages[assistantIndex].text = errText
+                        self.messages[assistantIndex].replyModelLabel = "Gemini"
+                    }
+                    self.isRunning = false
+                    self.statusText = "Error"
+                }
+            }
+        }
+    }
+
+    private func sendPromptWithForceLocal(_ rawText: String) {
+        let prevMode = ChatProviderMode.current
+        ChatProviderMode.current = .local
+        defer { ChatProviderMode.current = prevMode }
+        sendPrompt(rawText)
+    }
+
+    private func sendGeminiDirectPrompt(_ text: String) {
+        let targetConvId = currentConvId ?? String(UUID().uuidString.prefix(12))
+        guard !coordinator.isRunning(targetConvId) else { return }
+
+        if apiHistory.isEmpty {
+            currentConvTitle = String(text.prefix(44)) + (text.count > 44 ? "…" : "")
+        }
+        currentConvId = targetConvId
+        let convTitle = currentConvTitle
+        let convWorkspace = workspaceURL
+
+        coordinator.ensureSession(
+            id: targetConvId,
+            title: convTitle,
+            workspaceURL: convWorkspace,
+            workspaceBeforeTemp: workspaceBeforeTemp,
+            activeClassId: activeClassId,
+            activeClassSubfolder: activeClassSubfolder
+        )
+
+        let priorHistory: [GeminiCloudClient.ChatMessage] = apiHistory.compactMap { msg in
+            let role = msg.role == "assistant" ? "model" : (msg.role == "user" ? "user" : "")
+            guard !role.isEmpty else { return nil }
+            guard let content = msg.content, !content.isEmpty else { return nil }
+            return GeminiCloudClient.ChatMessage(role: role, text: content)
+        }
+
+        let userMsg = UIMessage(role: .user, text: text, timestamp: Date())
+        var placeholderAssistant = UIMessage(role: .assistant, text: "", timestamp: Date())
+        placeholderAssistant.replyModelLabel = "Gemini · \(GeminiCloudClient.selectedModel)"
+        messages.append(userMsg)
+        messages.append(placeholderAssistant)
+        apiHistory.append(SavedMessage(role: "user", content: text, image_data_urls: nil, timestamp: Date()))
+
+        let assistantIndex = messages.count - 1
+        let startedAt = Date()
+        isRunning = true
+        statusText = "Gemini..."
+
+        _ = coordinator.beginTask(id: targetConvId) { [weak self] in
+            guard let self else { return }
+            self.mutateSession(targetConvId) { s in
+                s.isRunning = true
+                s.statusText = "Gemini..."
+                s.currentTurnStartedAt = startedAt
+                s.messages = self.messages
+                s.apiHistory = self.apiHistory
+            }
+            do {
+                let reply = try await GeminiCloudClient.sendChat(history: priorHistory, userMessage: text)
+                self.mutateSession(targetConvId) { s in
+                    if assistantIndex < s.messages.count {
+                        s.messages[assistantIndex].text = reply
+                        s.messages[assistantIndex].replyModelLabel = "Gemini · \(GeminiCloudClient.selectedModel)"
+                    }
+                    s.apiHistory.append(SavedMessage(role: "assistant", content: reply, image_data_urls: nil, timestamp: Date()))
+                    s.isRunning = false
+                    s.statusText = "Ready"
+                    s.currentTurnStartedAt = nil
+                }
+                if self.currentConvId == targetConvId {
+                    if assistantIndex < self.messages.count {
+                        self.messages[assistantIndex].text = reply
+                        self.messages[assistantIndex].replyModelLabel = "Gemini · \(GeminiCloudClient.selectedModel)"
+                    }
+                    self.apiHistory.append(SavedMessage(role: "assistant", content: reply, image_data_urls: nil, timestamp: Date()))
+                    self.isRunning = false
+                    self.statusText = "Ready"
+                }
+            } catch {
+                let errText = "Error Gemini: \(error.localizedDescription)"
+                self.mutateSession(targetConvId) { s in
+                    if assistantIndex < s.messages.count {
+                        s.messages[assistantIndex].text = errText
+                    }
+                    s.isRunning = false
+                    s.statusText = "Error"
+                    s.currentTurnStartedAt = nil
+                }
+                if self.currentConvId == targetConvId {
+                    if assistantIndex < self.messages.count {
+                        self.messages[assistantIndex].text = errText
+                    }
+                    self.isRunning = false
+                    self.statusText = "Error"
+                }
+            }
+        }
+    }
+
     func sendPrompt(_ rawText: String) {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (!text.isEmpty || !attachedFiles.isEmpty), !isRunning else { return }
+        guard !text.isEmpty || !attachedFiles.isEmpty else { return }
+
+        if ChatProviderMode.current == .geminiDirect && attachedFiles.isEmpty {
+            sendGeminiDirectPrompt(text)
+            return
+        }
+        if ChatProviderMode.current == .hybrid && attachedFiles.isEmpty {
+            sendHybridPrompt(text)
+            return
+        }
+        
+        let targetConvId = currentConvId ?? String(UUID().uuidString.prefix(12))
+        // Prevent duplicate generation tasks for the same conversation while allowing other chats to run/queue.
+        guard !coordinator.isRunning(targetConvId) else { return }
 
         let attachments = attachedFiles
         let pendingTasks = attachments.reduce(into: [UUID: Task<ChatAttachment?, Never>]()) { acc, att in
@@ -1378,52 +1776,91 @@ final class AgentStore: ObservableObject {
             let titleSrc = text.isEmpty ? (attachments.first?.name ?? "Chat") : text
             currentConvTitle = String(titleSrc.prefix(44)) + (titleSrc.count > 44 ? "…" : "")
         }
-        if currentConvId == nil {
-            currentConvId = String(UUID().uuidString.prefix(12))
-        }
+        currentConvId = targetConvId
+        let convTitle = currentConvTitle
+        let convWorkspace = workspaceURL
+        let convBeforeTemp = workspaceBeforeTemp
+        let convClassId = activeClassId
+        let convClassSub = activeClassSubfolder
+
+        coordinator.ensureSession(
+            id: targetConvId,
+            title: convTitle,
+            workspaceURL: convWorkspace,
+            workspaceBeforeTemp: convBeforeTemp,
+            activeClassId: convClassId,
+            activeClassSubfolder: convClassSub
+        )
 
         let willUseVision = selectedPreset.enablesVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision != false)
         let userMsgIndex: Int
+        let userDisplay: UIMessage
+        var newSavedUser: SavedMessage? = nil
         if pendingTasks.isEmpty {
             let bundle = Self.buildPromptBundle(text: text, attachments: attachments, visionEnabled: willUseVision)
-            apiHistory.append(SavedMessage(
+            newSavedUser = SavedMessage(
                 role: "user",
                 content: bundle.modelPrompt,
                 image_data_urls: bundle.imageDataURLs.isEmpty ? nil : bundle.imageDataURLs,
                 timestamp: Date()
-            ))
+            )
             userMsgIndex = messages.count
-            messages.append(UIMessage(
+            userDisplay = UIMessage(
                 role: .user,
                 text: bundle.displayPrompt,
                 imageThumbnails: bundle.imageThumbs
-            ))
-            // Persist immediately so switching chats mid-turn never loses this conversation!
-            saveCurrentConversation()
+            )
         } else {
             let bundle = Self.buildPromptBundle(text: text, attachments: attachments, visionEnabled: willUseVision)
             userMsgIndex = messages.count
-            messages.append(UIMessage(role: .user, text: bundle.displayPrompt))
+            userDisplay = UIMessage(role: .user, text: bundle.displayPrompt)
         }
 
-        allowAllThisTurn = false
-        modelAlert = nil
-        lastModelActivityAt = Date()
-        isRunning = true
-        currentTurnStartedAt = Date()
-        statusText = pendingTasks.isEmpty ? "Connecting to Splash…" : L10n.t("Preparing attachment…", "Preparando adjunto…")
+        let currentSaved = apiHistory
+        let currentUIMsgs = messages
+        coordinator.updateSession(targetConvId) { s in
+            s.title = convTitle
+            s.workspaceURL = convWorkspace
+            s.workspaceBeforeTemp = convBeforeTemp
+            s.activeClassId = convClassId
+            s.activeClassSubfolder = convClassSub
+            s.apiHistory = currentSaved + (newSavedUser.map { [$0] } ?? [])
+            s.messages = currentUIMsgs + [userDisplay]
+            s.planSteps = []
+            s.modelAlert = nil
+            s.lastModelActivityAt = Date()
+            s.statusText = pendingTasks.isEmpty ? "Connecting to Splash…" : L10n.t("Preparing attachment…", "Preparando adjunto…")
+        }
+        if let updated = coordinator.session(for: targetConvId) {
+            applySessionToView(updated)
+            if newSavedUser != nil {
+                // Persist immediately so switching chats mid-turn never loses this conversation!
+                saveConversationSnapshot(id: updated.id, title: updated.title, workspacePath: updated.workspaceURL.path, messages: updated.apiHistory)
+            }
+        }
 
-        runTask = Task { [weak self] in
+        _ = coordinator.beginTask(id: targetConvId) { [weak self] in
             await self?.runAgentLoop(
+                convID: targetConvId,
                 pendingAttachments: attachments,
                 pendingTasks: pendingTasks,
                 userMsgIndex: pendingTasks.isEmpty ? nil : userMsgIndex,
                 rawUserText: text
             )
         }
+        if let updated = coordinator.session(for: targetConvId), currentConvId == targetConvId {
+            applySessionToView(updated)
+        }
     }
 
-    private func systemPrompt() -> String {
+    private func systemPrompt(
+        workspaceOverride: URL? = nil,
+        activeClassOverride: ClassFolder? = nil,
+        activeSubfolderOverride: String? = nil
+    ) -> String {
+        let effectiveWorkspace = workspaceOverride ?? workspaceURL
+        let effectiveClass = activeClassOverride ?? activeClass
+        let effectiveSub = activeSubfolderOverride ?? activeClassSubfolder
         var caps: [String] = []
         if enableFiles {
             caps.append(permissionMode == .readonly ? "inspect/search workspace files (read-only)" : "create, read, edit, search, and delete workspace files")
@@ -1436,8 +1873,8 @@ final class AgentStore: ObservableObject {
         }
         let capText = caps.isEmpty ? "chat only" : caps.joined(separator: "; ")
         var classBlock = ""
-        if let cls = activeClass {
-            let scopedSub = activeClassSubfolder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if let cls = effectiveClass {
+            let scopedSub = effectiveSub.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let relevantMaterials: [ClassMaterial]
             if scopedSub.isEmpty {
                 relevantMaterials = cls.materials
@@ -1482,7 +1919,7 @@ final class AgentStore: ObservableObject {
 
         return """
         You are DarkMatter, a local macOS agentic coding, design & research assistant.
-        OS: macOS | Workspace: \(workspaceURL.path) | Mode: \(permissionMode.rawValue) | Tools: \(capText)
+        OS: macOS | Workspace: \(effectiveWorkspace.path) | Mode: \(permissionMode.rawValue) | Tools: \(capText)
         \(classBlock)\(skillBlock)
 
         Rules:
@@ -1513,32 +1950,39 @@ final class AgentStore: ObservableObject {
     }
 
     private func startStallWatchdog(turnConvId: String) {
-        watchdogTask?.cancel()
-        watchdogTask = Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
-                guard let self, self.isRunning, self.currentConvId == turnConvId else { return }
-                if self.pendingApproval != nil || self.isGeneratingImage {
-                    self.lastModelActivityAt = Date()
+                guard let self,
+                      let session = self.coordinator.session(for: turnConvId),
+                      session.isRunning else { return }
+                if session.isQueued || session.pendingApproval != nil || session.isGeneratingImage {
+                    self.mutateSession(turnConvId) { s in s.lastModelActivityAt = Date() }
                     continue
                 }
                 if self.engine.memoryPressure.lowercased() == "critical" {
-                    self.modelAlert = ModelAlert(
-                        id: "mem-critical",
-                        severity: .critical,
-                        title: L10n.t("Critical memory pressure", "Presión de memoria crítica"),
-                        message: L10n.t("Close heavy apps or lower the context window to avoid stalling.", "Cierra apps pesadas o baja la ventana de contexto para evitar bloqueos."),
-                        action: .stop
-                    )
+                    self.mutateSession(turnConvId) { s in
+                        s.modelAlert = ModelAlert(
+                            id: "mem-critical",
+                            severity: .critical,
+                            title: L10n.t("Critical memory pressure", "Presión de memoria crítica"),
+                            message: L10n.t("Close heavy apps or lower the context window to avoid stalling.", "Cierra apps pesadas o baja la ventana de contexto para evitar bloqueos."),
+                            action: .stop
+                        )
+                    }
                     continue
                 }
-                let silentSecs = Int(Date().timeIntervalSince(self.lastModelActivityAt))
+                let silentSecs = Int(Date().timeIntervalSince(session.lastModelActivityAt))
                 if let evaluated = Self.evaluateStallAlert(silentSeconds: silentSecs) {
-                    self.modelAlert = evaluated
-                } else if self.modelAlert?.id == "stall-warn" || self.modelAlert?.id == "stall-crit" {
-                    self.modelAlert = nil
+                    self.mutateSession(turnConvId) { s in s.modelAlert = evaluated }
+                } else if session.modelAlert?.id == "stall-warn" || session.modelAlert?.id == "stall-crit" {
+                    self.mutateSession(turnConvId) { s in s.modelAlert = nil }
                 }
             }
+        }
+        coordinator.updateSession(turnConvId) { s in
+            s.watchdogTask?.cancel()
+            s.watchdogTask = task
         }
     }
 
@@ -1571,57 +2015,69 @@ final class AgentStore: ObservableObject {
     }
 
     private func runAgentLoop(
+        convID turnConvId: String,
         pendingAttachments: [ChatAttachment] = [],
         pendingTasks: [UUID: Task<ChatAttachment?, Never>] = [:],
         userMsgIndex: Int? = nil,
         rawUserText: String = ""
     ) async {
-        let turnConvId = currentConvId ?? String(UUID().uuidString.prefix(12))
-        currentConvId = turnConvId
-        let turnTitle = currentConvTitle
-        let turnWorkspacePath = workspaceURL.path
+        guard let initialSession = coordinator.session(for: turnConvId) else { return }
+        let turnTitle = initialSession.title
+        let turnWorkspaceURL = initialSession.workspaceURL
+        let turnWorkspacePath = turnWorkspaceURL.path
+        let turnActiveClass = initialSession.activeClassId.flatMap { cid in classes.first { $0.id == cid } }
+        let turnActiveSubfolder = initialSession.activeClassSubfolder
         var turnToolCallsCount = 0
         var turnHadError = false
         var lastFailedToolName = ""
         var consecutiveToolFailures = 0
         var finishedWithMaxSteps = false
-        planSteps = []
-        lastModelActivityAt = Date()
-        startStallWatchdog(turnConvId: turnConvId)
+
         defer {
-            watchdogTask?.cancel()
-            watchdogTask = nil
-            // Only clear live UI state if the user is STILL viewing this conversation!
-            if currentConvId == turnConvId {
-                isRunning = false
-                currentTurnStartedAt = nil
-                pendingApproval = nil
-                planSteps = []
-                if autoThinking {
-                    let ongoing = activeClass != nil || messages.count >= 6
-                    let cool = Self.cooldownThinkingLevel(
-                        hadError: turnHadError,
-                        totalToolCalls: turnToolCallsCount,
-                        hasOngoingContext: ongoing
-                    )
-                    if reasoningLevel.stepIndex > cool.level.stepIndex {
-                        reasoningLevel = cool.level
-                        enableThinking = (cool.level != .off)
-                        lastAutoReason = cool.reason
-                        saveConfig()
-                    }
+            coordinator.releaseInferenceSlot(for: turnConvId)
+            mutateSession(turnConvId) { s in
+                s.watchdogTask?.cancel()
+                s.watchdogTask = nil
+                s.isRunning = false
+                s.isQueued = false
+                s.isGeneratingImage = false
+                s.currentTurnStartedAt = nil
+                s.pendingApproval = nil
+                s.planSteps = []
+                if let last = s.messages.indices.last, s.messages[last].isStreaming {
+                    s.messages[last].isStreaming = false
+                    s.messages[last].endedAt = Date()
                 }
+            }
+            if autoThinking {
+                let ongoing = turnActiveClass != nil || (coordinator.session(for: turnConvId)?.messages.count ?? 0) >= 6
+                let cool = Self.cooldownThinkingLevel(
+                    hadError: turnHadError,
+                    totalToolCalls: turnToolCallsCount,
+                    hasOngoingContext: ongoing
+                )
+                if reasoningLevel.stepIndex > cool.level.stepIndex {
+                    reasoningLevel = cool.level
+                    enableThinking = (cool.level != .off)
+                    lastAutoReason = cool.reason
+                    saveConfig()
+                }
+            }
+            if let finalSession = coordinator.session(for: turnConvId) {
                 saveConversationSnapshot(
                     id: turnConvId,
                     title: turnTitle,
                     workspacePath: turnWorkspacePath,
-                    messages: apiHistory
+                    messages: finalSession.apiHistory
                 )
             }
         }
 
+        // Resolve any pending drag-and-drop OCR/extraction tasks first so queued turns start instantly.
         if !pendingTasks.isEmpty {
-            statusText = L10n.t("Preparing attachment…", "Preparando adjunto…")
+            mutateSession(turnConvId) { s in
+                s.statusText = L10n.t("Preparing attachment…", "Preparando adjunto…")
+            }
             var resolved: [ChatAttachment] = []
             for att in pendingAttachments {
                 if let task = pendingTasks[att.id] {
@@ -1635,29 +2091,48 @@ final class AgentStore: ObservableObject {
             if Task.isCancelled { return }
             let willUseVision = selectedPreset.enablesVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision != false)
             let bundle = Self.buildPromptBundle(text: rawUserText, attachments: resolved, visionEnabled: willUseVision)
-            if let uIdx = userMsgIndex, messages.indices.contains(uIdx) {
-                messages[uIdx].text = bundle.displayPrompt
-                messages[uIdx].imageThumbnails = bundle.imageThumbs
+            mutateSession(turnConvId) { s in
+                if let uIdx = userMsgIndex, s.messages.indices.contains(uIdx) {
+                    s.messages[uIdx].text = bundle.displayPrompt
+                    s.messages[uIdx].imageThumbnails = bundle.imageThumbs
+                }
+                s.apiHistory.append(SavedMessage(
+                    role: "user",
+                    content: bundle.modelPrompt,
+                    image_data_urls: bundle.imageDataURLs.isEmpty ? nil : bundle.imageDataURLs,
+                    timestamp: Date()
+                ))
+                s.statusText = "Connecting to Splash…"
             }
-            apiHistory.append(SavedMessage(
-                role: "user",
-                content: bundle.modelPrompt,
-                image_data_urls: bundle.imageDataURLs.isEmpty ? nil : bundle.imageDataURLs,
-                timestamp: Date()
-            ))
-            statusText = "Connecting to Splash…"
+            if let updated = coordinator.session(for: turnConvId) {
+                saveConversationSnapshot(id: turnConvId, title: turnTitle, workspacePath: turnWorkspacePath, messages: updated.apiHistory)
+            }
         }
+
+        // Safely serialize inference against Splash (--max-concurrent-requests 1) so switching chats
+        // never cancels background generation and competing turns queue cleanly in FIFO order.
+        let acquired = await coordinator.acquireInferenceSlot(for: turnConvId)
+        guard acquired, !Task.isCancelled else { return }
+        if let s = coordinator.session(for: turnConvId), currentConvId == turnConvId {
+            applySessionToView(s)
+        }
+        mutateSession(turnConvId) { s in
+            s.lastModelActivityAt = Date()
+            s.statusText = "Connecting to Splash…"
+        }
+        startStallWatchdog(turnConvId: turnConvId)
 
         // Dynamically choose optimal Thinking Level for this turn when Auto is enabled.
         if autoThinking {
-            let hasImgs = pendingAttachments.contains(where: \.isImage) || (apiHistory.last?.image_data_urls?.isEmpty == false)
+            let historyCount = coordinator.session(for: turnConvId)?.apiHistory.count ?? 0
+            let hasImgs = pendingAttachments.contains(where: \.isImage) || (coordinator.session(for: turnConvId)?.apiHistory.last?.image_data_urls?.isEmpty == false)
             let hasDocs = pendingAttachments.contains(where: { !$0.isImage })
             let rec = Self.recommendThinkingLevel(
                 prompt: rawUserText,
                 hasImages: hasImgs,
                 hasAttachments: hasDocs,
-                hasActiveClass: activeClass != nil,
-                historyCount: apiHistory.count,
+                hasActiveClass: turnActiveClass != nil,
+                historyCount: historyCount,
                 recentToolCalls: 0,
                 hasToolError: false
             )
@@ -1669,7 +2144,7 @@ final class AgentStore: ObservableObject {
 
         let base = engine.splashURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let endpoint = URL(string: "\(base)/v1/chat/completions") else {
-            appendError("Invalid Splash URL: \(engine.splashURL)")
+            appendError("Invalid Splash URL: \(engine.splashURL)", to: turnConvId)
             return
         }
 
@@ -1692,8 +2167,9 @@ final class AgentStore: ObservableObject {
                 saveConfig()
                 let shortName = L10n.compactModelName(targetModel)
                 if !engine.managedRunning {
-                    statusText = L10n.t("Starting \(shortName)…", "Iniciando \(shortName)…")
-                    // In Auto mode give at least 48K headroom so Low <-> Med transitions never need a restart.
+                    mutateSession(turnConvId) { s in
+                        s.statusText = L10n.t("Starting \(shortName)…", "Iniciando \(shortName)…")
+                    }
                     let ctxOverride: String?
                     if selectedPreset == .m4Fast {
                         ctxOverride = nil
@@ -1704,7 +2180,9 @@ final class AgentStore: ObservableObject {
                     }
                     engine.startEngine(modelId: targetModel, preset: selectedPreset, contextOverride: ctxOverride)
                 } else {
-                    statusText = L10n.t("Waiting for \(shortName)…", "Esperando a \(shortName)…")
+                    mutateSession(turnConvId) { s in
+                        s.statusText = L10n.t("Waiting for \(shortName)…", "Esperando a \(shortName)…")
+                    }
                 }
                 let deadline = Date().addingTimeInterval(90)
                 while !engine.isConnected && Date() < deadline && !Task.isCancelled {
@@ -1718,8 +2196,8 @@ final class AgentStore: ObservableObject {
             appendError(L10n.t(
                 "Could not connect to Splash at \(engine.splashURL). Install Splash.app or start a model from Settings.",
                 "No se pudo conectar con Splash en \(engine.splashURL). Instala Splash.app o inicia un modelo desde Ajustes."
-            ))
-            statusText = "Offline"
+            ), to: turnConvId)
+            mutateSession(turnConvId) { s in s.statusText = "Offline" }
             return
         }
         if let firstLive = engine.liveModels.first,
@@ -1732,14 +2210,22 @@ final class AgentStore: ObservableObject {
             enableShell: enableShell,
             enableWeb: enableWeb,
             mode: permissionMode,
-            hasActiveClass: activeClass != nil,
+            hasActiveClass: turnActiveClass != nil,
             includeImageGen: enableImageGen && Self.promptRequestsImageGen(rawUserText)
         )
 
         let modelHasVision = engine.liveModels.first(where: { $0.id == selectedModel })?.vision ?? false
         let activeModelSupportsVision = modelHasVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision == true)
-        var working: [[String: Any]] = [["role": "system", "content": systemPrompt()]]
-        for m in apiHistory {
+        var working: [[String: Any]] = [[
+            "role": "system",
+            "content": systemPrompt(
+                workspaceOverride: turnWorkspaceURL,
+                activeClassOverride: turnActiveClass,
+                activeSubfolderOverride: turnActiveSubfolder
+            )
+        ]]
+        let seedHistory = coordinator.session(for: turnConvId)?.apiHistory ?? []
+        for m in seedHistory {
             var dict: [String: Any] = ["role": m.role]
             if m.role == "user", let imgs = m.image_data_urls, !imgs.isEmpty, activeModelSupportsVision {
                 var parts: [[String: Any]] = [["type": "text", "text": m.content ?? ""]]
@@ -1761,10 +2247,13 @@ final class AgentStore: ObservableObject {
             working.append(dict)
         }
 
-        // Single UIMessage shared across all steps of this turn so repeated "Thought · 1 tool call" rows collapse into ONE compact menu.
+        // Single UIMessage shared across all steps of this turn in THIS conversation only.
         let turnStart = Date()
-        let msgIndex = messages.count
-        messages.append(UIMessage(role: .assistant, isStreaming: true, startedAt: turnStart))
+        var msgIndex = 0
+        mutateSession(turnConvId) { s in
+            msgIndex = s.messages.count
+            s.messages.append(UIMessage(role: .assistant, isStreaming: true, startedAt: turnStart))
+        }
         var combinedReasoning = ""
         var finalVisibleText = ""
 
@@ -1779,31 +2268,42 @@ final class AgentStore: ObservableObject {
                 let pct = min(99, Int((ctxRatio * 100).rounded()))
                 let usedK = String(format: "%.1f", Double(estTokens) / 1000.0)
                 let maxK = max(1, liveMaxCtx / 1000)
-                modelAlert = ModelAlert(
-                    id: "ctx-near-limit",
-                    severity: ctxRatio >= 0.92 ? .critical : .warning,
-                    title: L10n.t("Context window at \(pct)%", "Ventana de contexto al \(pct)%"),
-                    message: L10n.t(
-                        "\(usedK)K / \(maxK)K tokens — compacting older turns to keep going.",
-                        "\(usedK)K / \(maxK)K tokens — compactando turnos anteriores automáticamente."
+                mutateSession(turnConvId) { s in
+                    s.modelAlert = ModelAlert(
+                        id: "ctx-near-limit",
+                        severity: ctxRatio >= 0.92 ? .critical : .warning,
+                        title: L10n.t("Context window at \(pct)%", "Ventana de contexto al \(pct)%"),
+                        message: L10n.t(
+                            "\(usedK)K / \(maxK)K tokens — compacting older turns to keep going.",
+                            "\(usedK)K / \(maxK)K tokens — compactando turnos anteriores automáticamente."
+                        )
                     )
-                )
+                }
             }
             if step >= 24 {
-                modelAlert = ModelAlert(
-                    id: "step-limit-near",
-                    severity: .warning,
-                    title: L10n.t("Approaching step limit (\(step)/28)", "Cerca del límite de pasos (\(step)/28)"),
-                    message: L10n.t("Long task may pause at step 28.", "La tarea larga podría detenerse en el paso 28.")
-                )
+                mutateSession(turnConvId) { s in
+                    s.modelAlert = ModelAlert(
+                        id: "step-limit-near",
+                        severity: .warning,
+                        title: L10n.t("Approaching step limit (\(step)/28)", "Cerca del límite de pasos (\(step)/28)"),
+                        message: L10n.t("Long task may pause at step 28.", "La tarea larga podría detenerse en el paso 28.")
+                    )
+                }
             }
             if estTokens > softBudget {
-                statusText = L10n.t("Compacting context…", "Compactando contexto…")
+                mutateSession(turnConvId) { s in
+                    s.statusText = L10n.t("Compacting context…", "Compactando contexto…")
+                }
                 working = Self.compactMessagesForContext(working, targetTokens: softBudget, aggressive: false)
             }
 
-            statusText = step == 1 ? L10n.thinking : L10n.preparingTools(messages[msgIndex].toolCalls.count)
-            messages[msgIndex].isStreaming = true
+            mutateSession(turnConvId) { s in
+                let tcCount = s.messages.indices.contains(msgIndex) ? s.messages[msgIndex].toolCalls.count : 0
+                s.statusText = step == 1 ? L10n.thinking : L10n.preparingTools(tcCount)
+                if s.messages.indices.contains(msgIndex) {
+                    s.messages[msgIndex].isStreaming = true
+                }
+            }
 
             var didCompactRetry = false
             var tStart = Date()
@@ -1824,7 +2324,6 @@ final class AgentStore: ObservableObject {
                     "stream_options": ["include_usage": true],
                     "temperature": 0.2,
                     "max_tokens": level.maxOutputTokens,
-                    // Dynamically scaled reasoning effort, thinking budget, and preserve_thinking per Thinking Level!
                     "reasoning_effort": enableThinking ? level.apiValue : "none",
                     "preserve_thinking": enableThinking && level.preserveThinking
                 ]
@@ -1833,7 +2332,6 @@ final class AgentStore: ObservableObject {
                 }
                 if !selectedModel.isEmpty { payload["model"] = selectedModel }
                 if !tools.isEmpty {
-                    // Deterministic tool order & NO frequency/presence penalty (per Splash docs/api.md).
                     payload["tools"] = tools
                     payload["tool_choice"] = "auto"
                 }
@@ -1861,13 +2359,15 @@ final class AgentStore: ObservableObject {
                         for try await line in bytes.lines { errBody += line }
                         if http.statusCode == 400 && errBody.contains("context_length_exceeded") && !didCompactRetry {
                             didCompactRetry = true
-                            modelAlert = ModelAlert(
-                                id: "ctx-compacted",
-                                severity: .warning,
-                                title: L10n.t("Context limit hit — auto-compacted", "Límite de contexto — compactado"),
-                                message: L10n.t("Trimmed earlier tool logs and retrying automatically.", "Se recortaron logs anteriores y se está reintentando.")
-                            )
-                            statusText = L10n.t("Context full — compacting & retrying…", "Contexto lleno — compactando y reintentando…")
+                            mutateSession(turnConvId) { s in
+                                s.modelAlert = ModelAlert(
+                                    id: "ctx-compacted",
+                                    severity: .warning,
+                                    title: L10n.t("Context limit hit — auto-compacted", "Límite de contexto — compactado"),
+                                    message: L10n.t("Trimmed earlier tool logs and retrying automatically.", "Se recortaron logs anteriores y se está reintentando.")
+                                )
+                                s.statusText = L10n.t("Context full — compacting & retrying…", "Contexto lleno — compactando y reintentando…")
+                            }
                             working = Self.compactMessagesForContext(
                                 working,
                                 targetTokens: Int(Double(liveMaxCtx) * 0.55),
@@ -1875,8 +2375,13 @@ final class AgentStore: ObservableObject {
                             )
                             continue
                         }
-                        messages[msgIndex].isStreaming = false
-                        messages[msgIndex].errorText = "Splash HTTP \(http.statusCode): \(String(errBody.prefix(400)))"
+                        mutateSession(turnConvId) { s in
+                            if s.messages.indices.contains(msgIndex) {
+                                s.messages[msgIndex].isStreaming = false
+                                s.messages[msgIndex].errorText = "Splash HTTP \(http.statusCode): \(String(errBody.prefix(400)))"
+                                s.messages[msgIndex].endedAt = Date()
+                            }
+                        }
                         return
                     }
 
@@ -1896,14 +2401,14 @@ final class AgentStore: ObservableObject {
                               let delta = choices.first?["delta"] as? [String: Any] else { continue }
 
                         if let rc = delta["reasoning_content"] as? String, !rc.isEmpty {
-                            lastModelActivityAt = Date()
-                            if modelAlert?.id == "stall-warn" || modelAlert?.id == "stall-crit" { modelAlert = nil }
                             if tFirst == nil { tFirst = Date() }
                             reasoningBuf += rc
                             approxTokens += 1
                             reasoningTokensThisStep += 1
-                            if reasoningTokensThisStep >= 2200 && contentBuf.isEmpty && toolChunks.isEmpty {
-                                modelAlert = ModelAlert(
+                            let sep = combinedReasoning.isEmpty ? "" : "\n\n---\n\n"
+                            let updatedReasoning = combinedReasoning + sep + reasoningBuf
+                            let overAlert: ModelAlert? = (reasoningTokensThisStep >= 2200 && contentBuf.isEmpty && toolChunks.isEmpty)
+                                ? ModelAlert(
                                     id: "overthinking",
                                     severity: .warning,
                                     title: L10n.t("Extended thinking (\(reasoningTokensThisStep) tok)", "Pensamiento extendido (\(reasoningTokensThisStep) tok)"),
@@ -1913,14 +2418,18 @@ final class AgentStore: ObservableObject {
                                     ),
                                     action: .stop
                                 )
+                                : nil
+                            mutateSession(turnConvId) { s in
+                                s.lastModelActivityAt = Date()
+                                if s.modelAlert?.id == "stall-warn" || s.modelAlert?.id == "stall-crit" { s.modelAlert = nil }
+                                if let overAlert { s.modelAlert = overAlert }
+                                if s.messages.indices.contains(msgIndex) {
+                                    s.messages[msgIndex].reasoning = updatedReasoning
+                                }
                             }
-                            let sep = combinedReasoning.isEmpty ? "" : "\n\n---\n\n"
-                            messages[msgIndex].reasoning = combinedReasoning + sep + reasoningBuf
                         }
 
                         if let txt = delta["content"] as? String, !txt.isEmpty {
-                            lastModelActivityAt = Date()
-                            if modelAlert?.id == "stall-warn" || modelAlert?.id == "stall-crit" { modelAlert = nil }
                             if tFirst == nil { tFirst = Date() }
                             let split = splitInlineThink(txt, inThink: inInlineThink)
                             inInlineThink = split.inThink
@@ -1928,21 +2437,33 @@ final class AgentStore: ObservableObject {
                                 reasoningBuf += split.reasoning
                                 approxTokens += 1
                                 reasoningTokensThisStep += 1
-                                let sep = combinedReasoning.isEmpty ? "" : "\n\n---\n\n"
-                                messages[msgIndex].reasoning = combinedReasoning + sep + reasoningBuf
                             }
                             if !split.visible.isEmpty {
-                                if modelAlert?.id == "overthinking" { modelAlert = nil }
                                 contentBuf += split.visible
                                 approxTokens += 1
-                                messages[msgIndex].text = finalVisibleText.isEmpty ? contentBuf : contentBuf
+                            }
+                            let sep = combinedReasoning.isEmpty ? "" : "\n\n---\n\n"
+                            let updatedReasoning = split.reasoning.isEmpty ? nil : (combinedReasoning + sep + reasoningBuf)
+                            let updatedVisible = split.visible.isEmpty ? nil : (finalVisibleText.isEmpty ? contentBuf : contentBuf)
+                            mutateSession(turnConvId) { s in
+                                s.lastModelActivityAt = Date()
+                                if s.modelAlert?.id == "stall-warn" || s.modelAlert?.id == "stall-crit" { s.modelAlert = nil }
+                                if !split.visible.isEmpty && s.modelAlert?.id == "overthinking" { s.modelAlert = nil }
+                                if s.messages.indices.contains(msgIndex) {
+                                    if let r = updatedReasoning { s.messages[msgIndex].reasoning = r }
+                                    if let v = updatedVisible { s.messages[msgIndex].text = v }
+                                }
                             }
                         }
 
                         if let tcs = delta["tool_calls"] as? [[String: Any]] {
-                            lastModelActivityAt = Date()
-                            if modelAlert?.id == "stall-warn" || modelAlert?.id == "stall-crit" || modelAlert?.id == "overthinking" { modelAlert = nil }
                             if tFirst == nil { tFirst = Date() }
+                            mutateSession(turnConvId) { s in
+                                s.lastModelActivityAt = Date()
+                                if s.modelAlert?.id == "stall-warn" || s.modelAlert?.id == "stall-crit" || s.modelAlert?.id == "overthinking" {
+                                    s.modelAlert = nil
+                                }
+                            }
                             for tc in tcs {
                                 let idx = (tc["index"] as? Int) ?? 0
                                 var cur = toolChunks[idx] ?? (id: "", name: "", args: "")
@@ -1958,18 +2479,21 @@ final class AgentStore: ObservableObject {
                     stepFinished = true
                 } catch {
                     if Task.isCancelled { stepFinished = true; break }
-                    messages[msgIndex].isStreaming = false
-                    messages[msgIndex].errorText = "Cannot reach Splash at \(engine.splashURL). Start Splash.app or launch a model from the Engine tab.\n(\(error.localizedDescription))"
-                    statusText = "Offline"
+                    mutateSession(turnConvId) { s in
+                        if s.messages.indices.contains(msgIndex) {
+                            s.messages[msgIndex].isStreaming = false
+                            s.messages[msgIndex].errorText = "Cannot reach Splash at \(engine.splashURL). Start Splash.app or launch a model from the Engine tab.\n(\(error.localizedDescription))"
+                            s.messages[msgIndex].endedAt = Date()
+                        }
+                        s.statusText = "Offline"
+                    }
                     return
                 }
             }
 
             let now = Date()
-            messages[msgIndex].elapsedSeconds = max(1, Int(now.timeIntervalSince(turnStart)))
             if !reasoningBuf.isEmpty {
                 combinedReasoning = combinedReasoning.isEmpty ? reasoningBuf : combinedReasoning + "\n\n---\n\n" + reasoningBuf
-                messages[msgIndex].reasoning = combinedReasoning
             }
             if !contentBuf.isEmpty { finalVisibleText = contentBuf }
             let ttftMs = Int((tFirst ?? now).timeIntervalSince(tStart) * 1000)
@@ -1977,8 +2501,14 @@ final class AgentStore: ObservableObject {
             let tokCount = completionTokens > 0 ? completionTokens : approxTokens
             let tokS = tokCount > 0 ? (Double(tokCount) / decodeSecs) : 0
             let metric = String(format: "%.1f tok/s · TTFT %dms · %d tok", tokS, ttftMs, tokCount)
-            messages[msgIndex].metricsText = metric
-            latestMetrics = metric
+            mutateSession(turnConvId) { s in
+                if s.messages.indices.contains(msgIndex) {
+                    s.messages[msgIndex].elapsedSeconds = max(1, Int(now.timeIntervalSince(turnStart)))
+                    if !combinedReasoning.isEmpty { s.messages[msgIndex].reasoning = combinedReasoning }
+                    s.messages[msgIndex].metricsText = metric
+                }
+                s.latestMetrics = metric
+            }
             if tokCount > 0 {
                 let modelUsed = selectedModel.isEmpty ? (engine.liveModels.first?.id ?? "local") : selectedModel
                 recordPerformanceRun(
@@ -1990,7 +2520,6 @@ final class AgentStore: ObservableObject {
                 )
             }
 
-            // Assemble tool calls
             let sortedCalls: [SavedToolCall] = toolChunks.keys.sorted().compactMap { idx in
                 guard let slot = toolChunks[idx], !slot.name.isEmpty else { return nil }
                 let id = slot.id.isEmpty ? "call_\(UUID().uuidString.prefix(10))" : slot.id
@@ -2006,11 +2535,11 @@ final class AgentStore: ObservableObject {
                 timestamp: Date(),
                 started_at: turnStart
             )
-            apiHistory.append(savedAssistant)
-            if currentConvId == turnConvId {
-                saveConversationSnapshot(id: turnConvId, title: turnTitle, workspacePath: turnWorkspacePath, messages: apiHistory)
-            } else {
-                return
+            mutateSession(turnConvId) { s in
+                s.apiHistory.append(savedAssistant)
+            }
+            if let snap = coordinator.session(for: turnConvId) {
+                saveConversationSnapshot(id: turnConvId, title: turnTitle, workspacePath: turnWorkspacePath, messages: snap.apiHistory)
             }
 
             var asstDict: [String: Any] = ["role": "assistant", "content": contentBuf]
@@ -2023,75 +2552,100 @@ final class AgentStore: ObservableObject {
             working.append(asstDict)
 
             if sortedCalls.isEmpty || Task.isCancelled {
-                messages[msgIndex].isStreaming = false
-                statusText = "Ready"
+                mutateSession(turnConvId) { s in
+                    if s.messages.indices.contains(msgIndex) {
+                        s.messages[msgIndex].isStreaming = false
+                        s.messages[msgIndex].endedAt = Date()
+                    }
+                    s.statusText = "Ready"
+                }
                 break
             }
-            // Clear intermediate pre-tool prose from the final message slot until the final answer arrives.
             if !contentBuf.isEmpty && sortedCalls.count > 0 {
                 finalVisibleText = ""
             }
 
-            // Execute tools sequentially so approvals and diffs stay ordered.
+            // Execute tools sequentially inside THIS conversation's workspace/class scope.
             for call in sortedCalls {
                 if Task.isCancelled { break }
-                let tcIndex = messages[msgIndex].toolCalls.count
-                messages[msgIndex].toolCalls.append(
-                    ToolCallItem(id: call.id, name: call.function.name, argumentsJSON: call.function.arguments)
-                )
+                var tcIndex = 0
+                mutateSession(turnConvId) { s in
+                    if s.messages.indices.contains(msgIndex) {
+                        tcIndex = s.messages[msgIndex].toolCalls.count
+                        s.messages[msgIndex].toolCalls.append(
+                            ToolCallItem(id: call.id, name: call.function.name, argumentsJSON: call.function.arguments)
+                        )
+                    }
+                }
 
                 guard let argsData = call.function.arguments.data(using: .utf8),
                       let argsObj = try? JSONSerialization.jsonObject(with: argsData) as? [String: Any] else {
                     let errJSON = #"{"error":"Invalid JSON arguments"}"#
-                    messages[msgIndex].toolCalls[tcIndex].ok = false
-                    messages[msgIndex].toolCalls[tcIndex].summary = "Invalid JSON arguments"
-                    appendToolResult(call: call, content: errJSON, working: &working)
+                    mutateSession(turnConvId) { s in
+                        if s.messages.indices.contains(msgIndex), s.messages[msgIndex].toolCalls.indices.contains(tcIndex) {
+                            s.messages[msgIndex].toolCalls[tcIndex].ok = false
+                            s.messages[msgIndex].toolCalls[tcIndex].summary = "Invalid JSON arguments"
+                        }
+                    }
+                    appendToolResult(convID: turnConvId, call: call, content: errJSON, working: &working)
                     continue
                 }
 
                 var approved = true
-                if ToolEngine.needsApproval(call.function.name, mode: permissionMode) && !allowAllThisTurn {
-                    statusText = "Waiting for approval: \(call.function.name)"
-                    pendingApproval = PendingApprovalItem(
+                let allowAll = coordinator.session(for: turnConvId)?.allowAllThisTurn ?? false
+                if ToolEngine.needsApproval(call.function.name, mode: permissionMode) && !allowAll {
+                    let approvalItem = PendingApprovalItem(
                         id: UUID().uuidString,
                         callId: call.id,
                         toolName: call.function.name,
                         argumentsJSON: call.function.arguments
                     )
                     let decision = await withCheckedContinuation { cont in
-                        approvalContinuation = cont
+                        mutateSession(turnConvId) { s in
+                            s.statusText = "Waiting for approval: \(call.function.name)"
+                            s.pendingApproval = approvalItem
+                            s.approvalContinuation = cont
+                        }
                     }
                     approved = (decision == .allowOnce)
                 }
 
                 if !approved {
-                    messages[msgIndex].toolCalls[tcIndex].ok = false
-                    messages[msgIndex].toolCalls[tcIndex].summary = "Denied by user"
-                    appendToolResult(call: call, content: #"{"error":"User denied permission to run this tool."}"#, working: &working)
+                    mutateSession(turnConvId) { s in
+                        if s.messages.indices.contains(msgIndex), s.messages[msgIndex].toolCalls.indices.contains(tcIndex) {
+                            s.messages[msgIndex].toolCalls[tcIndex].ok = false
+                            s.messages[msgIndex].toolCalls[tcIndex].summary = "Denied by user"
+                        }
+                    }
+                    appendToolResult(convID: turnConvId, call: call, content: #"{"error":"User denied permission to run this tool."}"#, working: &working)
                     continue
                 }
 
-                statusText = "Running \(call.function.name)…"
-                lastModelActivityAt = Date()
-                if modelAlert?.id == "stall-warn" || modelAlert?.id == "stall-crit" { modelAlert = nil }
-                let tTool = Date()
                 let isImgGenCall = (call.function.name == "generate_image")
-                if isImgGenCall {
-                    isGeneratingImage = true
-                    imageGenProgress = 0.0
-                    imageGenStage = L10n.t("Preparing…", "Preparando…")
-                    imageGenStartedAt = Date()
-                    imageGenETASeconds = nil
+                mutateSession(turnConvId) { s in
+                    s.statusText = "Running \(call.function.name)…"
+                    s.lastModelActivityAt = Date()
+                    if s.modelAlert?.id == "stall-warn" || s.modelAlert?.id == "stall-crit" { s.modelAlert = nil }
+                    if isImgGenCall {
+                        s.isGeneratingImage = true
+                        s.imageGenProgress = 0.0
+                        s.imageGenStage = L10n.t("Preparing…", "Preparando…")
+                        s.imageGenStartedAt = Date()
+                        s.imageGenETASeconds = nil
+                    }
                 }
+                let tTool = Date()
                 let storeRef = self
                 let progressHandler: (@Sendable (ImageGenProgressUpdate) -> Void)?
                 if isImgGenCall {
                     progressHandler = { update in
                         Task { @MainActor in
-                            guard storeRef.isGeneratingImage else { return }
-                            storeRef.imageGenProgress = max(0.0, min(0.99, update.fraction))
-                            storeRef.imageGenStage = update.stage
-                            storeRef.imageGenETASeconds = update.etaSeconds
+                            guard storeRef.coordinator.session(for: turnConvId)?.isGeneratingImage == true else { return }
+                            storeRef.mutateSession(turnConvId) { s in
+                                s.imageGenProgress = max(0.0, min(0.99, update.fraction))
+                                s.imageGenStage = update.stage
+                                s.imageGenETASeconds = update.etaSeconds
+                            }
                         }
                     }
                 } else {
@@ -2100,43 +2654,48 @@ final class AgentStore: ObservableObject {
                 let res = await ToolEngine.execute(
                     name: call.function.name,
                     args: argsObj,
-                    workspace: workspaceURL,
-                    activeClass: activeClass,
-                    activeSubfolder: activeClassSubfolder,
+                    workspace: turnWorkspaceURL,
+                    activeClass: turnActiveClass,
+                    activeSubfolder: turnActiveSubfolder,
                     skills: skillManager.skills,
                     splashURL: engine.splashURL,
                     imageGenConfig: imageGenConfig,
                     onImageProgress: progressHandler
                 )
                 if isImgGenCall {
-                    isGeneratingImage = false
-                    imageGenProgress = 0.0
-                    imageGenStage = ""
-                    imageGenStartedAt = nil
-                    imageGenETASeconds = nil
+                    mutateSession(turnConvId) { s in
+                        s.isGeneratingImage = false
+                        s.imageGenProgress = 0.0
+                        s.imageGenStage = ""
+                        s.imageGenStartedAt = nil
+                        s.imageGenETASeconds = nil
+                    }
                 }
                 let durMs = Int(Date().timeIntervalSince(tTool) * 1000)
 
-                messages[msgIndex].toolCalls[tcIndex].ok = res.ok
-                messages[msgIndex].toolCalls[tcIndex].summary = res.summary
-                messages[msgIndex].toolCalls[tcIndex].durationMs = durMs
-                messages[msgIndex].toolCalls[tcIndex].diff = res.diff
-                messages[msgIndex].toolCalls[tcIndex].changedPath = res.changedPath
-                messages[msgIndex].toolCalls[tcIndex].changeKind = res.changeKind
-                messages[msgIndex].toolCalls[tcIndex].sources = res.sources
-                messages[msgIndex].toolCalls[tcIndex].command = res.command
-                messages[msgIndex].toolCalls[tcIndex].stdout = res.stdout
-                messages[msgIndex].toolCalls[tcIndex].stderr = res.stderr
-                messages[msgIndex].toolCalls[tcIndex].exitCode = res.exitCode
-                messages[msgIndex].toolCalls[tcIndex].errorText = res.errorText
-                messages[msgIndex].toolCalls[tcIndex].pdfPath = res.pdfPath
-                messages[msgIndex].toolCalls[tcIndex].imagePath = res.imagePath
-                if res.diff != nil || !res.sources.isEmpty || res.command != nil || res.pdfPath != nil || res.imagePath != nil {
-                    messages[msgIndex].toolCalls[tcIndex].expanded = (res.pdfPath != nil || res.imagePath != nil)
-                }
-
-                if let steps = res.planSteps {
-                    planSteps = Self.normalizePlanSteps(steps)
+                mutateSession(turnConvId) { s in
+                    if s.messages.indices.contains(msgIndex), s.messages[msgIndex].toolCalls.indices.contains(tcIndex) {
+                        s.messages[msgIndex].toolCalls[tcIndex].ok = res.ok
+                        s.messages[msgIndex].toolCalls[tcIndex].summary = res.summary
+                        s.messages[msgIndex].toolCalls[tcIndex].durationMs = durMs
+                        s.messages[msgIndex].toolCalls[tcIndex].diff = res.diff
+                        s.messages[msgIndex].toolCalls[tcIndex].changedPath = res.changedPath
+                        s.messages[msgIndex].toolCalls[tcIndex].changeKind = res.changeKind
+                        s.messages[msgIndex].toolCalls[tcIndex].sources = res.sources
+                        s.messages[msgIndex].toolCalls[tcIndex].command = res.command
+                        s.messages[msgIndex].toolCalls[tcIndex].stdout = res.stdout
+                        s.messages[msgIndex].toolCalls[tcIndex].stderr = res.stderr
+                        s.messages[msgIndex].toolCalls[tcIndex].exitCode = res.exitCode
+                        s.messages[msgIndex].toolCalls[tcIndex].errorText = res.errorText
+                        s.messages[msgIndex].toolCalls[tcIndex].pdfPath = res.pdfPath
+                        s.messages[msgIndex].toolCalls[tcIndex].imagePath = res.imagePath
+                        if res.diff != nil || !res.sources.isEmpty || res.command != nil || res.pdfPath != nil || res.imagePath != nil {
+                            s.messages[msgIndex].toolCalls[tcIndex].expanded = (res.pdfPath != nil || res.imagePath != nil)
+                        }
+                    }
+                    if let steps = res.planSteps {
+                        s.planSteps = Self.normalizePlanSteps(steps)
+                    }
                 }
                 if let pdf = res.pdfPath, !pdf.isEmpty {
                     recordDocument(absPath: pdf, kind: "pdf")
@@ -2145,26 +2704,31 @@ final class AgentStore: ObservableObject {
                     recordDocument(absPath: img, kind: "file")
                 }
                 if let path = res.changedPath {
-                    changedPaths.insert(path)
-                    changes.removeAll { $0.path == path }
-                    changes.insert(FileChangeRecord(id: UUID().uuidString, path: path, kind: res.changeKind ?? "modified", diff: res.diff ?? "", updatedAt: Date()), at: 0)
-                    let abs = workspaceURL.appendingPathComponent(path).path
+                    let abs = turnWorkspaceURL.appendingPathComponent(path).path
+                    if currentConvId == turnConvId {
+                        changedPaths.insert(path)
+                        changes.removeAll { $0.path == path }
+                        changes.insert(FileChangeRecord(id: UUID().uuidString, path: path, kind: res.changeKind ?? "modified", diff: res.diff ?? "", updatedAt: Date()), at: 0)
+                        refreshTree()
+                    }
                     if res.pdfPath == nil && (res.changeKind == "created" || res.changeKind == "modified") {
                         let isPDF = path.lowercased().hasSuffix(".pdf")
                         recordDocument(absPath: abs, kind: isPDF ? "pdf" : "file")
                     }
-                    refreshTree()
                 }
                 if let art = res.artifact {
-                    let abs = workspaceURL.appendingPathComponent(art.path).path
+                    let abs = turnWorkspaceURL.appendingPathComponent(art.path).path
                     recordDocument(absPath: abs, kind: "artifact", title: art.title)
-                    refreshArtifacts()
-                    openFile(relPath: art.path, renderMarkdown: true)
+                    if currentConvId == turnConvId {
+                        refreshArtifacts()
+                        openFile(relPath: art.path, renderMarkdown: true)
+                    }
                 }
 
-                appendToolResult(call: call, content: res.contentJSON, working: &working)
-                lastModelActivityAt = Date()
-                turnToolCallsCount = messages[msgIndex].toolCalls.count
+                appendToolResult(convID: turnConvId, call: call, content: res.contentJSON, working: &working)
+                if let sess = coordinator.session(for: turnConvId), sess.messages.indices.contains(msgIndex) {
+                    turnToolCallsCount = sess.messages[msgIndex].toolCalls.count
+                }
                 if !res.ok {
                     turnHadError = true
                     if lastFailedToolName == call.function.name {
@@ -2174,37 +2738,39 @@ final class AgentStore: ObservableObject {
                         consecutiveToolFailures = 1
                     }
                     if consecutiveToolFailures >= 3 {
-                        modelAlert = ModelAlert(
-                            id: "tool-loop",
-                            severity: .critical,
-                            title: L10n.t("Repeated tool failure (\(consecutiveToolFailures)×)", "Error repetido (\(consecutiveToolFailures)×)"),
-                            message: L10n.t(
-                                "'\(call.function.name)' failed \(consecutiveToolFailures) times in a row — the model may be looping.",
-                                "'\(call.function.name)' falló \(consecutiveToolFailures) veces seguidas — el modelo podría estar en bucle."
-                            ),
-                            action: .stop
-                        )
+                        mutateSession(turnConvId) { s in
+                            s.modelAlert = ModelAlert(
+                                id: "tool-loop",
+                                severity: .critical,
+                                title: L10n.t("Repeated tool failure (\(consecutiveToolFailures)×)", "Error repetido (\(consecutiveToolFailures)×)"),
+                                message: L10n.t(
+                                    "'\(call.function.name)' failed \(consecutiveToolFailures) times in a row — the model may be looping.",
+                                    "'\(call.function.name)' falló \(consecutiveToolFailures) veces seguidas — el modelo podría estar en bucle."
+                                ),
+                                action: .stop
+                            )
+                        }
                     }
                 } else {
                     lastFailedToolName = ""
                     consecutiveToolFailures = 0
                 }
-                if currentConvId == turnConvId {
-                    saveConversationSnapshot(id: turnConvId, title: turnTitle, workspacePath: turnWorkspacePath, messages: apiHistory)
-                } else {
-                    return
+                mutateSession(turnConvId) { s in s.lastModelActivityAt = Date() }
+                if let snap = coordinator.session(for: turnConvId) {
+                    saveConversationSnapshot(id: turnConvId, title: turnTitle, workspacePath: turnWorkspacePath, messages: snap.apiHistory)
                 }
                 if step == 28 { finishedWithMaxSteps = true }
             }
 
             // Mid-turn adaptive escalation if the task turns out deeper than initial prompt.
             if autoThinking {
+                let histCount = coordinator.session(for: turnConvId)?.apiHistory.count ?? 0
                 let esc = Self.recommendThinkingLevel(
                     prompt: rawUserText,
                     hasImages: false,
                     hasAttachments: false,
-                    hasActiveClass: activeClass != nil,
-                    historyCount: apiHistory.count,
+                    hasActiveClass: turnActiveClass != nil,
+                    historyCount: histCount,
                     recentToolCalls: turnToolCallsCount,
                     hasToolError: turnHadError
                 )
@@ -2212,32 +2778,44 @@ final class AgentStore: ObservableObject {
                     reasoningLevel = esc.level
                     enableThinking = true
                     lastAutoReason = esc.reason
-                    statusText = "\(esc.reason)…"
+                    mutateSession(turnConvId) { s in s.statusText = "\(esc.reason)…" }
                 }
             }
         }
-        messages[msgIndex].isStreaming = false
-        messages[msgIndex].elapsedSeconds = max(1, Int(Date().timeIntervalSince(turnStart)))
-        if finishedWithMaxSteps && currentConvId == turnConvId {
-            modelAlert = ModelAlert(
-                id: "max-steps",
-                severity: .critical,
-                title: L10n.t("Step limit reached (28/28)", "Límite de pasos alcanzado (28/28)"),
-                message: L10n.t(
-                    "The agent stopped before finishing. Reply 'continue' to resume or lower the scope.",
-                    "El agente se detuvo antes de terminar. Escribe 'continúa' para seguir."
+        mutateSession(turnConvId) { s in
+            if s.messages.indices.contains(msgIndex) {
+                s.messages[msgIndex].isStreaming = false
+                s.messages[msgIndex].elapsedSeconds = max(1, Int(Date().timeIntervalSince(turnStart)))
+                s.messages[msgIndex].endedAt = Date()
+            }
+            if finishedWithMaxSteps {
+                s.modelAlert = ModelAlert(
+                    id: "max-steps",
+                    severity: .critical,
+                    title: L10n.t("Step limit reached (28/28)", "Límite de pasos alcanzado (28/28)"),
+                    message: L10n.t(
+                        "The agent stopped before finishing. Reply 'continue' to resume or lower the scope.",
+                        "El agente se detuvo antes de terminar. Escribe 'continúa' para seguir."
+                    )
                 )
-            )
+            }
         }
     }
 
-    private func appendToolResult(call: SavedToolCall, content: String, working: inout [[String: Any]]) {
-        apiHistory.append(SavedMessage(role: "tool", content: content, tool_call_id: call.id, name: call.function.name))
+    private func appendToolResult(convID: String, call: SavedToolCall, content: String, working: inout [[String: Any]]) {
+        let msg = SavedMessage(role: "tool", content: content, tool_call_id: call.id, name: call.function.name)
+        mutateSession(convID) { s in s.apiHistory.append(msg) }
         working.append(["role": "tool", "tool_call_id": call.id, "name": call.function.name, "content": content])
     }
 
-    private func appendError(_ text: String) {
-        messages.append(UIMessage(role: .assistant, errorText: text))
+    private func appendError(_ text: String, to convID: String? = nil) {
+        if let id = convID ?? currentConvId {
+            mutateSession(id) { s in
+                s.messages.append(UIMessage(role: .assistant, errorText: text, timestamp: Date()))
+            }
+        } else {
+            messages.append(UIMessage(role: .assistant, errorText: text, timestamp: Date()))
+        }
     }
 
     private func splitInlineThink(_ text: String, inThink: Bool) -> (reasoning: String, visible: String, inThink: Bool) {

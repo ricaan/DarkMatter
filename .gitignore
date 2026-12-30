@@ -7,3 +7,11 @@ dist/
 __pycache__/
 *.pyc
 .darkmatter/
+
+# Artefactos locales, backups y release
+dist/
+*.app/
+*.zip
+*.sha256
+DarkMatter.app.backup*/
+diagnostico_darkmatter.txt

@@ -1,0 +1,233 @@
+import Foundation
+
+enum ChatProviderMode: String, CaseIterable, Identifiable {
+    case local = "local"
+    case geminiDirect = "gemini_direct"
+    case hybrid = "hybrid"
+
+    static let defaultsKey = "dm_chat_provider_mode"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .local: return "Local (Splash)"
+        case .geminiDirect: return "Gemini (Nube)"
+        case .hybrid: return "Híbrido (Gemini → Agente Local)"
+        }
+    }
+
+    static var current: ChatProviderMode {
+        get {
+            let raw = UserDefaults.standard.string(forKey: defaultsKey) ?? ChatProviderMode.local.rawValue
+            return ChatProviderMode(rawValue: raw) ?? .local
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: defaultsKey)
+        }
+    }
+}
+
+enum GeminiCloudClient {
+    static let fallbackAccount = "gemini_api_key"
+    static let defaultModelKey = "darkmatter.gemini.model"
+    static let defaultModel = "gemini-2.5-flash"
+
+    static let availableModels: [String] = [
+        "gemini-3.5-flash-lite",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-pro"
+    ]
+
+    static var apiKey: String? {
+        if let shared = KeychainHelper.load(account: ImageGenerator.keychainGemini), !shared.isEmpty {
+            return shared
+        }
+        return KeychainHelper.load(account: fallbackAccount)
+    }
+
+    static var hasAPIKey: Bool {
+        KeychainHelper.hasKey(account: ImageGenerator.keychainGemini) ||
+        KeychainHelper.hasKey(account: fallbackAccount)
+    }
+
+    @discardableResult
+    static func saveAPIKey(_ key: String) -> Bool {
+        KeychainHelper.save(account: ImageGenerator.keychainGemini, value: key)
+    }
+
+    @discardableResult
+    static func deleteAPIKey() -> Bool {
+        let a = KeychainHelper.delete(account: ImageGenerator.keychainGemini)
+        let b = KeychainHelper.delete(account: fallbackAccount)
+        return a || b
+    }
+
+    static var selectedModel: String {
+        get {
+            let stored = UserDefaults.standard.string(forKey: defaultModelKey)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return stored.isEmpty ? defaultModel : stored
+        }
+        set {
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            UserDefaults.standard.set(trimmed.isEmpty ? defaultModel : trimmed, forKey: defaultModelKey)
+        }
+    }
+
+    struct ChatMessage {
+        let role: String // "user" or "model"
+        let text: String
+    }
+
+    static func sendChat(
+        history: [ChatMessage],
+        userMessage: String,
+        systemInstruction: String? = nil,
+        model: String? = nil
+    ) async throws -> String {
+        guard let key = apiKey, !key.isEmpty else {
+            throw NSError(
+                domain: "GeminiCloudClient",
+                code: 401,
+                userInfo: [NSLocalizedDescriptionKey: "No hay una API Key de Gemini configurada en Settings."]
+            )
+        }
+
+        let targetModel = (model?.isEmpty == false) ? model! : selectedModel
+        guard let url = URL(
+            string: "https://generativelanguage.googleapis.com/v1beta/models/\(targetModel):generateContent?key=\(key)"
+        ) else {
+            throw NSError(
+                domain: "GeminiCloudClient",
+                code: 400,
+                userInfo: [NSLocalizedDescriptionKey: "URL de Gemini inválida."]
+            )
+        }
+
+        var contents: [[String: Any]] = history.map { msg in
+            [
+                "role": msg.role == "assistant" ? "model" : msg.role,
+                "parts": [["text": msg.text]]
+            ]
+        }
+        contents.append([
+            "role": "user",
+            "parts": [["text": userMessage]]
+        ])
+
+        var body: [String: Any] = ["contents": contents]
+        if let sys = systemInstruction, !sys.isEmpty {
+            body["system_instruction"] = [
+                "parts": [["text": sys]]
+            ]
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 90
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw NSError(
+                domain: "GeminiCloudClient",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "Respuesta inválida del servidor."]
+            )
+        }
+
+        guard (200...299).contains(http.statusCode) else {
+            let detail = String(data: data, encoding: .utf8) ?? "Error HTTP \(http.statusCode)"
+            throw NSError(
+                domain: "GeminiCloudClient",
+                code: http.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: "Gemini API (\(http.statusCode)): \(detail)"]
+            )
+        }
+
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let candidates = json["candidates"] as? [[String: Any]],
+              let first = candidates.first,
+              let content = first["content"] as? [String: Any],
+              let parts = content["parts"] as? [[String: Any]] else {
+            throw NSError(
+                domain: "GeminiCloudClient",
+                code: -2,
+                userInfo: [NSLocalizedDescriptionKey: "No se pudo interpretar la respuesta de Gemini."]
+            )
+        }
+
+        let text = parts.compactMap { $0["text"] as? String }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "(Respuesta vacía de Gemini)" : text
+    }
+
+    static func planForLocalAgent(
+        userMessage: String,
+        workspacePath: String
+    ) async throws -> String {
+        let system = """
+        Eres el orquestador técnico de DarkMatter (una app macOS con un agente local de código).
+        Convierte la petición del usuario en una instrucción directa, clara y acotada para el agente local.
+        Workspace actual: \(workspacePath).
+        Responde únicamente con el prompt técnico que debe ejecutar el agente local, sin rodeos.
+        """
+        return try await sendChat(
+            history: [],
+            userMessage: userMessage,
+            systemInstruction: system
+        )
+    }
+
+    enum HybridRoute {
+        case answer(String)
+        case delegateLocal(String)
+    }
+
+    /// Modo híbrido real: Gemini responde SOLO si no requiere herramientas locales.
+    /// Solo despierta al agente local (Qwen/Splash) cuando hay que leer/editar archivos,
+    /// ejecutar comandos en Terminal o interactuar con el workspace.
+    static func routeHybrid(
+        history: [ChatMessage],
+        userMessage: String,
+        workspacePath: String
+    ) async throws -> HybridRoute {
+        // Respaldo rápido: si el usuario pide explícitamente crear/editar/ejecutar en disco o Terminal,
+        // delegamos directo al agente local sin depender de que Gemini emita la etiqueta.
+        let lower = userMessage.lowercased()
+        let localKeywords = [
+            "crea una carpeta", "crear carpeta", "crea un archivo", "crear archivo",
+            "modifica ", "edita ", "elimina ", "borra ", "ejecuta ", "ejecútalo",
+            "en la terminal", "en mi workspace", "carpeta actual", "archivos .swift",
+            "mkdir ", "python3 ", "swift build"
+        ]
+        if localKeywords.contains(where: { lower.contains($0) }) {
+            return .delegateLocal(userMessage)
+        }
+
+        let system = """
+        Eres el router en modo híbrido de DarkMatter (una app macOS con un agente local que SÍ tiene acceso al disco y a la Terminal).
+        REGLA OBLIGATORIA:
+        - NUNCA digas "no tengo acceso a tu terminal" ni "no tengo acceso a tus archivos".
+        - Si la petición requiere crear, leer, editar o borrar archivos/carpetas, correr comandos o inspeccionar \(workspacePath), responde ÚNICAMENTE con:
+        [[DELEGATE_LOCAL]]
+        <instrucción técnica corta para el agente local>
+        - Para todo lo demás (saludos, dudas, explicaciones, código solo en texto), responde normalmente en el idioma del usuario.
+        """
+        let reply = try await sendChat(
+            history: history,
+            userMessage: userMessage,
+            systemInstruction: system
+        )
+        let trimmed = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("[[DELEGATE_LOCAL]]") {
+            let instruction = trimmed
+                .replacingOccurrences(of: "[[DELEGATE_LOCAL]]", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return .delegateLocal(instruction.isEmpty ? userMessage : instruction)
+        }
+        return .answer(reply)
+    }
+}

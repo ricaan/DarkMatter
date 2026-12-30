@@ -53,6 +53,8 @@ final class SplashUpdateManager: ObservableObject {
     }
 
     func checkForUpdates(silent: Bool = false, onAutoInstallReady: (() -> Void)? = nil) async {
+        // Con el motor incluido, se actualiza junto con DarkMatter
+        guard EngineManager.bundledSplashRoot == nil else { return }
         guard !isChecking && !isInstalling else { return }
         refreshInstalledVersion()
         isChecking = true

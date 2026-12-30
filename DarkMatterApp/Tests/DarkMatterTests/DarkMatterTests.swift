@@ -591,4 +591,146 @@ final class DarkMatterTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: protectedHF.path))
         try? fm.removeItem(at: sandbox)
     }
+
+    @MainActor
+    func testChatGenerationCoordinatorBackgroundAndQueueIsolation() async {
+        let coord = ChatGenerationCoordinator()
+        let wsA = URL(fileURLWithPath: "/tmp/wsA")
+        let wsB = URL(fileURLWithPath: "/tmp/wsB")
+
+        coord.ensureSession(id: "A", title: "Chat A", workspaceURL: wsA)
+        coord.ensureSession(id: "B", title: "Chat B", workspaceURL: wsB)
+
+        // Acquire slot for A
+        let gotA = await coord.acquireInferenceSlot(for: "A")
+        XCTAssertTrue(gotA)
+        XCTAssertTrue(coord.isActiveSlot("A"))
+
+        // Prevent duplicate task while A is running
+        let startedA = coord.beginTask(id: "A") {
+            coord.updateSession("A") { s in
+                s.messages.append(UIMessage(role: .assistant, text: "Partial A", isStreaming: true))
+            }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            coord.updateSession("A") { s in
+                s.messages[0].text = "Complete A"
+                s.messages[0].isStreaming = false
+            }
+        }
+        XCTAssertTrue(startedA)
+        XCTAssertFalse(coord.beginTask(id: "A") {})
+
+        // Queue B behind A — B must wait while A keeps running
+        var bFinished = false
+        let startedB = coord.beginTask(id: "B") {
+            let gotB = await coord.acquireInferenceSlot(for: "B")
+            if gotB {
+                coord.updateSession("B") { s in
+                    s.messages.append(UIMessage(role: .assistant, text: "Complete B", isStreaming: false))
+                }
+                bFinished = true
+                coord.releaseInferenceSlot(for: "B")
+            }
+        }
+        XCTAssertTrue(startedB)
+        try? await Task.sleep(nanoseconds: 40_000_000)
+        XCTAssertTrue(coord.isQueued("B"))
+        XCTAssertTrue(coord.isRunning("A"))
+        XCTAssertFalse(bFinished)
+
+        // Wait for A to finish -> B should automatically promote and complete
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        XCTAssertFalse(coord.isRunning("A"))
+        XCTAssertEqual(coord.session(for: "A")?.messages.first?.text, "Complete A")
+        XCTAssertTrue(bFinished)
+        XCTAssertEqual(coord.session(for: "B")?.messages.first?.text, "Complete B")
+
+        // Cancelling queued C must NOT cancel active A
+        let gotA2 = await coord.acquireInferenceSlot(for: "A")
+        XCTAssertTrue(gotA2)
+        coord.ensureSession(id: "C", title: "Chat C", workspaceURL: wsA)
+        _ = coord.beginTask(id: "A") { try? await Task.sleep(nanoseconds: 300_000_000) }
+        _ = coord.beginTask(id: "C") {
+            let ok = await coord.acquireInferenceSlot(for: "C")
+            if ok { coord.releaseInferenceSlot(for: "C") }
+        }
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertTrue(coord.isQueued("C"))
+        let cWasActive = coord.cancel("C")
+        XCTAssertFalse(cWasActive)
+        XCTAssertFalse(coord.isRunning("C"))
+        XCTAssertTrue(coord.isRunning("A"))
+        XCTAssertTrue(coord.isActiveSlot("A"))
+        coord.cancelAll()
+    }
+
+    @MainActor
+    func testAgentStoreSwitchingConversationsPreservesRunningState() {
+        let store = AgentStore()
+        store.newChat(saveCurrent: false)
+        let idA = "test-bg-A-\(UUID().uuidString.prefix(6))"
+        let idB = "test-bg-B-\(UUID().uuidString.prefix(6))"
+        store.coordinator.ensureSession(id: idA, title: "A", workspaceURL: store.workspaceURL)
+        store.coordinator.ensureSession(id: idB, title: "B", workspaceURL: store.workspaceURL)
+        store.coordinator.updateSession(idA) { s in
+            s.messages = [UIMessage(role: .user, text: "Hi A"), UIMessage(role: .assistant, text: "Streaming A…", isStreaming: true)]
+            s.apiHistory = [SavedMessage(role: "user", content: "Hi A")]
+            s.isRunning = true
+        }
+        store.coordinator.updateSession(idB) { s in
+            s.messages = [UIMessage(role: .user, text: "Hi B")]
+            s.apiHistory = [SavedMessage(role: "user", content: "Hi B")]
+            s.isRunning = false
+        }
+        store.loadConversation(idA)
+        XCTAssertEqual(store.currentConvId, idA)
+        XCTAssertTrue(store.isRunning)
+
+        // Switching to B must NOT cancel A
+        store.loadConversation(idB)
+        XCTAssertEqual(store.currentConvId, idB)
+        XCTAssertFalse(store.isRunning)
+        XCTAssertTrue(store.coordinator.isRunning(idA))
+        XCTAssertEqual(store.messages.first?.text, "Hi B")
+
+        // Background chunk written to A must appear in A without polluting B
+        store.coordinator.updateSession(idA) { s in
+            s.messages[1].text = "Streaming A… updated"
+        }
+        XCTAssertEqual(store.messages.count, 1)
+        store.loadConversation(idA)
+        XCTAssertEqual(store.messages.last?.text, "Streaming A… updated")
+        XCTAssertTrue(store.isRunning)
+
+        // Cleanup without touching real conversations on disk
+        store.coordinator.removeSession(idA)
+        store.coordinator.removeSession(idB)
+    }
+
+    func testHybridUserBubbleExactColorAndContrast() {
+        XCTAssertEqual(DMTheme.userBubbleLightHex, 0xEAF3FD)
+        let nsColor = NSColor(DMTheme.userBubble)
+        var lightRGB = (r: 0.0, g: 0.0, b: 0.0)
+        if let aqua = NSAppearance(named: .aqua) {
+            aqua.performAsCurrentDrawingAppearance {
+                if let c = nsColor.usingColorSpace(.sRGB) {
+                    lightRGB = (Double(c.redComponent), Double(c.greenComponent), Double(c.blueComponent))
+                }
+            }
+        }
+        XCTAssertEqual(lightRGB.r, 234.0 / 255.0, accuracy: 0.005)
+        XCTAssertEqual(lightRGB.g, 243.0 / 255.0, accuracy: 0.005)
+        XCTAssertEqual(lightRGB.b, 253.0 / 255.0, accuracy: 0.005)
+
+        var darkRGB = (r: 0.0, g: 0.0, b: 0.0)
+        if let dark = NSAppearance(named: .darkAqua) {
+            dark.performAsCurrentDrawingAppearance {
+                if let c = nsColor.usingColorSpace(.sRGB) {
+                    darkRGB = (Double(c.redComponent), Double(c.greenComponent), Double(c.blueComponent))
+                }
+            }
+        }
+        XCTAssertGreaterThan(darkRGB.b, darkRGB.r) // recognizable blue identity in Dark Mode
+        XCTAssertLessThan(darkRGB.r, 0.25)
+    }
 }

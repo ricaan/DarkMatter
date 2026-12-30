@@ -50,6 +50,7 @@ struct ContentView: View {
                     ChatSidebarView(
                         store: store,
                         engine: store.engine,
+                        coordinator: store.coordinator,
                         showProfileMenu: $showProfileMenu
                     )
                     .frame(width: 236)
@@ -62,7 +63,7 @@ struct ContentView: View {
                     Group {
                         switch store.sidebarSection {
                         case .chat:
-                            ChatMainView(store: store, engine: store.engine, draft: $draft, composerFocused: $composerFocused)
+                            ChatMainView(store: store, engine: store.engine, coordinator: store.coordinator, draft: $draft, composerFocused: $composerFocused)
                         case .performance:
                             PerformanceWorkspaceView(store: store, engine: store.engine)
                         case .documents:
@@ -197,6 +198,7 @@ struct ContentView: View {
 private struct ChatSidebarView: View {
     @ObservedObject var store: AgentStore
     @ObservedObject var engine: EngineManager
+    @ObservedObject var coordinator: ChatGenerationCoordinator
     @Binding var showProfileMenu: Bool
     @State private var workspaceExpanded: Bool = true
     @State private var classesExpanded: Bool = true
@@ -496,12 +498,30 @@ private struct ChatSidebarView: View {
                     } else {
                         ForEach(store.conversations) { conv in
                             let isActive = store.sidebarSection == .chat && conv.id == store.currentConvId
+                            let isConvRunning = coordinator.isRunning(conv.id)
+                            let isConvQueued = coordinator.isQueued(conv.id)
+                            let hasConvApproval = coordinator.hasPendingApproval(conv.id)
                             HStack(spacing: 8) {
                                 Text(conv.title)
                                     .font(isActive ? DMFont.medium(12.5) : DMFont.regular(12.5))
                                     .foregroundStyle(isActive ? DMTheme.textPrimary : DMTheme.textSecondary)
                                     .lineLimit(1)
-                                Spacer()
+                                Spacer(minLength: 4)
+                                if hasConvApproval {
+                                    Circle()
+                                        .fill(DMTheme.accentOrange)
+                                        .frame(width: 7, height: 7)
+                                        .help(L10n.t("Waiting for approval", "Esperando aprobación"))
+                                } else if isConvQueued {
+                                    Image(systemName: "clock")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(DMTheme.textMuted)
+                                        .help(L10n.t("Queued", "En cola"))
+                                } else if isConvRunning {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .help(L10n.t("Generating…", "Generando…"))
+                                }
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 7)
@@ -654,6 +674,7 @@ private struct SidebarNavRow: View {
 private struct ChatMainView: View {
     @ObservedObject var store: AgentStore
     @ObservedObject var engine: EngineManager
+    @ObservedObject var coordinator: ChatGenerationCoordinator
     @Binding var draft: String
     var composerFocused: FocusState<Bool>.Binding
     @State private var showAddContext = false
@@ -732,10 +753,10 @@ private struct ChatMainView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.top, 112)
                     } else {
-                        LazyVStack(alignment: .leading, spacing: 22) {
+                        LazyVStack(alignment: .leading, spacing: 26) {
                             ForEach($store.messages) { $msg in
                                 MessageRow(msg: $msg)
-                                    .frame(maxWidth: 740, alignment: msg.role == .user ? .trailing : .leading)
+                                    .frame(maxWidth: 760, alignment: msg.role == .user ? .trailing : .leading)
                                     .frame(maxWidth: .infinity)
                             }
                             let displaySteps = livePlanSteps()
@@ -746,7 +767,7 @@ private struct ChatMainView: View {
                                     statusText: store.statusText,
                                     startedAt: store.currentTurnStartedAt
                                 )
-                                .frame(maxWidth: 740, alignment: .leading)
+                                .frame(maxWidth: 760, alignment: .leading)
                                 .frame(maxWidth: .infinity)
                             }
                             if let alert = store.modelAlert {
@@ -755,12 +776,12 @@ private struct ChatMainView: View {
                                 }, onDismiss: {
                                     store.modelAlert = nil
                                 })
-                                .frame(maxWidth: 740)
+                                .frame(maxWidth: 760)
                                 .frame(maxWidth: .infinity)
                             }
                             if let apr = store.pendingApproval {
                                 ApprovalCardView(item: apr, store: store)
-                                    .frame(maxWidth: 740)
+                                    .frame(maxWidth: 760)
                                     .frame(maxWidth: .infinity)
                             }
                             if store.isGeneratingImage {
@@ -770,27 +791,41 @@ private struct ChatMainView: View {
                                     startedAt: store.imageGenStartedAt,
                                     etaSeconds: store.imageGenETASeconds
                                 )
-                                .frame(maxWidth: 740, alignment: .leading)
+                                .frame(maxWidth: 760, alignment: .leading)
                                 .frame(maxWidth: .infinity)
                             }
                             if store.isRunning && !store.isGeneratingImage && (store.messages.last?.isStreaming != true) {
                                 HStack(spacing: 7) {
-                                    ProgressView().controlSize(.mini).tint(DMTheme.accentOrange)
+                                    if let cid = store.currentConvId, coordinator.isQueued(cid) {
+                                        Image(systemName: "clock")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(DMTheme.textMuted)
+                                    } else {
+                                        ProgressView().controlSize(.mini).tint(DMTheme.accentOrange)
+                                    }
                                     Text(store.statusText)
                                         .font(DMFont.regular(12))
                                         .foregroundStyle(DMTheme.textMuted)
                                 }
-                                .frame(maxWidth: 740, alignment: .leading)
+                                .frame(maxWidth: 760, alignment: .leading)
                                 .frame(maxWidth: .infinity)
                             }
-                            Color.clear.frame(height: 12).id("bottom")
+                            Color.clear.frame(height: 16).id("bottom")
                         }
                         .padding(.horizontal, 28)
-                        .padding(.vertical, 18)
+                        .padding(.vertical, 20)
                     }
+                }
+                .onChange(of: store.currentConvId) { _, _ in
+                    proxy.scrollTo("bottom", anchor: .bottom)
                 }
                 .onChange(of: store.messages.count) { _, _ in
                     withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
+                .onChange(of: store.messages.last?.text.count ?? 0) { _, _ in
+                    if store.isRunning {
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                    }
                 }
             }
 
@@ -1143,7 +1178,8 @@ private struct ChatMainView: View {
                             .buttonStyle(.plain)
                         } else {
                             let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.attachedFiles.isEmpty
-                            Button(action: send) {
+                            ChatProviderModePill()
+                    Button(action: send) {
                                 Image(systemName: "arrow.up")
                                     .font(.system(size: 12.5, weight: .bold))
                                     .foregroundStyle(Color.black.opacity(0.92))
@@ -1166,7 +1202,7 @@ private struct ChatMainView: View {
                             lineWidth: composerFocused.wrappedValue ? 1.15 : 1
                         )
                 )
-                .frame(maxWidth: 740)
+                .frame(maxWidth: 760)
             }
             .padding(.horizontal, 28)
             .padding(.top, 6)
@@ -1712,44 +1748,37 @@ private struct MessageRow: View {
     @Binding var msg: UIMessage
 
     private var replyTimes: String {
-        guard let start = msg.startedAt else { return "" }
-        let begin = L10n.t("Started", "Inicio") + " " + clock(start)
-        let end = msg.endedAt ?? msg.elapsedSeconds.map { start.addingTimeInterval(Double($0)) }
-        guard !msg.isStreaming, let end else { return begin }
-        return begin + " · " + L10n.t("Ended", "Fin") + " " + clock(end)
+        let modelName = msg.replyModelLabel ?? "Qwen / Local"
+        if let end = msg.endedAt {
+            return "Started \(clock(msg.timestamp)) · Ended \(clock(end)) · \(modelName)"
+        }
+        return "Started \(clock(msg.timestamp)) · \(modelName)"
     }
 
     var body: some View {
         if msg.role == .user {
+            // Hybrid ChatGPT layout: user messages keep a right-aligned blue rounded bubble
+            // (exact #EAF3FD in Light Mode, adapted deep blue in Dark Mode).
             HStack {
-                Spacer(minLength: 90)
+                Spacer(minLength: 96)
                 VStack(alignment: .trailing, spacing: 6) {
-                    if !msg.imageThumbnails.isEmpty {
-                        HStack(spacing: 6) {
-                            ForEach(Array(msg.imageThumbnails.enumerated()), id: \.offset) { _, data in
-                                if let nsImg = NSImage(data: data) {
-                                    Image(nsImage: nsImg)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: 112, height: 84)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DMTheme.borderStrong))
-                                }
-                            }
-                        }
-                    }
                     Text(msg.text)
-                        .font(DMFont.regular(14.5))
-                        .foregroundStyle(DMTheme.textPrimary)
                         .textSelection(.enabled)
-                        .padding(.horizontal, 15)
+                        .multilineTextAlignment(.leading)
+                        .padding(.horizontal, 16)
                         .padding(.vertical, 10)
-                        .background(DMTheme.userBubble, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(DMTheme.border))
+                        .background(DMTheme.userBubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .strokeBorder(DMTheme.userBubbleBorder, lineWidth: 1)
+                        )
+                        .frame(maxWidth: 540, alignment: .trailing)
                     MessageFooter(label: clock(msg.timestamp), copyText: msg.text)
                 }
             }
         } else {
+            // Assistant messages render transparently directly on the conversation canvas —
+            // no bubble, no background fill, no card border (ChatGPT document aesthetic).
             VStack(alignment: .leading, spacing: 10) {
                 if !msg.reasoning.isEmpty || !msg.toolCalls.isEmpty || msg.isStreaming {
                     CompactActivityView(msg: $msg)
@@ -1757,6 +1786,7 @@ private struct MessageRow: View {
 
                 if !msg.text.isEmpty {
                     MarkdownBlockView(text: msg.text)
+                        .background(Color.clear)
                 }
 
                 if let err = msg.errorText {
@@ -1776,6 +1806,7 @@ private struct MessageRow: View {
                 )
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.clear)
         }
     }
 }
@@ -3045,7 +3076,8 @@ private struct SettingsWorkspaceView: View {
         VStack(alignment: .leading, spacing: 0) {
             settingsSectionHeading(L10n.splashUpdates)
 
-            SplashUpdatesSettingsBlock(updater: store.splashUpdater, engine: engine)
+            GeminiCloudSettingsCard().padding(.bottom, 16)
+                SplashUpdatesSettingsBlock(updater: store.splashUpdater, engine: engine)
 
             settingsSectionHeading(L10n.splashEndpoint)
 
@@ -4013,6 +4045,152 @@ private struct SplashUpdatesSettingsBlock: View {
             .padding(.vertical, 10)
 
             Rectangle().fill(DMTheme.divider).frame(height: 1)
+        }
+    }
+}
+
+
+private struct GeminiCloudSettingsCard: View {
+    @AppStorage(ChatProviderMode.defaultsKey) private var modeRaw: String = ChatProviderMode.local.rawValue
+    @State private var apiKeyDraft: String = ""
+    @State private var modelName: String = GeminiCloudClient.selectedModel
+    @State private var hasKey: Bool = GeminiCloudClient.hasAPIKey
+    @State private var savedBanner: String = ""
+
+    @State private var hasSavedKey: Bool = GeminiCloudClient.hasAPIKey
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: hasSavedKey ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(hasSavedKey ? .green : .orange)
+                Text(hasSavedKey ? "Clave API de Gemini guardada" : "No hay clave API de Gemini guardada")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(hasSavedKey ? .green : .orange)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill((hasSavedKey ? Color.green : Color.orange).opacity(0.12))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke((hasSavedKey ? Color.green : Color.orange).opacity(0.35), lineWidth: 1)
+            )
+
+            HStack {
+                Text("Gemini Cloud & Modo Híbrido")
+                    .font(DMFont.medium(13))
+                    .foregroundStyle(DMTheme.textPrimary)
+                Spacer()
+                Text(hasKey ? "API Key guardada" : "Sin API Key")
+                    .font(DMFont.medium(11))
+                    .foregroundStyle(hasKey ? .green : DMTheme.textMuted)
+            }
+
+            Picker("Modo de chat", selection: $modeRaw) {
+                ForEach(ChatProviderMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode.rawValue)
+                }
+            }
+            .pickerStyle(.menu)
+            .frame(maxWidth: 280, alignment: .leading)
+
+            HStack(spacing: 8) {
+                SecureField("Pega tu Gemini API Key (se guarda en Keychain)", text: $apiKeyDraft)
+                    .textFieldStyle(.roundedBorder)
+                Button("Guardar") {
+                    if GeminiCloudClient.saveAPIKey(apiKeyDraft) {
+                        hasSavedKey = GeminiCloudClient.hasAPIKey
+                        hasKey = true
+                        apiKeyDraft = ""
+                        savedBanner = "Guardada en Keychain"
+                    }
+                }
+                if hasKey {
+                    Button("Borrar", role: .destructive) {
+                        GeminiCloudClient.deleteAPIKey()
+                    hasSavedKey = GeminiCloudClient.hasAPIKey
+                        hasKey = false
+                        savedBanner = "Eliminada"
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                Text("Modelo:")
+                    .font(DMFont.regular(12))
+                    .foregroundStyle(DMTheme.textSecondary)
+                Picker("", selection: $modelName) {
+                    ForEach(GeminiCloudClient.availableModels, id: \.self) { model in
+                        Text(model).tag(model)
+                    }
+                    if !GeminiCloudClient.availableModels.contains(modelName), !modelName.isEmpty {
+                        Text(modelName).tag(modelName)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(maxWidth: 240, alignment: .leading)
+                .onChange(of: modelName) { _, newValue in
+                    GeminiCloudClient.selectedModel = newValue
+                }
+                if !savedBanner.isEmpty {
+                    Text(savedBanner)
+                        .font(DMFont.regular(11))
+                        .foregroundStyle(DMTheme.textMuted)
+                }
+            }
+        }
+        .padding(12)
+        .background(DMTheme.overlayTint, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DMTheme.border))
+    }
+}
+
+
+private struct ChatProviderModePill: View {
+    @AppStorage(ChatProviderMode.defaultsKey) private var modeRaw: String = ChatProviderMode.local.rawValue
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Menu {
+                ForEach(ChatProviderMode.allCases) { mode in
+                    Button {
+                        modeRaw = mode.rawValue
+                    } label: {
+                        HStack {
+                            Text(mode.displayName)
+                            if modeRaw == mode.rawValue {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: modeRaw == ChatProviderMode.local.rawValue ? "desktopcomputer" : (modeRaw == ChatProviderMode.geminiDirect.rawValue ? "sparkles" : "arrow.triangle.branch"))
+                        .font(.system(size: 10.5))
+                    Text(ChatProviderMode(rawValue: modeRaw)?.displayName ?? "Local (Splash)")
+                        .font(DMFont.medium(11))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                }
+                .foregroundStyle(DMTheme.textSecondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background(DMTheme.overlayTint, in: Capsule())
+                .overlay(Capsule().strokeBorder(DMTheme.border, lineWidth: 0.75))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+        }
+        .onChange(of: modeRaw) { _, newValue in
+            if newValue == ChatProviderMode.geminiDirect.rawValue {
+                NotificationCenter.default.post(name: NSNotification.Name("dm.stopLocalAgent"), object: nil)
+            }
         }
     }
 }

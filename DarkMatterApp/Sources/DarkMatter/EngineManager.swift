@@ -7,7 +7,14 @@ final class EngineManager: ObservableObject {
     static let sharedModelsDir = splashSupportDir.appendingPathComponent("models")
     static let hfCacheDir = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".cache/huggingface/hub")
-    static let packagedSplashRoot = URL(fileURLWithPath: "/Applications/Splash.app/Contents/Resources/splash")
+    nonisolated static let bundledSplashRoot: URL? = {
+        guard let root = Bundle.main.resourceURL?.appendingPathComponent("splash"),
+              FileManager.default.fileExists(atPath: root.appendingPathComponent("install/launcher.py").path)
+        else { return nil }
+        return root
+    }()
+    nonisolated static let packagedSplashRoot = bundledSplashRoot
+        ?? URL(fileURLWithPath: "/Applications/Splash.app/Contents/Resources/splash")
     nonisolated static let enginePIDFile = splashSupportDir.appendingPathComponent("DarkMatter/engine.pid")
 
     @Published var splashURL: String = "http://127.0.0.1:8000"
@@ -45,6 +52,14 @@ final class EngineManager: ObservableObject {
             Task { @MainActor in
                 await self?.probe()
             }
+        }
+    
+        NotificationCenter.default.addObserver(
+            forName: NSNotification.Name("dm.stopLocalAgent"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.stopEngine() }
         }
     }
 

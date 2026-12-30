@@ -26,7 +26,11 @@ enum DMTheme {
     static let surface      = adaptive(light: 0xF7F7F8, dark: 0x111116)
     static let elevated     = adaptive(light: 0xECECEF, dark: 0x18181F)
     static let hover        = adaptive(light: 0xE5E5EA, dark: 0x1F1F28)
-    static let userBubble   = adaptive(light: 0xF0F0F3, dark: 0x1B1B23)
+    // Exact light-mode user bubble requested (#EAF3FD / RGB 234, 243, 253) + dark-mode blue adaptation
+    static let userBubbleLightHex: UInt32 = 0xEAF3FD
+    static let userBubbleDarkHex: UInt32  = 0x1A3352
+    static let userBubble       = adaptive(light: userBubbleLightHex, dark: userBubbleDarkHex)
+    static let userBubbleBorder = adaptive(light: 0x2563EB, lightAlpha: 0.14, dark: 0x60A5FA, darkAlpha: 0.24)
     static let codeBg       = adaptive(light: 0xF5F5F7, dark: 0x0A0A0E)
     static let codeText     = adaptive(light: 0x1D1D22, dark: 0xE5E7EB)
     static let overlayTint  = adaptive(light: 0x000000, lightAlpha: 0.055, dark: 0xFFFFFF, darkAlpha: 0.07)

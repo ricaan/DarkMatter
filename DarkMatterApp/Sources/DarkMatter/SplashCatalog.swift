@@ -20,7 +20,7 @@ struct SplashCatalogEntry: Identifiable, Equatable, Sendable {
 /// Loads Splash's official `suggested-models.tsv` catalog and downloads models directly into
 /// Splash's shared directories (`~/Library/Application Support/Splash/models` + `~/.cache/huggingface/hub`).
 enum SplashCatalog {
-    static let suggestedTSVPath = "/Applications/Splash.app/Contents/Resources/splash/install/suggested-models.tsv"
+    static let suggestedTSVPath = EngineManager.packagedSplashRoot.appendingPathComponent("install/suggested-models.tsv").path
 
     nonisolated static var hostMemoryGB: Int {
         max(8, Int((Double(ProcessInfo.processInfo.physicalMemory) / (1024.0 * 1024.0 * 1024.0)).rounded()))
@@ -85,7 +85,7 @@ enum SplashCatalog {
         _ entry: SplashCatalogEntry,
         onLog: @escaping @Sendable (String) -> Void
     ) async -> (ok: Bool, message: String) {
-        let splashRoot = URL(fileURLWithPath: "/Applications/Splash.app/Contents/Resources/splash")
+        let splashRoot = EngineManager.packagedSplashRoot
         let py = splashRoot.appendingPathComponent("python/bin/python3")
         let modelsScript = splashRoot.appendingPathComponent("install/models.py")
         guard FileManager.default.isExecutableFile(atPath: py.path),

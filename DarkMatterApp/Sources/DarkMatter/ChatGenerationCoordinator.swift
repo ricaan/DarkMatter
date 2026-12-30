@@ -1,0 +1,307 @@
+import Foundation
+
+/// Per-conversation runtime state owned by `ChatGenerationCoordinator` so generation
+/// continues uninterrupted regardless of which conversation is currently displayed.
+struct ConversationSessionState {
+    let id: String
+    var title: String
+    var workspaceURL: URL
+    var workspaceBeforeTemp: URL? = nil
+    var activeClassId: String? = nil
+    var activeClassSubfolder: String = ""
+
+    var messages: [UIMessage] = []
+    var apiHistory: [SavedMessage] = []
+    var planSteps: [PlanStep] = []
+    var modelAlert: ModelAlert? = nil
+    var statusText: String = "Ready"
+    var latestMetrics: String = "Ready"
+
+    var isRunning: Bool = false
+    var isQueued: Bool = false
+    var isGeneratingImage: Bool = false
+    var imageGenProgress: Double = 0.0
+    var imageGenStage: String = ""
+    var imageGenStartedAt: Date? = nil
+    var imageGenETASeconds: Int? = nil
+    var currentTurnStartedAt: Date? = nil
+    var lastModelActivityAt: Date = Date()
+    var pendingApproval: PendingApprovalItem? = nil
+    var allowAllThisTurn: Bool = false
+
+    var approvalContinuation: CheckedContinuation<ApprovalDecision, Never>? = nil
+    var runTask: Task<Void, Never>? = nil
+    var watchdogTask: Task<Void, Never>? = nil
+}
+
+/// Application-level coordinator keyed by `conversationID`.
+/// - Keeps streamed chunks, plans, alerts, approvals, and tasks bound to their conversation.
+/// - Serializes inference requests against Splash (`--max-concurrent-requests 1`) via a FIFO queue
+///   so switching chats never cancels active generation and concurrent sends never collide.
+@MainActor
+final class ChatGenerationCoordinator: ObservableObject {
+    @Published private(set) var runningConversationIDs: Set<String> = []
+    @Published private(set) var queuedConversationIDs: Set<String> = []
+    @Published private(set) var approvalPendingIDs: Set<String> = []
+
+    private var sessions: [String: ConversationSessionState] = [:]
+    private var activeSlotOwnerID: String? = nil
+    private var inferenceQueue: [String] = []
+    private var slotWaiters: [String: CheckedContinuation<Bool, Never>] = [:]
+
+    func session(for id: String) -> ConversationSessionState? {
+        sessions[id]
+    }
+
+    func hasSession(_ id: String) -> Bool {
+        sessions[id] != nil
+    }
+
+    func isRunning(_ id: String) -> Bool {
+        runningConversationIDs.contains(id)
+    }
+
+    func isQueued(_ id: String) -> Bool {
+        queuedConversationIDs.contains(id)
+    }
+
+    func hasPendingApproval(_ id: String) -> Bool {
+        approvalPendingIDs.contains(id)
+    }
+
+    func isActiveSlot(_ id: String) -> Bool {
+        activeSlotOwnerID == id
+    }
+
+    var anyRunning: Bool {
+        !runningConversationIDs.isEmpty
+    }
+
+    var activeSessionCount: Int {
+        runningConversationIDs.count
+    }
+
+    @discardableResult
+    func ensureSession(
+        id: String,
+        title: String,
+        workspaceURL: URL,
+        workspaceBeforeTemp: URL? = nil,
+        activeClassId: String? = nil,
+        activeClassSubfolder: String = ""
+    ) -> ConversationSessionState {
+        if let existing = sessions[id] {
+            return existing
+        }
+        let created = ConversationSessionState(
+            id: id,
+            title: title,
+            workspaceURL: workspaceURL,
+            workspaceBeforeTemp: workspaceBeforeTemp,
+            activeClassId: activeClassId,
+            activeClassSubfolder: activeClassSubfolder
+        )
+        sessions[id] = created
+        return created
+    }
+
+    func updateSession(_ id: String, mutate: (inout ConversationSessionState) -> Void) {
+        guard var state = sessions[id] else { return }
+        mutate(&state)
+        sessions[id] = state
+        syncPublishedFlags(for: id, state: state)
+    }
+
+    func removeSession(_ id: String) {
+        cancel(id)
+        sessions.removeValue(forKey: id)
+        runningConversationIDs.remove(id)
+        queuedConversationIDs.remove(id)
+        approvalPendingIDs.remove(id)
+    }
+
+    /// Registers a generation task for `id`. Returns `false` if `id` already has a running task
+    /// (preventing duplicate concurrent generations for the same conversation).
+    func beginTask(id: String, operation: @escaping @MainActor () async -> Void) -> Bool {
+        if sessions[id]?.isRunning == true {
+            return false
+        }
+        updateSession(id) { state in
+            state.isRunning = true
+            state.allowAllThisTurn = false
+            state.modelAlert = nil
+            state.lastModelActivityAt = Date()
+            state.currentTurnStartedAt = Date()
+        }
+        let task = Task { @MainActor [weak self] in
+            await operation()
+            self?.finishTaskCleanup(id: id)
+        }
+        updateSession(id) { state in
+            state.runTask = task
+        }
+        return true
+    }
+
+    /// Acquires the single Splash inference slot (FIFO). Returns `false` if cancelled while waiting.
+    func acquireInferenceSlot(for id: String) async -> Bool {
+        if Task.isCancelled { return false }
+        if activeSlotOwnerID == nil || activeSlotOwnerID == id {
+            activeSlotOwnerID = id
+            updateSession(id) { state in
+                state.isQueued = false
+            }
+            return !Task.isCancelled
+        }
+
+        if !inferenceQueue.contains(id) {
+            inferenceQueue.append(id)
+        }
+        updateSession(id) { state in
+            state.isQueued = true
+            state.statusText = L10n.t("Queued — waiting for active reply…", "En cola — esperando respuesta activa…")
+        }
+
+        return await withCheckedContinuation { cont in
+            slotWaiters[id] = cont
+        }
+    }
+
+    /// Releases the inference slot held by `id` and hands it to the next queued conversation.
+    func releaseInferenceSlot(for id: String) {
+        guard activeSlotOwnerID == id else {
+            removeFromQueue(id, resumeCancelled: false)
+            return
+        }
+        activeSlotOwnerID = nil
+        promoteNextInQueue()
+    }
+
+    /// Cancels ONLY conversation `id`'s task (queued or active). Other conversations keep running.
+    @discardableResult
+    func cancel(_ id: String) -> Bool {
+        guard var state = sessions[id] else { return false }
+        let wasActiveSlot = (activeSlotOwnerID == id)
+        state.watchdogTask?.cancel()
+        state.watchdogTask = nil
+        state.runTask?.cancel()
+        state.runTask = nil
+
+        if let cont = state.approvalContinuation {
+            state.approvalContinuation = nil
+            state.pendingApproval = nil
+            cont.resume(returning: .deny)
+        }
+
+        removeFromQueue(id, resumeCancelled: true)
+        if wasActiveSlot {
+            activeSlotOwnerID = nil
+            promoteNextInQueue()
+        }
+
+        state.isRunning = false
+        state.isQueued = false
+        state.isGeneratingImage = false
+        state.imageGenProgress = 0.0
+        state.imageGenStage = ""
+        state.imageGenStartedAt = nil
+        state.imageGenETASeconds = nil
+        state.currentTurnStartedAt = nil
+        state.planSteps = []
+        state.statusText = "Stopped"
+        if let idx = state.messages.indices.last, state.messages[idx].isStreaming {
+            state.messages[idx].isStreaming = false
+            state.messages[idx].endedAt = Date()
+        }
+        sessions[id] = state
+        syncPublishedFlags(for: id, state: state)
+        return wasActiveSlot
+    }
+
+    func cancelAll() {
+        let allIDs = Array(sessions.keys)
+        for id in allIDs {
+            _ = cancel(id)
+        }
+        inferenceQueue.removeAll()
+        for (_, cont) in slotWaiters {
+            cont.resume(returning: false)
+        }
+        slotWaiters.removeAll()
+        activeSlotOwnerID = nil
+    }
+
+    func resolveApproval(for id: String, decision: ApprovalDecision) {
+        guard var state = sessions[id] else { return }
+        let cont = state.approvalContinuation
+        state.approvalContinuation = nil
+        state.pendingApproval = nil
+        if decision == .allowTurn {
+            state.allowAllThisTurn = true
+        }
+        sessions[id] = state
+        syncPublishedFlags(for: id, state: state)
+        cont?.resume(returning: decision == .allowTurn ? .allowOnce : decision)
+    }
+
+    private func finishTaskCleanup(id: String) {
+        releaseInferenceSlot(for: id)
+        updateSession(id) { state in
+            state.watchdogTask?.cancel()
+            state.watchdogTask = nil
+            state.runTask = nil
+            state.isRunning = false
+            state.isQueued = false
+            state.currentTurnStartedAt = nil
+            state.pendingApproval = nil
+            state.planSteps = []
+        }
+    }
+
+    private func removeFromQueue(_ id: String, resumeCancelled: Bool) {
+        inferenceQueue.removeAll { $0 == id }
+        if let waiter = slotWaiters.removeValue(forKey: id) {
+            if resumeCancelled {
+                waiter.resume(returning: false)
+            }
+        }
+    }
+
+    private func promoteNextInQueue() {
+        while activeSlotOwnerID == nil && !inferenceQueue.isEmpty {
+            let nextID = inferenceQueue.removeFirst()
+            guard let state = sessions[nextID], state.isRunning else {
+                if let waiter = slotWaiters.removeValue(forKey: nextID) {
+                    waiter.resume(returning: false)
+                }
+                continue
+            }
+            activeSlotOwnerID = nextID
+            updateSession(nextID) { s in
+                s.isQueued = false
+                s.lastModelActivityAt = Date()
+            }
+            if let waiter = slotWaiters.removeValue(forKey: nextID) {
+                waiter.resume(returning: true)
+            }
+        }
+    }
+
+    private func syncPublishedFlags(for id: String, state: ConversationSessionState) {
+        if state.isRunning {
+            runningConversationIDs.insert(id)
+        } else {
+            runningConversationIDs.remove(id)
+        }
+        if state.isQueued {
+            queuedConversationIDs.insert(id)
+        } else {
+            queuedConversationIDs.remove(id)
+        }
+        if state.pendingApproval != nil {
+            approvalPendingIDs.insert(id)
+        } else {
+            approvalPendingIDs.remove(id)
+        }
+    }
+}
