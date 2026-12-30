@@ -44,15 +44,16 @@ enum ReasoningLevel: String, CaseIterable, Identifiable, Codable {
         return allCases[clamped]
     }
 
-    /// Cap sent to Splash `thinking_token_budget` (`nil` = uncapped).
+    /// Cap sent to Splash `thinking_token_budget` (always capped so the model cannot
+    /// burn its entire output window thinking and emit zero tool calls).
     var thinkingBudget: Int? {
         switch self {
         case .off:     return 0
         case .minimal: return 512
-        case .low:     return 1536
-        case .medium:  return 4096
-        case .high:    return 8192
-        case .xhigh:   return nil
+        case .low:     return 1024
+        case .medium:  return 2048
+        case .high:    return 3072
+        case .xhigh:   return 4096
         }
     }
 
@@ -60,14 +61,14 @@ enum ReasoningLevel: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .off:     return "0"
         case .minimal: return "512"
-        case .low:     return "1.5K"
-        case .medium:  return "4K"
-        case .high:    return "8K"
-        case .xhigh:   return "Auto"
+        case .low:     return "1K"
+        case .medium:  return "2K"
+        case .high:    return "3K"
+        case .xhigh:   return "4K"
         }
     }
 
-    /// Per-request `max_tokens` output ceiling.
+    /// Per-request `max_tokens` output ceiling (always reserves 3K–6K headroom above thinkingBudget for tool calls).
     var maxOutputTokens: Int {
         switch self {
         case .off:     return 2048
@@ -75,7 +76,7 @@ enum ReasoningLevel: String, CaseIterable, Identifiable, Codable {
         case .low:     return 4096
         case .medium:  return 6144
         case .high:    return 8192
-        case .xhigh:   return 12288
+        case .xhigh:   return 10240
         }
     }
 
@@ -180,6 +181,21 @@ struct PlanStep: Identifiable, Codable, Equatable {
     var id: String = UUID().uuidString
     var title: String
     var status: String // pending, in_progress, done, failed, skipped
+}
+
+struct ModelAlert: Identifiable, Equatable {
+    enum Severity: String, Equatable {
+        case warning
+        case critical
+    }
+    enum ActionKind: String, Equatable {
+        case stop
+    }
+    let id: String
+    let severity: Severity
+    let title: String
+    let message: String
+    var action: ActionKind? = nil
 }
 
 struct WebSource: Identifiable, Codable, Equatable {

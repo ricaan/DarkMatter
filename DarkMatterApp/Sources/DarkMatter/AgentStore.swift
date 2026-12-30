@@ -40,6 +40,9 @@ final class AgentStore: ObservableObject {
 
     @Published var messages: [UIMessage] = []
     @Published var planSteps: [PlanStep] = []
+    @Published var modelAlert: ModelAlert? = nil
+    @Published var lastModelActivityAt: Date = Date()
+    private var watchdogTask: Task<Void, Never>? = nil
     @Published var changes: [FileChangeRecord] = []
     @Published var changedPaths: Set<String> = []
 
@@ -755,20 +758,35 @@ final class AgentStore: ObservableObject {
     }
 
     func saveCurrentConversation() {
+        guard !apiHistory.isEmpty else { return }
         let id = currentConvId ?? String(UUID().uuidString.prefix(12))
         currentConvId = id
-        let rec = ConversationRecord(
+        saveConversationSnapshot(
             id: id,
             title: currentConvTitle,
-            updatedAt: Date(),
             workspacePath: workspaceURL.path,
             messages: apiHistory
+        )
+    }
+
+    private var deletedConvIds: Set<String> = []
+
+    /// Writes a conversation snapshot atomically under its explicit ID so switching chats
+    /// during generation can never overwrite another conversation or lose messages.
+    func saveConversationSnapshot(id: String, title: String, workspacePath: String, messages: [SavedMessage]) {
+        guard !messages.isEmpty, !deletedConvIds.contains(id) else { return }
+        let rec = ConversationRecord(
+            id: id,
+            title: title,
+            updatedAt: Date(),
+            workspacePath: workspacePath,
+            messages: messages
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted]
         encoder.dateEncodingStrategy = .iso8601
         if let data = try? encoder.encode(rec) {
-            try? data.write(to: Self.convsDir.appendingPathComponent("\(id).json"))
+            try? data.write(to: Self.convsDir.appendingPathComponent("\(id).json"), options: .atomic)
         }
         refreshConversations()
     }
@@ -779,6 +797,10 @@ final class AgentStore: ObservableObject {
         decoder.dateDecodingStrategy = .iso8601
         guard let data = try? Data(contentsOf: url),
               let rec = try? decoder.decode(ConversationRecord.self, from: data) else { return }
+        // Persist any in-progress chat BEFORE cancelling and switching away!
+        if currentConvId != rec.id && !apiHistory.isEmpty {
+            saveCurrentConversation()
+        }
         stopGeneration()
         currentConvId = rec.id
         currentConvTitle = rec.title
@@ -811,21 +833,31 @@ final class AgentStore: ObservableObject {
         }
         if let pending = activeAssistant { grouped.append(pending) }
         messages = grouped
+        planSteps = []
+        modelAlert = nil
     }
 
     func deleteConversation(_ id: String) {
+        deletedConvIds.insert(id)
+        if currentConvId == id {
+            newChat(saveCurrent: false)
+        }
         try? FileManager.default.removeItem(at: Self.convsDir.appendingPathComponent("\(id).json"))
-        if currentConvId == id { newChat() }
+        conversations.removeAll { $0.id == id }
         refreshConversations()
     }
 
-    func newChat() {
+    func newChat(saveCurrent: Bool = true) {
+        if saveCurrent && !apiHistory.isEmpty {
+            saveCurrentConversation()
+        }
         stopGeneration()
         currentConvId = nil
         currentConvTitle = "New Chat"
         apiHistory = []
         messages = []
         planSteps = []
+        modelAlert = nil
         latestMetrics = "Ready"
     }
 
@@ -843,6 +875,8 @@ final class AgentStore: ObservableObject {
     }
 
     func stopGeneration() {
+        watchdogTask?.cancel()
+        watchdogTask = nil
         runTask?.cancel()
         runTask = nil
         if let cont = approvalContinuation {
@@ -1061,8 +1095,9 @@ final class AgentStore: ObservableObject {
             "maximo razonamiento", "máximo razonamiento", "deep analysis", "analisis profundo", "análisis profundo",
             "exhaustive", "exhaustivo", "benchmark completo", "full architecture", "arquitectura completa"
         ]
-        if xhighKeywords.contains(where: { low.contains($0) }) || (trimmed.count > 850 && numberedLines >= 4) {
-            return (.xhigh, "Auto · Extensive multi-step spec")
+        // Only escalate to xhigh when explicitly requested; long numbered specs run cleanly on high (3K think budget).
+        if xhighKeywords.contains(where: { low.contains($0) }) {
+            return (.xhigh, "Auto · Deep reasoning requested")
         }
 
         let highKeywords = [
@@ -1316,6 +1351,9 @@ final class AgentStore: ObservableObject {
             let titleSrc = text.isEmpty ? (attachments.first?.name ?? "Chat") : text
             currentConvTitle = String(titleSrc.prefix(44)) + (titleSrc.count > 44 ? "…" : "")
         }
+        if currentConvId == nil {
+            currentConvId = String(UUID().uuidString.prefix(12))
+        }
 
         let willUseVision = selectedPreset.enablesVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision != false)
         let userMsgIndex: Int
@@ -1332,6 +1370,8 @@ final class AgentStore: ObservableObject {
                 text: bundle.displayPrompt,
                 imageThumbnails: bundle.imageThumbs
             ))
+            // Persist immediately so switching chats mid-turn never loses this conversation!
+            saveCurrentConversation()
         } else {
             let bundle = Self.buildPromptBundle(text: text, attachments: attachments, visionEnabled: willUseVision)
             userMsgIndex = messages.count
@@ -1339,6 +1379,8 @@ final class AgentStore: ObservableObject {
         }
 
         allowAllThisTurn = false
+        modelAlert = nil
+        lastModelActivityAt = Date()
         isRunning = true
         currentTurnStartedAt = Date()
         statusText = pendingTasks.isEmpty ? "Connecting to Splash…" : L10n.t("Preparing attachment…", "Preparando adjunto…")
@@ -1417,11 +1459,87 @@ final class AgentStore: ObservableObject {
 
         Rules:
         - When an image is attached, inspect it directly with vision (do NOT call `inspect_image` unless you need extra OCR text).
-        - For 3+ step tasks, call `update_plan` first (`in_progress` -> `done`).
+        - For 3+ step tasks (apps, emulators, reports, multi-file edits), your VERY FIRST tool call MUST be `update_plan`, and update it after EACH step (mark finished steps `done` and only the current step `in_progress`).
         - Use `create_swift_project` for Xcode/SwiftUI apps, `create_pdf` (1 call) for PDFs, `save_artifact` for reports, `read_skill` for skills.
         - Read before editing; verify code with `run_command`; cite URLs for `web_search`/`fetch_url`.
         - Keep replies concise and structured.
         """
+    }
+
+    /// Ensures at most one step is `in_progress` at a time and promotes the first `pending` step
+    /// whenever none is active yet so the animated indicator tracks the real current task.
+    nonisolated static func normalizePlanSteps(_ raw: [PlanStep]) -> [PlanStep] {
+        var steps = raw
+        var activeFound = false
+        for i in steps.indices where steps[i].status == "in_progress" {
+            if !activeFound {
+                activeFound = true
+            } else {
+                steps[i].status = "pending"
+            }
+        }
+        if !activeFound, let firstPending = steps.firstIndex(where: { $0.status == "pending" }) {
+            steps[firstPending].status = "in_progress"
+        }
+        return steps
+    }
+
+    private func startStallWatchdog(turnConvId: String) {
+        watchdogTask?.cancel()
+        watchdogTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard let self, self.isRunning, self.currentConvId == turnConvId else { return }
+                if self.pendingApproval != nil || self.isGeneratingImage {
+                    self.lastModelActivityAt = Date()
+                    continue
+                }
+                if self.engine.memoryPressure.lowercased() == "critical" {
+                    self.modelAlert = ModelAlert(
+                        id: "mem-critical",
+                        severity: .critical,
+                        title: L10n.t("Critical memory pressure", "Presión de memoria crítica"),
+                        message: L10n.t("Close heavy apps or lower the context window to avoid stalling.", "Cierra apps pesadas o baja la ventana de contexto para evitar bloqueos."),
+                        action: .stop
+                    )
+                    continue
+                }
+                let silentSecs = Int(Date().timeIntervalSince(self.lastModelActivityAt))
+                if let evaluated = Self.evaluateStallAlert(silentSeconds: silentSecs) {
+                    self.modelAlert = evaluated
+                } else if self.modelAlert?.id == "stall-warn" || self.modelAlert?.id == "stall-crit" {
+                    self.modelAlert = nil
+                }
+            }
+        }
+    }
+
+    nonisolated static func evaluateStallAlert(silentSeconds: Int) -> ModelAlert? {
+        if silentSeconds >= 90 {
+            return ModelAlert(
+                id: "stall-crit",
+                severity: .critical,
+                title: L10n.t("Model appears stuck", "El modelo parece trabado"),
+                message: L10n.t(
+                    "No output for \(silentSeconds)s. Stop and retry with a lower thinking level or shorter prompt.",
+                    "Sin respuesta por \(silentSeconds)s. Detén y reintenta con menos pensamiento o un prompt más corto."
+                ),
+                action: .stop
+            )
+        }
+        if silentSeconds >= 45 {
+            return ModelAlert(
+                id: "stall-warn",
+                severity: .warning,
+                title: L10n.t("Model is taking longer than usual", "El modelo tarda más de lo normal"),
+                message: L10n.t(
+                    "Waiting \(silentSeconds)s without new tokens or tool output.",
+                    "Esperando \(silentSeconds)s sin tokens nuevos ni actividad."
+                ),
+                action: .stop
+            )
+        }
+        return nil
     }
 
     private func runAgentLoop(
@@ -1430,27 +1548,48 @@ final class AgentStore: ObservableObject {
         userMsgIndex: Int? = nil,
         rawUserText: String = ""
     ) async {
+        let turnConvId = currentConvId ?? String(UUID().uuidString.prefix(12))
+        currentConvId = turnConvId
+        let turnTitle = currentConvTitle
+        let turnWorkspacePath = workspaceURL.path
         var turnToolCallsCount = 0
         var turnHadError = false
+        var lastFailedToolName = ""
+        var consecutiveToolFailures = 0
+        var finishedWithMaxSteps = false
+        planSteps = []
+        lastModelActivityAt = Date()
+        startStallWatchdog(turnConvId: turnConvId)
         defer {
-            isRunning = false
-            currentTurnStartedAt = nil
-            pendingApproval = nil
-            if autoThinking {
-                let ongoing = activeClass != nil || messages.count >= 6
-                let cool = Self.cooldownThinkingLevel(
-                    hadError: turnHadError,
-                    totalToolCalls: turnToolCallsCount,
-                    hasOngoingContext: ongoing
-                )
-                if reasoningLevel.stepIndex > cool.level.stepIndex {
-                    reasoningLevel = cool.level
-                    enableThinking = (cool.level != .off)
-                    lastAutoReason = cool.reason
-                    saveConfig()
+            watchdogTask?.cancel()
+            watchdogTask = nil
+            // Only clear live UI state if the user is STILL viewing this conversation!
+            if currentConvId == turnConvId {
+                isRunning = false
+                currentTurnStartedAt = nil
+                pendingApproval = nil
+                planSteps = []
+                if autoThinking {
+                    let ongoing = activeClass != nil || messages.count >= 6
+                    let cool = Self.cooldownThinkingLevel(
+                        hadError: turnHadError,
+                        totalToolCalls: turnToolCallsCount,
+                        hasOngoingContext: ongoing
+                    )
+                    if reasoningLevel.stepIndex > cool.level.stepIndex {
+                        reasoningLevel = cool.level
+                        enableThinking = (cool.level != .off)
+                        lastAutoReason = cool.reason
+                        saveConfig()
+                    }
                 }
+                saveConversationSnapshot(
+                    id: turnConvId,
+                    title: turnTitle,
+                    workspacePath: turnWorkspacePath,
+                    messages: apiHistory
+                )
             }
-            saveCurrentConversation()
         }
 
         if !pendingTasks.isEmpty {
@@ -1605,7 +1744,31 @@ final class AgentStore: ObservableObject {
             let level = reasoningLevel
             let liveMaxCtx = engine.liveModels.first(where: { $0.id == selectedModel })?.maxModelLen ?? level.serverContextTokens
             let softBudget = min(level.softCompactionTokens, Int(Double(liveMaxCtx) * 0.78))
-            if Self.estimateTokens(working) > softBudget {
+            let estTokens = Self.estimateTokens(working)
+            let ctxRatio = Double(estTokens) / Double(max(1, liveMaxCtx))
+            if ctxRatio >= 0.80 {
+                let pct = min(99, Int((ctxRatio * 100).rounded()))
+                let usedK = String(format: "%.1f", Double(estTokens) / 1000.0)
+                let maxK = max(1, liveMaxCtx / 1000)
+                modelAlert = ModelAlert(
+                    id: "ctx-near-limit",
+                    severity: ctxRatio >= 0.92 ? .critical : .warning,
+                    title: L10n.t("Context window at \(pct)%", "Ventana de contexto al \(pct)%"),
+                    message: L10n.t(
+                        "\(usedK)K / \(maxK)K tokens — compacting older turns to keep going.",
+                        "\(usedK)K / \(maxK)K tokens — compactando turnos anteriores automáticamente."
+                    )
+                )
+            }
+            if step >= 24 {
+                modelAlert = ModelAlert(
+                    id: "step-limit-near",
+                    severity: .warning,
+                    title: L10n.t("Approaching step limit (\(step)/28)", "Cerca del límite de pasos (\(step)/28)"),
+                    message: L10n.t("Long task may pause at step 28.", "La tarea larga podría detenerse en el paso 28.")
+                )
+            }
+            if estTokens > softBudget {
                 statusText = L10n.t("Compacting context…", "Compactando contexto…")
                 working = Self.compactMessagesForContext(working, targetTokens: softBudget, aggressive: false)
             }
@@ -1622,6 +1785,7 @@ final class AgentStore: ObservableObject {
             var toolChunks: [Int: (id: String, name: String, args: String)] = [:]
             var completionTokens = 0
             var approxTokens = 0
+            var reasoningTokensThisStep = 0
             var stepFinished = false
 
             while !stepFinished {
@@ -1668,6 +1832,12 @@ final class AgentStore: ObservableObject {
                         for try await line in bytes.lines { errBody += line }
                         if http.statusCode == 400 && errBody.contains("context_length_exceeded") && !didCompactRetry {
                             didCompactRetry = true
+                            modelAlert = ModelAlert(
+                                id: "ctx-compacted",
+                                severity: .warning,
+                                title: L10n.t("Context limit hit — auto-compacted", "Límite de contexto — compactado"),
+                                message: L10n.t("Trimmed earlier tool logs and retrying automatically.", "Se recortaron logs anteriores y se está reintentando.")
+                            )
                             statusText = L10n.t("Context full — compacting & retrying…", "Contexto lleno — compactando y reintentando…")
                             working = Self.compactMessagesForContext(
                                 working,
@@ -1697,24 +1867,43 @@ final class AgentStore: ObservableObject {
                               let delta = choices.first?["delta"] as? [String: Any] else { continue }
 
                         if let rc = delta["reasoning_content"] as? String, !rc.isEmpty {
+                            lastModelActivityAt = Date()
+                            if modelAlert?.id == "stall-warn" || modelAlert?.id == "stall-crit" { modelAlert = nil }
                             if tFirst == nil { tFirst = Date() }
                             reasoningBuf += rc
                             approxTokens += 1
+                            reasoningTokensThisStep += 1
+                            if reasoningTokensThisStep >= 2200 && contentBuf.isEmpty && toolChunks.isEmpty {
+                                modelAlert = ModelAlert(
+                                    id: "overthinking",
+                                    severity: .warning,
+                                    title: L10n.t("Extended thinking (\(reasoningTokensThisStep) tok)", "Pensamiento extendido (\(reasoningTokensThisStep) tok)"),
+                                    message: L10n.t(
+                                        "The model is still thinking without emitting tools yet. Splash will cap it at \(level.budgetLabel) tok or you can Stop.",
+                                        "El modelo sigue pensando sin lanzar herramientas aún. Splash lo limitará a \(level.budgetLabel) tok o puedes detener."
+                                    ),
+                                    action: .stop
+                                )
+                            }
                             let sep = combinedReasoning.isEmpty ? "" : "\n\n---\n\n"
                             messages[msgIndex].reasoning = combinedReasoning + sep + reasoningBuf
                         }
 
                         if let txt = delta["content"] as? String, !txt.isEmpty {
+                            lastModelActivityAt = Date()
+                            if modelAlert?.id == "stall-warn" || modelAlert?.id == "stall-crit" { modelAlert = nil }
                             if tFirst == nil { tFirst = Date() }
                             let split = splitInlineThink(txt, inThink: inInlineThink)
                             inInlineThink = split.inThink
                             if !split.reasoning.isEmpty {
                                 reasoningBuf += split.reasoning
                                 approxTokens += 1
+                                reasoningTokensThisStep += 1
                                 let sep = combinedReasoning.isEmpty ? "" : "\n\n---\n\n"
                                 messages[msgIndex].reasoning = combinedReasoning + sep + reasoningBuf
                             }
                             if !split.visible.isEmpty {
+                                if modelAlert?.id == "overthinking" { modelAlert = nil }
                                 contentBuf += split.visible
                                 approxTokens += 1
                                 messages[msgIndex].text = finalVisibleText.isEmpty ? contentBuf : contentBuf
@@ -1722,6 +1911,8 @@ final class AgentStore: ObservableObject {
                         }
 
                         if let tcs = delta["tool_calls"] as? [[String: Any]] {
+                            lastModelActivityAt = Date()
+                            if modelAlert?.id == "stall-warn" || modelAlert?.id == "stall-crit" || modelAlert?.id == "overthinking" { modelAlert = nil }
                             if tFirst == nil { tFirst = Date() }
                             for tc in tcs {
                                 let idx = (tc["index"] as? Int) ?? 0
@@ -1785,6 +1976,11 @@ final class AgentStore: ObservableObject {
                 tool_calls: sortedCalls.isEmpty ? nil : sortedCalls
             )
             apiHistory.append(savedAssistant)
+            if currentConvId == turnConvId {
+                saveConversationSnapshot(id: turnConvId, title: turnTitle, workspacePath: turnWorkspacePath, messages: apiHistory)
+            } else {
+                return
+            }
 
             var asstDict: [String: Any] = ["role": "assistant", "content": contentBuf]
             if !reasoningBuf.isEmpty { asstDict["reasoning_content"] = reasoningBuf }
@@ -1845,6 +2041,8 @@ final class AgentStore: ObservableObject {
                 }
 
                 statusText = "Running \(call.function.name)…"
+                lastModelActivityAt = Date()
+                if modelAlert?.id == "stall-warn" || modelAlert?.id == "stall-crit" { modelAlert = nil }
                 let tTool = Date()
                 let isImgGenCall = (call.function.name == "generate_image")
                 if isImgGenCall {
@@ -1906,7 +2104,9 @@ final class AgentStore: ObservableObject {
                     messages[msgIndex].toolCalls[tcIndex].expanded = (res.pdfPath != nil || res.imagePath != nil)
                 }
 
-                if let steps = res.planSteps { planSteps = steps }
+                if let steps = res.planSteps {
+                    planSteps = Self.normalizePlanSteps(steps)
+                }
                 if let pdf = res.pdfPath, !pdf.isEmpty {
                     recordDocument(absPath: pdf, kind: "pdf")
                 }
@@ -1932,8 +2132,38 @@ final class AgentStore: ObservableObject {
                 }
 
                 appendToolResult(call: call, content: res.contentJSON, working: &working)
+                lastModelActivityAt = Date()
                 turnToolCallsCount = messages[msgIndex].toolCalls.count
-                if !res.ok { turnHadError = true }
+                if !res.ok {
+                    turnHadError = true
+                    if lastFailedToolName == call.function.name {
+                        consecutiveToolFailures += 1
+                    } else {
+                        lastFailedToolName = call.function.name
+                        consecutiveToolFailures = 1
+                    }
+                    if consecutiveToolFailures >= 3 {
+                        modelAlert = ModelAlert(
+                            id: "tool-loop",
+                            severity: .critical,
+                            title: L10n.t("Repeated tool failure (\(consecutiveToolFailures)×)", "Error repetido (\(consecutiveToolFailures)×)"),
+                            message: L10n.t(
+                                "'\(call.function.name)' failed \(consecutiveToolFailures) times in a row — the model may be looping.",
+                                "'\(call.function.name)' falló \(consecutiveToolFailures) veces seguidas — el modelo podría estar en bucle."
+                            ),
+                            action: .stop
+                        )
+                    }
+                } else {
+                    lastFailedToolName = ""
+                    consecutiveToolFailures = 0
+                }
+                if currentConvId == turnConvId {
+                    saveConversationSnapshot(id: turnConvId, title: turnTitle, workspacePath: turnWorkspacePath, messages: apiHistory)
+                } else {
+                    return
+                }
+                if step == 28 { finishedWithMaxSteps = true }
             }
 
             // Mid-turn adaptive escalation if the task turns out deeper than initial prompt.
@@ -1957,6 +2187,17 @@ final class AgentStore: ObservableObject {
         }
         messages[msgIndex].isStreaming = false
         messages[msgIndex].elapsedSeconds = max(1, Int(Date().timeIntervalSince(turnStart)))
+        if finishedWithMaxSteps && currentConvId == turnConvId {
+            modelAlert = ModelAlert(
+                id: "max-steps",
+                severity: .critical,
+                title: L10n.t("Step limit reached (28/28)", "Límite de pasos alcanzado (28/28)"),
+                message: L10n.t(
+                    "The agent stopped before finishing. Reply 'continue' to resume or lower the scope.",
+                    "El agente se detuvo antes de terminar. Escribe 'continúa' para seguir."
+                )
+            )
+        }
     }
 
     private func appendToolResult(call: SavedToolCall, content: String, working: inout [[String: Any]]) {

@@ -738,14 +738,24 @@ private struct ChatMainView: View {
                                     .frame(maxWidth: 740, alignment: msg.role == .user ? .trailing : .leading)
                                     .frame(maxWidth: .infinity)
                             }
-                            if !store.planSteps.isEmpty {
+                            let displaySteps = livePlanSteps()
+                            if store.isRunning && !displaySteps.isEmpty {
                                 CompactPlanCard(
-                                    steps: store.planSteps,
+                                    steps: displaySteps,
                                     isRunning: store.isRunning,
                                     statusText: store.statusText,
                                     startedAt: store.currentTurnStartedAt
                                 )
                                 .frame(maxWidth: 740, alignment: .leading)
+                                .frame(maxWidth: .infinity)
+                            }
+                            if let alert = store.modelAlert {
+                                ModelAlertBanner(alert: alert, onStop: {
+                                    store.stopGeneration()
+                                }, onDismiss: {
+                                    store.modelAlert = nil
+                                })
+                                .frame(maxWidth: 740)
                                 .frame(maxWidth: .infinity)
                             }
                             if let apr = store.pendingApproval {
@@ -1227,6 +1237,35 @@ private struct ChatMainView: View {
         }
         let raw = store.selectedModel.isEmpty ? (engine.liveModels.first?.id ?? "") : store.selectedModel
         return raw.isEmpty ? L10n.chooseModel : L10n.compactModelName(raw)
+    }
+
+    /// Uses explicit `update_plan` steps when the model called `update_plan`, or automatically
+    /// synthesizes live progress rows from the current turn's tool calls so the Antigravity-style
+    /// step card always appears during multi-step work and disappears cleanly when finished.
+    private func livePlanSteps() -> [PlanStep] {
+        if !store.planSteps.isEmpty {
+            return store.planSteps
+        }
+        guard store.isRunning,
+              let lastMsg = store.messages.last,
+              lastMsg.role == .assistant,
+              !lastMsg.toolCalls.isEmpty else {
+            return []
+        }
+        let recent = Array(lastMsg.toolCalls.suffix(5))
+        var rows: [PlanStep] = recent.map { tc in
+            let st: String
+            if tc.ok == true { st = "done" }
+            else if tc.ok == false { st = "failed" }
+            else { st = "in_progress" }
+            let label = tc.summary.isEmpty ? "Running \(tc.name)" : "\(tc.name) · \(tc.summary)"
+            return PlanStep(title: label, status: st)
+        }
+        if rows.allSatisfy({ $0.status == "done" || $0.status == "failed" }) {
+            let nextLabel = store.statusText.isEmpty ? L10n.t("Preparing next step…", "Preparando siguiente paso…") : store.statusText
+            rows.append(PlanStep(title: nextLabel, status: "in_progress"))
+        }
+        return rows
     }
 
     private func send() {
@@ -1720,6 +1759,54 @@ private func formatElapsed(_ seconds: Int) -> String {
     return rem == 0 ? "\(mins)m" : "\(mins)m \(rem)s"
 }
 
+private struct ModelAlertBanner: View {
+    let alert: ModelAlert
+    let onStop: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        let tint: Color = (alert.severity == .critical) ? DMTheme.danger : DMTheme.accentOrange
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: alert.severity == .critical ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
+                .font(.system(size: 13.5))
+                .foregroundStyle(tint)
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(alert.title)
+                    .font(DMFont.demi(12.5))
+                    .foregroundStyle(DMTheme.textPrimary)
+                Text(alert.message)
+                    .font(DMFont.regular(11.5))
+                    .foregroundStyle(DMTheme.textSecondary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 8)
+            if alert.action == .stop {
+                Button(L10n.t("Stop", "Detener")) {
+                    onStop()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(DMTheme.textMuted)
+                    .frame(width: 20, height: 20)
+            }
+            .buttonStyle(.plain)
+            .contentShape(Circle())
+            .help(L10n.t("Dismiss", "Cerrar"))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(tint.opacity(0.32), lineWidth: 1)
+        )
+    }
+}
+
 private struct CompactPlanCard: View {
     let steps: [PlanStep]
     var isRunning: Bool = false
@@ -1727,18 +1814,33 @@ private struct CompactPlanCard: View {
     var startedAt: Date? = nil
     @State private var expanded: Bool = true
 
+    private var activeIndex: Int? {
+        if let idx = steps.firstIndex(where: { $0.status == "in_progress" }) {
+            return idx
+        }
+        guard isRunning else { return nil }
+        return steps.firstIndex(where: { $0.status == "pending" })
+    }
+
     var body: some View {
+        let currentIdx = activeIndex
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 0) {
                 if expanded {
                     VStack(alignment: .leading, spacing: 10) {
-                        ForEach(steps) { step in
+                        ForEach(Array(steps.enumerated()), id: \.offset) { idx, step in
+                            let effectiveStatus: String = {
+                                if step.status == "done" || step.status == "failed" || step.status == "skipped" {
+                                    return step.status
+                                }
+                                return (idx == currentIdx) ? "in_progress" : "pending"
+                            }()
                             HStack(spacing: 11) {
-                                planStepIcon(step.status)
+                                planStepIcon(effectiveStatus, rowIndex: idx)
                                     .frame(width: 15, height: 15)
                                 Text(step.title)
-                                    .font(step.status == "in_progress" ? DMFont.demi(13.5) : DMFont.regular(13.5))
-                                    .foregroundStyle(step.status == "done" ? DMTheme.textMuted : (step.status == "in_progress" ? DMTheme.textPrimary : DMTheme.textSecondary))
+                                    .font(effectiveStatus == "in_progress" ? DMFont.demi(13.5) : DMFont.regular(13.5))
+                                    .foregroundStyle(effectiveStatus == "done" ? DMTheme.textMuted : (effectiveStatus == "in_progress" ? DMTheme.textPrimary : DMTheme.textSecondary))
                                     .lineLimit(1)
                                 Spacer()
                             }
@@ -1804,18 +1906,23 @@ private struct CompactPlanCard: View {
     }
 
     @ViewBuilder
-    private func planStepIcon(_ status: String) -> some View {
+    private func planStepIcon(_ status: String, rowIndex: Int) -> some View {
         switch status {
         case "in_progress":
             AnimatedFourDotSpinner()
+                .id("spinner-\(rowIndex)")
         case "done":
-            Image(systemName: "checkmark.circle")
+            Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 13.5, weight: .regular))
-                .foregroundStyle(DMTheme.textMuted)
+                .foregroundStyle(DMTheme.success)
         case "failed":
-            Image(systemName: "xmark.circle")
+            Image(systemName: "xmark.circle.fill")
                 .font(.system(size: 13.5, weight: .regular))
                 .foregroundStyle(DMTheme.danger)
+        case "skipped":
+            Image(systemName: "arrow.uturn.right.circle")
+                .font(.system(size: 13.5, weight: .regular))
+                .foregroundStyle(DMTheme.textMuted)
         default:
             Circle()
                 .strokeBorder(DMTheme.textMuted.opacity(0.75), lineWidth: 1.2)
@@ -2820,6 +2927,8 @@ private struct SettingsWorkspaceView: View {
                             Text(cat.title)
                                 .font(isSel ? DMFont.medium(13) : DMFont.regular(13))
                                 .foregroundStyle(isSel ? DMTheme.textPrimary : DMTheme.textSecondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                             Spacer()
                             if cat == .imageGen {
                                 TagPill(text: "BETA", color: DMTheme.accentOrange)

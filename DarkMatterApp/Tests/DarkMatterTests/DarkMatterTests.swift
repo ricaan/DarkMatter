@@ -94,6 +94,48 @@ final class DarkMatterTests: XCTestCase {
         XCTAssertFalse(EngineManager.isNonLLMModelId("unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL"))
     }
 
+    @MainActor
+    func testNormalizePlanStepsAdvancesSingleActiveStep() {
+        // When all steps are pending, first becomes in_progress
+        let allPending = [
+            PlanStep(title: "Step 1", status: "pending"),
+            PlanStep(title: "Step 2", status: "pending")
+        ]
+        let n1 = AgentStore.normalizePlanSteps(allPending)
+        XCTAssertEqual(n1.map(\.status), ["in_progress", "pending"])
+
+        // When step 1 is done and rest pending, step 2 becomes active in_progress
+        let oneDone = [
+            PlanStep(title: "Step 1", status: "done"),
+            PlanStep(title: "Step 2", status: "pending"),
+            PlanStep(title: "Step 3", status: "pending")
+        ]
+        let n2 = AgentStore.normalizePlanSteps(oneDone)
+        XCTAssertEqual(n2.map(\.status), ["done", "in_progress", "pending"])
+
+        // Only ONE step stays in_progress even if the model sends multiple
+        let multiActive = [
+            PlanStep(title: "Step 1", status: "done"),
+            PlanStep(title: "Step 2", status: "in_progress"),
+            PlanStep(title: "Step 3", status: "in_progress")
+        ]
+        let n3 = AgentStore.normalizePlanSteps(multiActive)
+        XCTAssertEqual(n3.map(\.status), ["done", "in_progress", "pending"])
+
+        // When all are done, none stays in_progress
+        let allDone = [
+            PlanStep(title: "Step 1", status: "done"),
+            PlanStep(title: "Step 2", status: "done")
+        ]
+        let n4 = AgentStore.normalizePlanSteps(allDone)
+        XCTAssertEqual(n4.map(\.status), ["done", "done"])
+
+        // Stall watchdog alert thresholds
+        XCTAssertNil(AgentStore.evaluateStallAlert(silentSeconds: 20))
+        XCTAssertEqual(AgentStore.evaluateStallAlert(silentSeconds: 50)?.severity, .warning)
+        XCTAssertEqual(AgentStore.evaluateStallAlert(silentSeconds: 95)?.severity, .critical)
+    }
+
     func testCreatePDFProducesValidPDF() async throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
@@ -347,6 +389,14 @@ final class DarkMatterTests: XCTestCase {
     func testDynamicThinkingTiersAndContextCompaction() {
         // Verify monotonic scaling across tiers
         XCTAssertEqual(ReasoningLevel.off.thinkingBudget, 0)
+        // Every tier must stay capped with generous headroom for tool calls & answers
+        for tier in ReasoningLevel.allCases {
+            XCTAssertNotNil(tier.thinkingBudget)
+            XCTAssertLessThanOrEqual(tier.thinkingBudget ?? 0, tier.maxOutputTokens - 2048)
+        }
+        // Long numbered SwiftUI build spec should stay on .high (3K cap), not uncapped .xhigh
+        let longSpec = "Crea una app SwiftUI.\n1. Core\n2. UI\n3. Tests\n4. Reporte\n" + String(repeating: "Detalle técnico de implementación. ", count: 35)
+        XCTAssertEqual(AgentStore.recommendThinkingLevel(prompt: longSpec, hasImages: false, hasAttachments: false, hasActiveClass: false, historyCount: 0, recentToolCalls: 0, hasToolError: false).level, .high)
         XCTAssertLessThan(ReasoningLevel.minimal.maxOutputTokens, ReasoningLevel.xhigh.maxOutputTokens)
         XCTAssertLessThan(ReasoningLevel.low.serverContextTokens, ReasoningLevel.high.serverContextTokens)
         XCTAssertLessThan(ReasoningLevel.high.serverContextTokens, ReasoningLevel.xhigh.serverContextTokens)
