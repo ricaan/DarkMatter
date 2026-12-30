@@ -714,10 +714,19 @@ enum ToolEngine {
                 proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
                 proc.arguments = ["-c", command]
                 proc.currentDirectoryURL = workspace
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                proc.standardOutput = outPipe
-                proc.standardError = errPipe
+                let tmp = FileManager.default.temporaryDirectory
+                let outURL = tmp.appendingPathComponent(UUID().uuidString)
+                let errURL = tmp.appendingPathComponent(UUID().uuidString)
+                FileManager.default.createFile(atPath: outURL.path, contents: nil)
+                FileManager.default.createFile(atPath: errURL.path, contents: nil)
+                defer {
+                    try? FileManager.default.removeItem(at: outURL)
+                    try? FileManager.default.removeItem(at: errURL)
+                }
+                proc.standardOutput = try? FileHandle(forWritingTo: outURL)
+                proc.standardError = try? FileHandle(forWritingTo: errURL)
+                let sem = DispatchSemaphore(value: 0)
+                proc.terminationHandler = { _ in sem.signal() }
 
                 let start = Date()
                 do {
@@ -728,8 +737,6 @@ enum ToolEngine {
                     return
                 }
 
-                let sem = DispatchSemaphore(value: 0)
-                proc.terminationHandler = { _ in sem.signal() }
                 if sem.wait(timeout: .now() + .seconds(timeout)) == .timedOut {
                     EngineManager.terminateProcessTree(rootPID: proc.processIdentifier, graceSeconds: 0.5)
                     ActiveSubprocessRegistry.unregister(proc)
@@ -738,8 +745,8 @@ enum ToolEngine {
                 }
                 ActiveSubprocessRegistry.unregister(proc)
 
-                let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                let outData = (try? Data(contentsOf: outURL)) ?? Data()
+                let errData = (try? Data(contentsOf: errURL)) ?? Data()
                 let stdout = truncate(String(decoding: outData, as: UTF8.self), 14000)
                 let stderr = truncate(String(decoding: errData, as: UTF8.self), 6000)
                 let code = Int(proc.terminationStatus)
