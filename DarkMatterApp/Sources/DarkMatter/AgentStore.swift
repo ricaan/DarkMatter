@@ -836,7 +836,7 @@ final class AgentStore: ObservableObject {
             switch m.role {
             case "user":
                 if let pending = activeAssistant { grouped.append(pending); activeAssistant = nil }
-                grouped.append(UIMessage(role: .user, text: m.content ?? ""))
+                grouped.append(UIMessage(role: .user, text: m.content ?? "", timestamp: m.timestamp))
             case "assistant":
                 let tcs = (m.tool_calls ?? []).map {
                     ToolCallItem(id: $0.id, name: $0.function.name, argumentsJSON: $0.function.arguments, ok: true, summary: "Done")
@@ -847,9 +847,10 @@ final class AgentStore: ObservableObject {
                     }
                     cur.toolCalls.append(contentsOf: tcs)
                     if let c = m.content, !c.isEmpty { cur.text = c }
+                    cur.endedAt = m.timestamp
                     activeAssistant = cur
                 } else {
-                    activeAssistant = UIMessage(role: .assistant, text: m.content ?? "", reasoning: m.reasoning_content ?? "", toolCalls: tcs)
+                    activeAssistant = UIMessage(role: .assistant, text: m.content ?? "", reasoning: m.reasoning_content ?? "", toolCalls: tcs, startedAt: m.started_at, endedAt: m.timestamp)
                 }
             default:
                 continue
@@ -914,6 +915,7 @@ final class AgentStore: ObservableObject {
         statusText = "Stopped"
         if let idx = messages.indices.last, messages[idx].isStreaming {
             messages[idx].isStreaming = false
+            messages[idx].endedAt = Date()
         }
     }
 
@@ -1387,7 +1389,8 @@ final class AgentStore: ObservableObject {
             apiHistory.append(SavedMessage(
                 role: "user",
                 content: bundle.modelPrompt,
-                image_data_urls: bundle.imageDataURLs.isEmpty ? nil : bundle.imageDataURLs
+                image_data_urls: bundle.imageDataURLs.isEmpty ? nil : bundle.imageDataURLs,
+                timestamp: Date()
             ))
             userMsgIndex = messages.count
             messages.append(UIMessage(
@@ -1639,7 +1642,8 @@ final class AgentStore: ObservableObject {
             apiHistory.append(SavedMessage(
                 role: "user",
                 content: bundle.modelPrompt,
-                image_data_urls: bundle.imageDataURLs.isEmpty ? nil : bundle.imageDataURLs
+                image_data_urls: bundle.imageDataURLs.isEmpty ? nil : bundle.imageDataURLs,
+                timestamp: Date()
             ))
             statusText = "Connecting to Splash…"
         }
@@ -1998,7 +2002,9 @@ final class AgentStore: ObservableObject {
                 role: "assistant",
                 content: contentBuf,
                 reasoning_content: reasoningBuf.isEmpty ? nil : reasoningBuf,
-                tool_calls: sortedCalls.isEmpty ? nil : sortedCalls
+                tool_calls: sortedCalls.isEmpty ? nil : sortedCalls,
+                timestamp: Date(),
+                started_at: turnStart
             )
             apiHistory.append(savedAssistant)
             if currentConvId == turnConvId {

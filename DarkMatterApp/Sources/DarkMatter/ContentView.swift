@@ -1711,6 +1711,14 @@ private struct MinimalWelcomeView: View {
 private struct MessageRow: View {
     @Binding var msg: UIMessage
 
+    private var replyTimes: String {
+        guard let start = msg.startedAt else { return "" }
+        let begin = L10n.t("Started", "Inicio") + " " + clock(start)
+        let end = msg.endedAt ?? msg.elapsedSeconds.map { start.addingTimeInterval(Double($0)) }
+        guard !msg.isStreaming, let end else { return begin }
+        return begin + " · " + L10n.t("Ended", "Fin") + " " + clock(end)
+    }
+
     var body: some View {
         if msg.role == .user {
             HStack {
@@ -1738,6 +1746,7 @@ private struct MessageRow: View {
                         .padding(.vertical, 10)
                         .background(DMTheme.userBubble, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(DMTheme.border))
+                    MessageFooter(label: clock(msg.timestamp), copyText: msg.text)
                 }
             }
         } else {
@@ -1760,9 +1769,46 @@ private struct MessageRow: View {
                     .background(DMTheme.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
                     .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(DMTheme.danger.opacity(0.28)))
                 }
+
+                MessageFooter(
+                    label: replyTimes,
+                    copyText: msg.isStreaming ? "" : [msg.text, msg.errorText ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                )
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+}
+
+private func clock(_ date: Date?) -> String {
+    date?.formatted(date: .omitted, time: .standard) ?? ""
+}
+
+private struct MessageFooter: View {
+    let label: String
+    let copyText: String
+    @State private var copied = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if !label.isEmpty {
+                Text(label)
+            }
+            if !copyText.isEmpty {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(copyText, forType: .string)
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
+                } label: {
+                    Label(copied ? L10n.t("Copied", "Copiado") : L10n.t("Copy", "Copiar"),
+                          systemImage: copied ? "checkmark" : "doc.on.doc")
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .font(DMFont.regular(11))
+        .foregroundStyle(DMTheme.textMuted)
     }
 }
 

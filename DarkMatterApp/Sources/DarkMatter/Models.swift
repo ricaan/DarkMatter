@@ -252,6 +252,8 @@ struct UIMessage: Identifiable {
     var elapsedSeconds: Int?
     var activityExpanded: Bool
     var imageThumbnails: [Data]
+    var timestamp: Date?
+    var endedAt: Date?
 
     init(
         id: String = UUID().uuidString,
@@ -266,7 +268,9 @@ struct UIMessage: Identifiable {
         startedAt: Date? = nil,
         elapsedSeconds: Int? = nil,
         activityExpanded: Bool = false,
-        imageThumbnails: [Data] = []
+        imageThumbnails: [Data] = [],
+        timestamp: Date? = Date(),
+        endedAt: Date? = nil
     ) {
         self.id = id
         self.role = role
@@ -281,6 +285,8 @@ struct UIMessage: Identifiable {
         self.elapsedSeconds = elapsedSeconds
         self.activityExpanded = activityExpanded
         self.imageThumbnails = imageThumbnails
+        self.timestamp = timestamp
+        self.endedAt = endedAt
     }
 }
 
@@ -342,6 +348,8 @@ struct SavedMessage: Codable {
     var tool_call_id: String?
     var name: String?
     var image_data_urls: [String]?
+    var timestamp: Date? = nil
+    var started_at: Date? = nil
 }
 
 struct SavedToolCall: Codable {
