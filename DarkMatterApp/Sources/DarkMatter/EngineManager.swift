@@ -507,7 +507,7 @@ final class EngineManager: ObservableObject {
     /// so HF cache `blobs/` + `snapshots/` are never double-counted.
     private static func directorySize(_ root: URL) -> Int64 {
         let fm = FileManager.default
-        guard let en = fm.enumerator(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey]) else { return 0 }
+        guard let en = fm.enumerator(at: root.resolvingSymlinksInPath(), includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey]) else { return 0 }
         var seenPaths = Set<String>()
         var seenInodes = Set<String>()
         var total: Int64 = 0

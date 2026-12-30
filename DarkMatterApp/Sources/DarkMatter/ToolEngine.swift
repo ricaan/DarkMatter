@@ -60,6 +60,16 @@ enum ActiveSubprocessRegistry {
     }
 }
 
+final class SafeRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        let host = request.url?.host ?? ""
+        completionHandler(ToolEngine.isDisallowedHost(host) ? nil : request)
+    }
+}
+
 enum ToolEngine {
     static let skipDirs: Set<String> = [
         ".git", ".hg", ".svn", "node_modules", "__pycache__", ".pytest_cache",
@@ -125,7 +135,7 @@ enum ToolEngine {
             spec("delete_file", "Delete a workspace file.", [
                 "path": ["type": "string"]
             ], required: ["path"]),
-            spec("run_command", "Run zsh command in workspace.", [
+            spec("run_command", "Run zsh command in workspace. Sandboxed: no network, writes only inside workspace. Use swift build/test --disable-sandbox.", [
                 "command": ["type": "string"],
                 "timeout": ["type": "integer"]
             ], required: ["command"]),
@@ -707,12 +717,37 @@ enum ToolEngine {
               !command.isEmpty else {
             return err("'command' is required.")
         }
-        let timeout = max(1, min(120, (args["timeout"] as? Int) ?? 30))
+        let timeout = max(1, min(300, (args["timeout"] as? Int) ?? 60))
         return await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
-                proc.arguments = ["-c", command]
+                let realWS = realpath(workspace.path, nil).map { ptr -> String in
+                    defer { free(ptr) }
+                    return String(cString: ptr)
+                } ?? workspace.path
+                let home = NSHomeDirectory()
+                let profile = """
+                (version 1)
+                (allow default)
+                (deny network*)
+                (deny file-write*)
+                (allow file-write*
+                    (subpath (param "WS"))
+                    (subpath "/private/tmp")
+                    (subpath "/private/var/folders")
+                    (subpath "/dev")
+                    (subpath (param "PMCACHE"))
+                    (subpath (param "SWIFTPM"))
+                    (subpath (param "CLANG")))
+                """
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+                proc.arguments = [
+                    "-D", "WS=\(realWS)",
+                    "-D", "PMCACHE=\(home)/Library/Caches/org.swift.pm",
+                    "-D", "SWIFTPM=\(home)/Library/org.swift.swiftpm",
+                    "-D", "CLANG=\(home)/.cache/clang",
+                    "-p", profile, "/bin/zsh", "-c", command
+                ]
                 proc.currentDirectoryURL = workspace
                 let tmp = FileManager.default.temporaryDirectory
                 let outURL = tmp.appendingPathComponent(UUID().uuidString)
@@ -835,7 +870,7 @@ enum ToolEngine {
         var req = URLRequest(url: url, timeoutInterval: 15)
         req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
         req.setValue(accept, forHTTPHeaderField: "Accept")
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await URLSession.shared.data(for: req, delegate: SafeRedirect())
         if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
             throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
         }
@@ -1278,7 +1313,8 @@ enum ToolEngine {
 
     private static func truncate(_ text: String, _ limit: Int) -> String {
         if text.count <= limit { return text }
-        return String(text.prefix(limit)) + "\n... [truncated \(text.count - limit) chars]"
+        let half = limit / 2
+        return String(text.prefix(half)) + "\n... [truncated \(text.count - limit) chars] ...\n" + String(text.suffix(limit - half))
     }
 
     private static func ok(_ obj: [String: Any], summary: String) -> ToolExecutionResult {
