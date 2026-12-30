@@ -60,6 +60,25 @@ struct PerformanceWorkspaceView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
+                    if ProcessInfo.processInfo.isLowPowerModeEnabled {
+                        HStack(spacing: 10) {
+                            Image(systemName: "battery.25percent")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(DMTheme.warning)
+                            Text(L10n.t(
+                                "Low Power Mode is on — macOS limits GPU/CPU speed for local models. Disable it in System Settings → Battery for full tok/s.",
+                                "Ahorro de batería activo — macOS reduce la velocidad GPU/CPU en modelos locales. Desactívalo en Configuración → Batería para máximos tok/s."
+                            ))
+                            .font(DMFont.medium(12))
+                            .foregroundStyle(DMTheme.textPrimary)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(DMTheme.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DMTheme.warning.opacity(0.32)))
+                    }
+
                     // KPI Overview Cards (clean Tessera-inspired rounded cards)
                     LazyVGrid(columns: [
                         GridItem(.flexible(), spacing: 14),

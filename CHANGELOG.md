@@ -2,6 +2,38 @@
 
 All notable changes to **DarkMatter** are documented here.
 
+## v3.1.0 — 2026-12-29
+
+### Added
+- **Image Generation (Beta · On-Demand, 0 MB Idle):**
+  - Marked **Image Generation** with a clear **`BETA`** badge in the Settings sidebar rail, section header, and master toggle.
+  - Lazy local **`mflux` (4-bit MLX)** runtime inside an isolated Python 3.12 environment (`~/Library/Application Support/Splash/DarkMatter/image-gen-venv`) — schema-gated so `generate_image` is only sent when you ask to draw or generate a raster image/photo, and releases Splash RAM via `POST /v1/memory/release` before spawning.
+  - Pre-quantized ungated **4-bit `mflux-community/*` models** downloadable directly into `~/Library/Application Support/Splash/models/image-gen/` (`FLUX.2-klein-4B · 4.3 GB`, `Z-Image-Turbo · 5.5 GB`, `FLUX.1-schnell · 9.0 GB`) with direct 4-stream HTTPS download + live byte-rate & ETA progress.
+  - Optional Cloud Image APIs (**OpenAI `gpt-image-1`**, **Google Gemini `gemini-2.5-flash-image`**, and **Custom OpenAI-compatible**) backed by **macOS Keychain**.
+  - Neutral gray dot-matrix **`Creating image`** animation card with floating `%` pill, accurate linear progress bar, and live remaining-time estimate (`~Xs left` / `~Xm Ys rest.`).
+- **Dynamic Thinking Levels + Magnetic Haptic Slider + Adaptive `Auto` Mode:**
+  - 6 tiers (`Off` / `Min` / `Low` / `Med` / `High` / `Max`) dynamically scaling `reasoning_effort`, `thinking_token_budget`, `max_tokens`, `preserve_thinking`, and `--max-context` (`32K` / `48K` / `64K` / `96K`).
+  - Custom 6-detent magnetic slider popover with Force Touch `NSHapticFeedbackManager` haptic feedback.
+  - **Adaptive `Auto` mode** escalates mid-turn for PDFs, classes, SwiftUI projects, or tool errors and automatically cools down afterward.
+- **First-Boot Onboarding & Official Splash Model Catalog (`FirstBootOnboardingView`, `SplashCatalog`):**
+  - Frosted 2-step welcome screen summarizing DarkMatter capabilities and listing Splash's official `suggested-models.tsv` filtered for your Mac's RAM, with direct downloads and a **Show Guide** launcher in **Settings → General**.
+- **In-Window Downloads Popover (`DownloadManager`):**
+  - Pure SwiftUI `.regularMaterial` dropdown anchored cleanly inside the top-right corner with instant dismiss (`X`, `Esc`, or outside click), live circular toolbar progress ring, and cancel control.
+- **Automatic Incomplete Model Cleanup (`cleanupIncompleteModels`):**
+  - Silently removes aborted `.part` / `.incomplete` folders and empty HF cache stubs on launch, cancellation, or download failure while protecting installed Splash models, `dflash` drafts, complete weights, and active downloads.
+- **Model Management Shortcuts (`Engine & Models` & `Image Generation`):**
+  - Added a direct **Models Folder** shortcut button and a **`•••`** menu on every model row (Start / Set Default, Reveal in Finder, Copy ID, and Delete with confirmation via Splash's `models.py remove`).
+- **Native Multimodal Vision, Async Drag-and-Drop & SwiftUI/Skills Support:**
+  - Fixed the 30s ANE OCR hang with instant off-`@MainActor` drag-and-drop placeholder chips and CPU-fast Vision OCR; enabled smart Vision on default M4 16 GB preset (`--max-image-pixels 786432`) matching `--language-only` decode speed.
+  - Added proactive context compaction (78% window threshold + automatic `HTTP 400` retry), compact live **step plan card**, **`create_swift_project`**, and **built-in `SKILL.md` packs** (`logo-design`, SwiftUI/Xcode, Study).
+
+### Changed & Fixed
+- **Clean, simplified `Engine & Models` list:** Excluded non-LLM folders (`image-gen/`, `mflux`, `flux-*`, `z-image`, `dflash`) and `< 100 MiB` HF cache stubs; fixed `directorySize` to deduplicate by inode (`st_dev:st_ino`) so sizes match disk usage instead of doubling.
+- **Minimalist `Start` buttons:** Replaced loud gradient buttons with clean native macOS `.buttonStyle(.bordered)` controls.
+- **Fixed `92%` progress spike & 5-minute image generation timeout:** Ignored `UserWarning: --vae-tiling` and HF `Fetching` lines in `parseGenerationProgress`, removed redundant `--vae-tiling` flag, and enforced fail-fast (`do_not_retry: true`) when a local image model isn't fully downloaded yet.
+- Replaced `NSVisualEffectView` (`FrostedBackground`) in `DownloadsDropdownCard` with pure SwiftUI `.regularMaterial` to eliminate AppKit click-swallowing and empty `ScrollView` lag.
+- UI polish: removed outline around `New chat`, added active selection outline in Recents, and added a Low Power Mode warning banner in **Performance**.
+
 ## v3.0.0 — 2026-12-29
 
 ### Added

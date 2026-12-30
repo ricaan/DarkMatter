@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import DarkMatter
 
@@ -56,20 +57,41 @@ final class DarkMatterTests: XCTestCase {
     @MainActor
     func testM4PresetFlagsAndSharedDirs() {
         let q4 = EngineManager.buildServeArgs(modelId: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL", preset: .m4Chat)
+        XCTAssertFalse(q4.contains("--language-only"))
+        XCTAssertTrue(q4.contains("32K"))
+        XCTAssertTrue(q4.contains("--max-image-pixels"))
+        XCTAssertTrue(q4.contains("786432"))
         XCTAssertTrue(q4.contains("--max-cache-disk"))
         XCTAssertTrue(q4.contains("nvfp4"))
         XCTAssertTrue(q4.contains("64M"))
         XCTAssertFalse(q4.contains("--reasoning-effort"))
 
+        let vis = EngineManager.buildServeArgs(modelId: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL", preset: .m4Vision)
+        XCTAssertFalse(vis.contains("--language-only"))
+        XCTAssertTrue(vis.contains("32K"))
+        XCTAssertTrue(vis.contains("1048576"))
+        XCTAssertTrue(vis.contains("--max-cache-disk"))
+        XCTAssertTrue(vis.contains("nvfp4"))
+
         let fast = EngineManager.buildServeArgs(modelId: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL", preset: .m4Fast)
+        XCTAssertTrue(fast.contains("--language-only"))
+        XCTAssertTrue(fast.contains("24K"))
         XCTAssertTrue(fast.contains("--reasoning-effort"))
 
         let ink = EngineManager.buildServeArgs(modelId: "unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL", preset: .m4Quiet)
+        XCTAssertFalse(ink.contains("--language-only"))
         XCTAssertTrue(ink.contains("--gpu-share"))
+        XCTAssertTrue(ink.contains("786432"))
         XCTAssertFalse(ink.contains("nvfp4"))
 
         XCTAssertTrue(EngineManager.sharedModelsDir.path.contains("Library/Application Support/Splash/models"))
         XCTAssertTrue(EngineManager.hfCacheDir.path.contains(".cache/huggingface/hub"))
+        XCTAssertTrue(EngineManager.isNonLLMModelId("image-gen/flux2-klein-4b-q4"))
+        XCTAssertTrue(EngineManager.isNonLLMModelId("Runpod/FLUX.2-klein-4B-mflux-4bit"))
+        XCTAssertTrue(EngineManager.isNonLLMModelId("mflux-community/z-image-turbo-mflux-q4"))
+        XCTAssertTrue(EngineManager.isNonLLMModelId("incoai/Qwen4-35B-A3B-DFlash2"))
+        XCTAssertFalse(EngineManager.isNonLLMModelId("unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL"))
+        XCTAssertFalse(EngineManager.isNonLLMModelId("unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL"))
     }
 
     func testCreatePDFProducesValidPDF() async throws {
@@ -265,5 +287,258 @@ final class DarkMatterTests: XCTestCase {
             AgentStore.preferredDefaultModel(shared: shared, live: live),
             "unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL"
         )
+    }
+
+    func testImageInspectorEncodesAndRunsOCR() throws {
+        let img = NSImage(size: NSSize(width: 420, height: 120))
+        img.lockFocus()
+        NSColor.white.setFill()
+        NSRect(x: 0, y: 0, width: 420, height: 120).fill()
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.boldSystemFont(ofSize: 42),
+            .foregroundColor: NSColor.black
+        ]
+        ("HELLO 123" as NSString).draw(at: NSPoint(x: 36, y: 36), withAttributes: attrs)
+        img.unlockFocus()
+
+        guard let tiff = img.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else {
+            XCTFail("Failed to synthesize test PNG")
+            return
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("dm_ocr_\(UUID().uuidString).png")
+        try png.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let result = ImageInspector.inspect(url: url)
+        XCTAssertNotNil(result)
+        XCTAssertTrue(result?.jpegDataURL?.hasPrefix("data:image/jpeg;base64,") ?? false)
+        XCTAssertNotNil(result?.thumbnailData)
+        XCTAssertTrue(result?.ocrText.uppercased().contains("HELLO") ?? false, "Expected OCR text, got: \(result?.ocrText ?? "")")
+    }
+
+    func testCreateSwiftProjectAndSkillManager() async throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dm_swiftproj_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let res = await ToolEngine.execute(
+            name: "create_swift_project",
+            args: ["name": "DemoApp", "template": "macos_swiftui"],
+            workspace: tmp
+        )
+        XCTAssertTrue(res.ok, res.errorText ?? "create_swift_project failed")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("DemoApp/Package.swift").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("DemoApp/Sources/DemoApp/DemoAppApp.swift").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("DemoApp/Sources/DemoApp/ContentView.swift").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("DemoApp/Tests/DemoAppTests/DemoAppTests.swift").path))
+
+        let parsed = SkillManager.parseSkillMarkdown(
+            "---\nname: logo-design\ndescription: Professional SVG brand marks\n---\n# Guide\nBuild crisp SVGs.",
+            fallbackName: "fallback"
+        )
+        XCTAssertEqual(parsed.name, "logo-design")
+        XCTAssertEqual(parsed.description, "Professional SVG brand marks")
+        XCTAssertTrue(parsed.body.contains("Build crisp SVGs."))
+    }
+
+    @MainActor
+    func testDynamicThinkingTiersAndContextCompaction() {
+        // Verify monotonic scaling across tiers
+        XCTAssertEqual(ReasoningLevel.off.thinkingBudget, 0)
+        XCTAssertLessThan(ReasoningLevel.minimal.maxOutputTokens, ReasoningLevel.xhigh.maxOutputTokens)
+        XCTAssertLessThan(ReasoningLevel.low.serverContextTokens, ReasoningLevel.high.serverContextTokens)
+        XCTAssertLessThan(ReasoningLevel.high.serverContextTokens, ReasoningLevel.xhigh.serverContextTokens)
+        XCTAssertFalse(ReasoningLevel.low.preserveThinking)
+        XCTAssertTrue(ReasoningLevel.high.preserveThinking)
+        XCTAssertEqual(ReasoningLevel.fromStepIndex(-5), .off)
+        XCTAssertEqual(ReasoningLevel.fromStepIndex(99), .xhigh)
+
+        let args64 = EngineManager.buildServeArgs(
+            modelId: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL",
+            preset: .m4Chat,
+            contextOverride: ReasoningLevel.high.serverContextLabel
+        )
+        XCTAssertTrue(args64.contains("64K"))
+        XCTAssertTrue(args64.contains("786432"))
+
+        // Verify compaction strips old reasoning & bulky tool outputs while preserving system + goal + recent pair
+        let bulky = String(repeating: "x", count: 4000)
+        let messages: [[String: Any]] = [
+            ["role": "system", "content": "sys"],
+            ["role": "user", "content": "Build GlassCalc"],
+            ["role": "assistant", "content": "working", "reasoning_content": bulky, "tool_calls": [["id": "1", "type": "function", "function": ["name": "read_file", "arguments": "{}"]]]],
+            ["role": "tool", "tool_call_id": "1", "name": "read_file", "content": bulky],
+            ["role": "assistant", "content": "step2", "reasoning_content": bulky, "tool_calls": [["id": "2", "type": "function", "function": ["name": "write_file", "arguments": "{}"]]]],
+            ["role": "tool", "tool_call_id": "2", "name": "write_file", "content": bulky],
+            ["role": "assistant", "content": "step3", "tool_calls": [["id": "3", "type": "function", "function": ["name": "swift_test", "arguments": "{}"]]]],
+            ["role": "tool", "tool_call_id": "3", "name": "swift_test", "content": "recent ok"],
+            ["role": "user", "content": "continue"]
+        ]
+        let before = AgentStore.estimateTokens(messages)
+        let compacted = AgentStore.compactMessagesForContext(messages, targetTokens: 800, aggressive: true)
+        let after = AgentStore.estimateTokens(compacted)
+        XCTAssertLessThan(after, before)
+        XCTAssertEqual(compacted.first?["role"] as? String, "system")
+        XCTAssertEqual(compacted.last?["content"] as? String, "continue")
+
+        // Verify adaptive Auto-Thinking escalation & post-turn cooldown
+        XCTAssertEqual(AgentStore.recommendThinkingLevel(prompt: "Hola", hasImages: false, hasAttachments: false, hasActiveClass: false, historyCount: 0, recentToolCalls: 0, hasToolError: false).level, .off)
+        XCTAssertEqual(AgentStore.recommendThinkingLevel(prompt: "Que hora es?", hasImages: false, hasAttachments: false, hasActiveClass: false, historyCount: 0, recentToolCalls: 0, hasToolError: false).level, .minimal)
+        XCTAssertEqual(AgentStore.recommendThinkingLevel(prompt: "Dame calorias", hasImages: true, hasAttachments: false, hasActiveClass: false, historyCount: 0, recentToolCalls: 0, hasToolError: false).level, .low)
+        XCTAssertEqual(AgentStore.recommendThinkingLevel(prompt: "Resume el PDF de la clase", hasImages: false, hasAttachments: true, hasActiveClass: false, historyCount: 0, recentToolCalls: 0, hasToolError: false).level, .medium)
+        XCTAssertEqual(AgentStore.recommendThinkingLevel(prompt: "Crea una app SwiftUI nativa con Package.swift y tests", hasImages: false, hasAttachments: false, hasActiveClass: false, historyCount: 0, recentToolCalls: 0, hasToolError: false).level, .high)
+        XCTAssertEqual(AgentStore.recommendThinkingLevel(prompt: "Haz un benchmark completo y arquitectura completa", hasImages: false, hasAttachments: false, hasActiveClass: false, historyCount: 0, recentToolCalls: 0, hasToolError: false).level, .xhigh)
+        XCTAssertEqual(AgentStore.recommendThinkingLevel(prompt: "ok", hasImages: false, hasAttachments: false, hasActiveClass: false, historyCount: 0, recentToolCalls: 12, hasToolError: false).level, .high)
+        XCTAssertEqual(AgentStore.recommendThinkingLevel(prompt: "ok", hasImages: false, hasAttachments: false, hasActiveClass: false, historyCount: 0, recentToolCalls: 2, hasToolError: true).level, .high)
+
+        XCTAssertEqual(AgentStore.cooldownThinkingLevel(hadError: false, totalToolCalls: 0, hasOngoingContext: false).level, .minimal)
+        XCTAssertEqual(AgentStore.cooldownThinkingLevel(hadError: false, totalToolCalls: 12, hasOngoingContext: true).level, .low)
+        XCTAssertEqual(AgentStore.cooldownThinkingLevel(hadError: true, totalToolCalls: 5, hasOngoingContext: true).level, .medium)
+    }
+
+    func testLazyImageGeneratorAndIntentDetection() {
+        XCTAssertTrue(AgentStore.promptRequestsImageGen("Genera una imagen de un gato astronauta"))
+        XCTAssertTrue(AgentStore.promptRequestsImageGen("Draw a sunset photo over the ocean"))
+        XCTAssertFalse(AgentStore.promptRequestsImageGen("Hola"))
+        XCTAssertFalse(AgentStore.promptRequestsImageGen("De que es esta imagen?"))
+        XCTAssertFalse(AgentStore.promptRequestsImageGen("Crea un logo SVG minimalista"))
+
+        let leanSchemas = ToolEngine.toolSchemas(enableFiles: true, enableShell: true, enableWeb: true, mode: .auto, includeImageGen: false)
+        let imgSchemas = ToolEngine.toolSchemas(enableFiles: true, enableShell: true, enableWeb: true, mode: .auto, includeImageGen: true)
+        XCTAssertFalse(leanSchemas.contains { (($0["function"] as? [String: Any])?["name"] as? String) == "generate_image" })
+        XCTAssertTrue(imgSchemas.contains { (($0["function"] as? [String: Any])?["name"] as? String) == "generate_image" })
+
+        let args = ImageGenerator.buildMfluxArgs(prompt: "cyberpunk cat", outputPath: "/tmp/out.png", width: 515, height: 1400, steps: 20, model: "flux2-klein-4b", seed: 42)
+        XCTAssertTrue(args.contains("--quantize"))
+        XCTAssertTrue(args.contains("4"))
+        XCTAssertTrue(args.contains("512"))
+        XCTAssertTrue(args.contains("1024"))
+        XCTAssertTrue(args.contains("8"))
+        XCTAssertTrue(args.contains("--low-ram"))
+        XCTAssertFalse(args.contains("--vae-tiling"))
+        XCTAssertTrue(args.contains("--seed"))
+
+        XCTAssertTrue(ImageGenerator.splashModelsImageDir.path.contains("Library/Application Support/Splash/models/image-gen"))
+
+        // Verify cloud API response parsers (OpenAI b64_json + Gemini inlineData)
+        let sample = Data("PNGDATA".utf8).base64EncodedString()
+        let oaiJSON = Data(#"{"data":[{"b64_json":"\#(sample)"}]}"#.utf8)
+        XCTAssertEqual(ImageGenerator.parseOpenAIImageData(from: oaiJSON), Data("PNGDATA".utf8))
+        let gemJSON = Data(#"{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"\#(sample)"}}]}}]}"#.utf8)
+        XCTAssertEqual(ImageGenerator.parseGeminiImageData(from: gemJSON), Data("PNGDATA".utf8))
+
+        // Verify ImageGenConfig Codable round-trip
+        var cfg = ImageGenConfig.default
+        cfg.provider = .gemini
+        cfg.localModel = .zImageTurbo
+        cfg.defaultSize = 768
+        let encoded = try! JSONEncoder().encode(cfg)
+        let decoded = try! JSONDecoder().decode(ImageGenConfig.self, from: encoded)
+        XCTAssertEqual(decoded, cfg)
+
+        // Verify download progress parser (tqdm %, quantizing phase, plain lines)
+        let p1 = DownloadManager.parseProgress(from: "Fetching 4 files:  50%|█████     | 2/4 [00:12<00:12, 6.00s/it]")
+        XCTAssertEqual(p1.fraction ?? -1, 0.50, accuracy: 0.01)
+        XCTAssertTrue(p1.label.contains("50%"))
+
+        let p2 = DownloadManager.parseProgress(from: "Quantizing transformer weights...")
+        XCTAssertNil(p2.fraction)
+        XCTAssertTrue(p2.label.lowercased().contains("quantiz"))
+
+        // Structured live byte telemetry (DM_PROG|done|total|pct|speed)
+        let p3 = DownloadManager.parseProgress(from: "DM_PROG|1073741824|4617089843|0.2325|26214400")
+        XCTAssertEqual(p3.downloadedBytes, 1073741824)
+        XCTAssertEqual(p3.totalBytes, 4617089843)
+        XCTAssertEqual(p3.fraction ?? -1, 0.2325, accuracy: 0.001)
+        XCTAssertTrue(p3.label.contains("1.0 GiB"))
+        XCTAssertTrue(p3.label.contains("/s"))
+
+        // Harmless HF unauthenticated warning should be filtered out cleanly
+        let p4 = DownloadManager.parseProgress(from: "Warning: You are sending unauthenticated requests to the HF Hub.")
+        XCTAssertEqual(p4.label, "")
+
+        // Verify Splash official suggested-models.tsv parsing & best-per-RAM selection
+        let tsv = """
+        # comment
+        unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M\tQwen4-35B-A3B\t24\t37\tNewest, 1M-token context
+        unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL\tQwen4-35B-A3B\t16\t29\tNewest, 1M-token context
+        unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL\tInkling-2-Mini\t16\t11\tAgentic all-rounder
+        """
+        let entries = SplashCatalog.parseTSV(tsv)
+        XCTAssertEqual(entries.count, 3)
+        let best16 = SplashCatalog.bestVariantPerModel(entries: entries, memoryGB: 16)
+        XCTAssertEqual(best16.count, 2)
+        XCTAssertEqual(best16.first?.modelId, "unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL")
+        let best32 = SplashCatalog.bestVariantPerModel(entries: entries, memoryGB: 32)
+        XCTAssertEqual(best32.first?.modelId, "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M")
+
+        // Verify live image generation step/progress parser ignores warnings & Fetching lines
+        XCTAssertNil(ImageGenerator.parseGenerationProgress(from: "UserWarning: --vae-tiling and --vae-tile-size change only the encode..."))
+        XCTAssertNil(ImageGenerator.parseGenerationProgress(from: "Fetching 12 files:  42%|████      | 5/12 [00:17<00:24, 4.29s/it]"))
+        let s1 = ImageGenerator.parseGenerationProgress(from: "Generating: 2/4 [00:08<00:12]")
+        XCTAssertNotNil(s1)
+        XCTAssertGreaterThan(s1?.fraction ?? 0, 0.4)
+        XCTAssertTrue(s1?.stage.contains("2 / 4") ?? false)
+        XCTAssertEqual(s1?.etaSeconds, 12)
+        let s2 = ImageGenerator.parseGenerationProgress(from: "Decoding image latents...")
+        XCTAssertEqual(s2?.fraction ?? 0, 0.92, accuracy: 0.01)
+
+        // Verify partial/incomplete directory is rejected by isModelDirectoryComplete
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("dm_img_check_\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        try? Data("hi".utf8).write(to: tmpDir.appendingPathComponent("0.safetensors.part"))
+        XCTAssertFalse(ImageGenerator.isModelDirectoryComplete(tmpDir, expectedBytes: 1000))
+        try? FileManager.default.removeItem(at: tmpDir)
+
+        // Verify automatic cleanup deletes incomplete/stub folders while preserving complete, protected & dflash repos
+        let sandbox = FileManager.default.temporaryDirectory.appendingPathComponent("dm_cleanup_\(UUID().uuidString)")
+        let imgRoot = sandbox.appendingPathComponent("image-gen")
+        let hfRoot = sandbox.appendingPathComponent("hf")
+        let splashRoot = sandbox.appendingPathComponent("splash-models")
+        let partialImg = imgRoot.appendingPathComponent("flux2-klein-4b-q4")
+        let activeImg = imgRoot.appendingPathComponent("z-image-turbo-q4")
+        let partialHF = hfRoot.appendingPathComponent("models--mflux-community--flux2-klein-4b-mflux-q4/blobs")
+        let stubHF = hfRoot.appendingPathComponent("models--mlx-community--Qwen3-4B-4bit")
+        let dflashHF = hfRoot.appendingPathComponent("models--incoai--Qwen4-35B-A3B-DFlash2/snapshots/abc")
+        let protectedHF = hfRoot.appendingPathComponent("models--unsloth--Inkling-2-Mini-GGUF/snapshots/abc")
+        let splashEntry = splashRoot.appendingPathComponent("unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL")
+        let fm = FileManager.default
+        for d in [partialImg, activeImg, partialHF, stubHF, dflashHF, protectedHF, splashEntry] {
+            try? fm.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+        try? Data("partial".utf8).write(to: partialImg.appendingPathComponent("0.safetensors.part"))
+        try? Data("active".utf8).write(to: activeImg.appendingPathComponent("0.safetensors.part"))
+        try? Data("inc".utf8).write(to: partialHF.appendingPathComponent("blob.incomplete"))
+        try? Data("ref".utf8).write(to: stubHF.appendingPathComponent("main"))
+        try? Data("draft".utf8).write(to: dflashHF.appendingPathComponent("model.safetensors"))
+        try? Data("gguf".utf8).write(to: protectedHF.appendingPathComponent("model.gguf"))
+
+        _ = ImageGenerator.cleanupIncompleteModels(
+            imageModelsDir: imgRoot,
+            hfCacheDir: hfRoot,
+            splashModelsDir: splashRoot,
+            activeImageModelFolders: ["z-image-turbo-q4"],
+            skipHFCache: false
+        )
+        XCTAssertFalse(fm.fileExists(atPath: partialImg.path))
+        XCTAssertTrue(fm.fileExists(atPath: activeImg.path))
+        // HF cleanup skipped when activeImageModelFolders is non-empty
+        XCTAssertTrue(fm.fileExists(atPath: hfRoot.appendingPathComponent("models--mflux-community--flux2-klein-4b-mflux-q4").path))
+
+        // Now run with no active downloads: partial & empty stub removed; protected & dflash kept
+        _ = ImageGenerator.cleanupIncompleteModels(
+            imageModelsDir: imgRoot,
+            hfCacheDir: hfRoot,
+            splashModelsDir: splashRoot,
+            activeImageModelFolders: [],
+            skipHFCache: false
+        )
+        XCTAssertFalse(fm.fileExists(atPath: hfRoot.appendingPathComponent("models--mflux-community--flux2-klein-4b-mflux-q4").path))
+        XCTAssertFalse(fm.fileExists(atPath: stubHF.path))
+        XCTAssertTrue(fm.fileExists(atPath: dflashHF.path))
+        XCTAssertTrue(fm.fileExists(atPath: protectedHF.path))
+        try? fm.removeItem(at: sandbox)
     }
 }

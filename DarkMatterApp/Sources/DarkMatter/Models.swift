@@ -34,22 +34,124 @@ enum ReasoningLevel: String, CaseIterable, Identifiable, Codable {
 
     var id: String { rawValue }
     var apiValue: String { rawValue }
+
+    var stepIndex: Int {
+        Self.allCases.firstIndex(of: self) ?? 2
+    }
+
+    static func fromStepIndex(_ idx: Int) -> ReasoningLevel {
+        let clamped = max(0, min(allCases.count - 1, idx))
+        return allCases[clamped]
+    }
+
+    /// Cap sent to Splash `thinking_token_budget` (`nil` = uncapped).
+    var thinkingBudget: Int? {
+        switch self {
+        case .off:     return 0
+        case .minimal: return 512
+        case .low:     return 1536
+        case .medium:  return 4096
+        case .high:    return 8192
+        case .xhigh:   return nil
+        }
+    }
+
+    var budgetLabel: String {
+        switch self {
+        case .off:     return "0"
+        case .minimal: return "512"
+        case .low:     return "1.5K"
+        case .medium:  return "4K"
+        case .high:    return "8K"
+        case .xhigh:   return "Auto"
+        }
+    }
+
+    /// Per-request `max_tokens` output ceiling.
+    var maxOutputTokens: Int {
+        switch self {
+        case .off:     return 2048
+        case .minimal: return 3072
+        case .low:     return 4096
+        case .medium:  return 6144
+        case .high:    return 8192
+        case .xhigh:   return 12288
+        }
+    }
+
+    var outputLabel: String {
+        "\(maxOutputTokens / 1024)K"
+    }
+
+    /// Whether Splash keeps earlier turns' reasoning tokens (`preserve_thinking`).
+    var preserveThinking: Bool {
+        switch self {
+        case .off, .minimal, .low, .medium: return false
+        case .high, .xhigh: return true
+        }
+    }
+
+    /// Recommended Splash `--max-context` window for this tier on M4 16GB (NVFP4 + SSD spill).
+    var serverContextLabel: String {
+        switch self {
+        case .off, .minimal, .low: return "32K"
+        case .medium:              return "48K"
+        case .high:                return "64K"
+        case .xhigh:               return "96K"
+        }
+    }
+
+    var serverContextTokens: Int {
+        switch self {
+        case .off, .minimal, .low: return 32768
+        case .medium:              return 49152
+        case .high:                return 65536
+        case .xhigh:               return 98304
+        }
+    }
+
+    /// Soft compaction threshold (never exceeds 78% of the live server window).
+    var softCompactionTokens: Int {
+        switch self {
+        case .off:     return 16384
+        case .minimal: return 24576
+        case .low:     return 28672
+        case .medium:  return 40960
+        case .high:    return 53248
+        case .xhigh:   return 78643
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .off:     return "bolt.fill"
+        case .minimal: return "hare.fill"
+        case .low:     return "brain"
+        case .medium:  return "brain"
+        case .high:    return "brain.head.profile"
+        case .xhigh:   return "sparkles"
+        }
+    }
 }
 
 enum EnginePreset: String, CaseIterable, Identifiable, Codable {
     case m4Chat = "m4_16gb_chat"
     case m4Fast = "m4_16gb_fast"
     case m4Quiet = "m4_16gb_quiet"
+    case m4Vision = "m4_16gb_vision"
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .m4Chat:  return "M4 16GB Chat & Tools (Auto experts, 48K)"
-        case .m4Fast:  return "M4 16GB Fast (No thinking, 48K)"
-        case .m4Quiet: return "M4 16GB Quiet (75% GPU share, 48K)"
+        case .m4Chat:   return "M4 16GB Smart (Vision + Fast text, 32K)"
+        case .m4Fast:   return "M4 16GB Fast Text (No vision/think, 24K)"
+        case .m4Quiet:  return "M4 16GB Quiet (Vision, 75% GPU, 32K)"
+        case .m4Vision: return "M4 16GB Vision HD (1MP images, 32K)"
         }
     }
+
+    var enablesVision: Bool { self != .m4Fast }
 }
 
 enum ApprovalDecision {
@@ -104,6 +206,7 @@ struct ToolCallItem: Identifiable, Equatable {
     var exitCode: Int? = nil
     var errorText: String? = nil
     var pdfPath: String? = nil
+    var imagePath: String? = nil
     var expanded: Bool = false
 }
 
@@ -132,6 +235,7 @@ struct UIMessage: Identifiable {
     var startedAt: Date?
     var elapsedSeconds: Int?
     var activityExpanded: Bool
+    var imageThumbnails: [Data]
 
     init(
         id: String = UUID().uuidString,
@@ -145,7 +249,8 @@ struct UIMessage: Identifiable {
         errorText: String? = nil,
         startedAt: Date? = nil,
         elapsedSeconds: Int? = nil,
-        activityExpanded: Bool = false
+        activityExpanded: Bool = false,
+        imageThumbnails: [Data] = []
     ) {
         self.id = id
         self.role = role
@@ -159,6 +264,7 @@ struct UIMessage: Identifiable {
         self.startedAt = startedAt
         self.elapsedSeconds = elapsedSeconds
         self.activityExpanded = activityExpanded
+        self.imageThumbnails = imageThumbnails
     }
 }
 
@@ -219,6 +325,7 @@ struct SavedMessage: Codable {
     var tool_calls: [SavedToolCall]?
     var tool_call_id: String?
     var name: String?
+    var image_data_urls: [String]?
 }
 
 struct SavedToolCall: Codable {

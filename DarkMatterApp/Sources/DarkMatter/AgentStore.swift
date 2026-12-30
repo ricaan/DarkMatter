@@ -2,13 +2,20 @@ import AppKit
 import Foundation
 import SwiftUI
 
-struct ChatAttachment: Identifiable, Equatable {
-    let id = UUID()
+struct ChatAttachment: Identifiable, Equatable, Sendable {
+    var id: UUID = UUID()
     let name: String
     let path: String
     let kind: String
     let extractedText: String
     let charCount: Int
+    var imageDataURL: String? = nil
+    var thumbnailData: Data? = nil
+    var width: Int? = nil
+    var height: Int? = nil
+    var isProcessing: Bool = false
+
+    var isImage: Bool { kind == "image" }
 }
 
 @MainActor
@@ -46,10 +53,20 @@ final class AgentStore: ObservableObject {
     @Published var enableWeb: Bool = true
     @Published var enableFiles: Bool = true
     @Published var enableShell: Bool = true
+    @Published var enableImageGen: Bool = true
+    @Published var imageGenConfig: ImageGenConfig = .default
     @Published var enableThinking: Bool = true
     @Published var reasoningLevel: ReasoningLevel = .low
+    @Published var autoThinking: Bool = true
+    @Published var lastAutoReason: String = ""
 
     @Published var isRunning: Bool = false
+    @Published var isGeneratingImage: Bool = false
+    @Published var imageGenProgress: Double = 0.0
+    @Published var imageGenStage: String = ""
+    @Published var imageGenStartedAt: Date? = nil
+    @Published var imageGenETASeconds: Int? = nil
+    @Published var currentTurnStartedAt: Date? = nil
     @Published var statusText: String = "Ready"
     @Published var latestMetrics: String = "Ready"
     @Published var pendingApproval: PendingApprovalItem? = nil
@@ -68,9 +85,14 @@ final class AgentStore: ObservableObject {
     let engine = EngineManager()
     let freefall = FreefallController()
     let splashUpdater = SplashUpdateManager()
+    let skillManager = SkillManager()
+    let downloads = DownloadManager()
+    @Published var requestedSettingsCategory: String? = nil
+    @Published var pinnedSkillIds: Set<String> = []
 
     private var apiHistory: [SavedMessage] = []
     private var runTask: Task<Void, Never>? = nil
+    private var attachmentTasks: [UUID: Task<ChatAttachment?, Never>] = [:]
     private var approvalContinuation: CheckedContinuation<ApprovalDecision, Never>? = nil
     private var allowAllThisTurn: Bool = false
 
@@ -274,43 +296,58 @@ final class AgentStore: ObservableObject {
         }
         try? FileManager.default.createDirectory(at: materialsDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: indexDir, withIntermediateDirectories: true)
-
-        for src in urls {
-            let ext = src.pathExtension.lowercased()
-            guard ClassTextExtractor.supportedExtensions.contains(ext) else { continue }
-            let accessed = src.startAccessingSecurityScopedResource()
-            defer { if accessed { src.stopAccessingSecurityScopedResource() } }
-
-            let filename = src.lastPathComponent
-            let destURL = materialsDir.appendingPathComponent(filename)
-            try? FileManager.default.removeItem(at: destURL)
-            do {
-                try FileManager.default.copyItem(at: src, to: destURL)
-            } catch {
-                continue
-            }
-
-            let extracted = ClassTextExtractor.extract(from: destURL)
-            let indexURL = indexDir.appendingPathComponent("\(filename).txt")
-            try? extracted.text.write(to: indexURL, atomically: true, encoding: .utf8)
-
-            let size = ((try? FileManager.default.attributesOfItem(atPath: destURL.path))?[.size] as? Int64) ?? 0
-            let mat = ClassMaterial(
-                filename: filename,
-                subfolder: cleanSub,
-                storedPath: destURL.path,
-                indexPath: indexURL.path,
-                kind: extracted.kind,
-                sizeBytes: size,
-                unitCount: extracted.unitCount,
-                charCount: extracted.text.count,
-                addedAt: Date()
-            )
-            classes[idx].materials.removeAll { $0.filename == filename && $0.subfolder == cleanSub }
-            classes[idx].materials.insert(mat, at: 0)
-            recordDocument(absPath: destURL.path, kind: mat.kind == "pdf" ? "pdf" : "file", title: mat.displayPath)
-        }
         saveClasses()
+
+        let materialsPath = materialsDir
+        let indexPath = indexDir
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var added: [ClassMaterial] = []
+            for src in urls {
+                let resolved = (src as NSURL).filePathURL ?? src
+                let ext = resolved.pathExtension.lowercased()
+                guard ClassTextExtractor.supportedExtensions.contains(ext) else { continue }
+                let accessed = resolved.startAccessingSecurityScopedResource()
+                defer { if accessed { resolved.stopAccessingSecurityScopedResource() } }
+
+                let filename = resolved.lastPathComponent
+                let destURL = materialsPath.appendingPathComponent(filename)
+                try? FileManager.default.removeItem(at: destURL)
+                do {
+                    try FileManager.default.copyItem(at: resolved, to: destURL)
+                } catch {
+                    continue
+                }
+
+                let extracted = ClassTextExtractor.extract(from: destURL)
+                let indexURL = indexPath.appendingPathComponent("\(filename).txt")
+                try? extracted.text.write(to: indexURL, atomically: true, encoding: .utf8)
+
+                let size = ((try? FileManager.default.attributesOfItem(atPath: destURL.path))?[.size] as? Int64) ?? 0
+                let mat = ClassMaterial(
+                    filename: filename,
+                    subfolder: cleanSub,
+                    storedPath: destURL.path,
+                    indexPath: indexURL.path,
+                    kind: extracted.kind,
+                    sizeBytes: size,
+                    unitCount: extracted.unitCount,
+                    charCount: extracted.text.count,
+                    addedAt: Date()
+                )
+                added.append(mat)
+            }
+            guard !added.isEmpty else { return }
+            let addedSnapshot = added
+            await MainActor.run { [weak self] in
+                guard let self, let curIdx = self.classes.firstIndex(where: { $0.id == classId }) else { return }
+                for mat in addedSnapshot {
+                    self.classes[curIdx].materials.removeAll { $0.filename == mat.filename && $0.subfolder == cleanSub }
+                    self.classes[curIdx].materials.insert(mat, at: 0)
+                    self.recordDocument(absPath: mat.storedPath, kind: mat.kind == "pdf" ? "pdf" : "file", title: mat.displayPath)
+                }
+                self.saveClasses()
+            }
+        }
     }
 
     func removeMaterial(_ mat: ClassMaterial, from classId: String) {
@@ -347,16 +384,38 @@ final class AgentStore: ObservableObject {
         if let savedModel = obj["selected_model"] as? String, !savedModel.isEmpty {
             selectedModel = savedModel
         }
+        if let rawPreset = obj["engine_preset"] as? String,
+           let parsedPreset = EnginePreset(rawValue: rawPreset) {
+            selectedPreset = parsedPreset
+        }
+        if let autoT = obj["auto_thinking"] as? Bool {
+            autoThinking = autoT
+        }
+        if let imgGen = obj["enable_image_gen"] as? Bool {
+            enableImageGen = imgGen
+        }
+        if let rawImgCfg = obj["image_gen_config"],
+           let cfgData = try? JSONSerialization.data(withJSONObject: rawImgCfg),
+           let decodedCfg = try? JSONDecoder().decode(ImageGenConfig.self, from: cfgData) {
+            imageGenConfig = decodedCfg
+        }
     }
 
     func saveConfig() {
-        let obj: [String: Any] = [
+        var obj: [String: Any] = [
             "workspace": workspaceURL.path,
             "recent_workspaces": recentWorkspaces.map(\.path),
             "splash_url": engine.splashURL,
             "reasoning_level": reasoningLevel.rawValue,
-            "selected_model": selectedModel
+            "selected_model": selectedModel,
+            "engine_preset": selectedPreset.rawValue,
+            "auto_thinking": autoThinking,
+            "enable_image_gen": enableImageGen
         ]
+        if let cfgData = try? JSONEncoder().encode(imageGenConfig),
+           let cfgObj = try? JSONSerialization.jsonObject(with: cfgData) {
+            obj["image_gen_config"] = cfgObj
+        }
         if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted]) {
             try? data.write(to: Self.configFile)
         }
@@ -817,26 +876,353 @@ final class AgentStore: ObservableObject {
         panel.allowsMultipleSelection = true
         panel.prompt = L10n.t("Attach", "Adjuntar")
         if panel.runModal() == .OK, !panel.urls.isEmpty {
-            for url in panel.urls {
+            attachFilesAsync(panel.urls)
+        }
+    }
+
+    func attachFiles(_ urls: [URL]) {
+        attachFilesAsync(urls)
+    }
+
+    /// Appends instant placeholder chips on `@MainActor` (<1ms) and runs decoding/OCR/text extraction
+    /// completely off the main thread so drag-and-drop commits never hang the UI.
+    func attachFilesAsync(_ urls: [URL]) {
+        for rawURL in urls {
+            let url = (rawURL as NSURL).filePathURL ?? rawURL
+            let path = url.path
+
+            for old in attachedFiles where old.path == path {
+                attachmentTasks[old.id]?.cancel()
+                attachmentTasks.removeValue(forKey: old.id)
+            }
+            attachedFiles.removeAll { $0.path == path }
+
+            let isImg = ImageInspector.isImage(url)
+            let placeholder = ChatAttachment(
+                name: url.lastPathComponent,
+                path: path,
+                kind: isImg ? "image" : url.pathExtension.lowercased(),
+                extractedText: "",
+                charCount: 0,
+                isProcessing: true
+            )
+            let itemId = placeholder.id
+            attachedFiles.append(placeholder)
+
+            let maxEdge: CGFloat = (selectedPreset == .m4Vision) ? 1024 : 896
+            let task = Task.detached(priority: .userInitiated) { () -> ChatAttachment? in
                 let accessed = url.startAccessingSecurityScopedResource()
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                let extracted = ClassTextExtractor.extract(from: url)
-                let text = extracted.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                let item = ChatAttachment(
-                    name: url.lastPathComponent,
-                    path: url.path,
-                    kind: extracted.kind,
-                    extractedText: text,
-                    charCount: text.count
-                )
-                attachedFiles.removeAll { $0.path == url.path }
-                attachedFiles.append(item)
+
+                if isImg {
+                    guard let info = ImageInspector.inspect(url: url, maxEdge: maxEdge, accurateOCR: false) else {
+                        return nil
+                    }
+                    return ChatAttachment(
+                        id: itemId,
+                        name: url.lastPathComponent,
+                        path: path,
+                        kind: "image",
+                        extractedText: info.ocrText,
+                        charCount: info.ocrText.count,
+                        imageDataURL: info.jpegDataURL,
+                        thumbnailData: info.thumbnailData,
+                        width: info.width,
+                        height: info.height,
+                        isProcessing: false
+                    )
+                } else {
+                    let extracted = ClassTextExtractor.extract(from: url)
+                    let text = extracted.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return ChatAttachment(
+                        id: itemId,
+                        name: url.lastPathComponent,
+                        path: path,
+                        kind: extracted.kind,
+                        extractedText: text,
+                        charCount: text.count,
+                        isProcessing: false
+                    )
+                }
+            }
+            attachmentTasks[itemId] = task
+
+            Task { @MainActor [weak self] in
+                let processed = await task.value
+                guard let self, !Task.isCancelled else { return }
+                self.attachmentTasks.removeValue(forKey: itemId)
+                guard let idx = self.attachedFiles.firstIndex(where: { $0.id == itemId }) else { return }
+                if let processed {
+                    self.attachedFiles[idx] = processed
+                } else {
+                    self.attachedFiles.remove(at: idx)
+                }
             }
         }
     }
 
     func removeAttachment(_ id: UUID) {
+        attachmentTasks[id]?.cancel()
+        attachmentTasks.removeValue(forKey: id)
         attachedFiles.removeAll { $0.id == id }
+    }
+
+    func setReasoningLevel(_ level: ReasoningLevel, manual: Bool = true) {
+        reasoningLevel = level
+        enableThinking = (level != .off)
+        if manual {
+            autoThinking = false
+            lastAutoReason = ""
+        }
+        saveConfig()
+    }
+
+    func toggleAutoThinking(_ enabled: Bool) {
+        autoThinking = enabled
+        if enabled {
+            if let lastUser = messages.last(where: { $0.role == .user })?.text, !lastUser.isEmpty {
+                let rec = Self.recommendThinkingLevel(
+                    prompt: lastUser,
+                    hasImages: messages.last(where: { $0.role == .user })?.imageThumbnails.isEmpty == false,
+                    hasAttachments: lastUser.contains("📎"),
+                    hasActiveClass: activeClass != nil,
+                    historyCount: apiHistory.count,
+                    recentToolCalls: 0,
+                    hasToolError: false
+                )
+                reasoningLevel = rec.level
+                enableThinking = (rec.level != .off)
+                lastAutoReason = rec.reason
+            } else {
+                reasoningLevel = .low
+                enableThinking = true
+                lastAutoReason = L10n.t("Auto ready · adjusts per message", "Auto activo · se adapta al mensaje")
+            }
+        } else {
+            lastAutoReason = ""
+        }
+        saveConfig()
+    }
+
+    /// Lazy schema gate: only injects `generate_image` when the user explicitly asks to create/draw a raster image or photo.
+    nonisolated static func promptRequestsImageGen(_ text: String) -> Bool {
+        let low = text.lowercased()
+        let isVectorOnly = (low.contains("svg") || low.contains("vector") || low.contains("isotipo")) && !low.contains("png") && !low.contains("jpg") && !low.contains("foto") && !low.contains("photo")
+        if isVectorOnly { return false }
+        let triggers = [
+            "genera una imagen", "genera imagen", "crea una imagen", "crear imagen", "haz una imagen", "hazme una imagen",
+            "genera una foto", "crea una foto", "dibuja ", "dibújame", "ilustración de", "ilustracion de",
+            "renderiza una imagen", "generate an image", "generate image", "create an image", "create image",
+            "make an image", "draw a ", "draw an ", "generate a photo", "create a photo", "render a photo",
+            "imagen realista", "realistic image", "text-to-image", "mflux", "flux"
+        ]
+        return triggers.contains { low.contains($0) }
+    }
+
+    /// Fast deterministic heuristic choosing the optimal Thinking Level for a turn.
+    nonisolated static func recommendThinkingLevel(
+        prompt: String,
+        hasImages: Bool,
+        hasAttachments: Bool,
+        hasActiveClass: Bool,
+        historyCount: Int,
+        recentToolCalls: Int,
+        hasToolError: Bool
+    ) -> (level: ReasoningLevel, reason: String) {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let low = trimmed.lowercased()
+
+        // Mid-turn dynamic escalations
+        if hasToolError {
+            return (.high, "Auto ↑ High (debugging error)")
+        }
+        if recentToolCalls >= 10 {
+            return (.high, "Auto ↑ High (\(recentToolCalls) tool calls)")
+        }
+
+        // Trivial greetings & acknowledgments -> instant zero-thinking reply
+        let greetings: Set<String> = [
+            "hola", "hi", "hey", "hello", "buenas", "buenos dias", "buenas tardes", "buenas noches",
+            "gracias", "thanks", "thank you", "ok", "okay", "vale", "listo", "si", "sí", "no",
+            "perfecto", "genial", "super", "dale", "cool", "nice", "bye", "adios", "adiós"
+        ]
+        let stripped = low.trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
+        if !hasImages && !hasAttachments && stripped.count <= 24 && greetings.contains(stripped) {
+            return (.off, "Auto · Quick greeting")
+        }
+
+        // Count numbered requirements / list lines
+        let numberedLines = trimmed.components(separatedBy: .newlines).filter { line in
+            let l = line.trimmingCharacters(in: .whitespaces)
+            return l.range(of: #"^\d+[\.\)]\s+"#, options: .regularExpression) != nil
+        }.count
+
+        let xhighKeywords = [
+            "maximo razonamiento", "máximo razonamiento", "deep analysis", "analisis profundo", "análisis profundo",
+            "exhaustive", "exhaustivo", "benchmark completo", "full architecture", "arquitectura completa"
+        ]
+        if xhighKeywords.contains(where: { low.contains($0) }) || (trimmed.count > 850 && numberedLines >= 4) {
+            return (.xhigh, "Auto · Extensive multi-step spec")
+        }
+
+        let highKeywords = [
+            "swiftui", "xcode", "create_swift_project", "proyecto", "refactor", "arquitectura", "architecture",
+            "benchmark", "algoritmo", "algorithm", "compila", "build", "debug", "depura", "crashea", "crash",
+            "optimiza", "optimize", "implementa", "implement", "logo", "svg", "create_pdf", "reporte pdf",
+            "app nativa", "native app", "unit test", "tests unitarios"
+        ]
+        if highKeywords.contains(where: { low.contains($0) }) || numberedLines >= 3 || (trimmed.count > 420 && numberedLines >= 2) {
+            return (.high, "Auto · Code / multi-step build")
+        }
+
+        if recentToolCalls >= 4 {
+            return (.medium, "Auto ↑ Med (\(recentToolCalls) tool calls)")
+        }
+
+        let medKeywords = [
+            "pdf", "pptx", "docx", "word", "excel", "archivo", "file", "buscar", "search", "web",
+            "investiga", "research", "compara", "compare", "explica", "explain", "resume", "resumen",
+            "summarize", "clase", "class", "error", "bug", "fallo", "código", "codigo", "code", "script",
+            "json", "api", "función", "funcion", "function", "plan"
+        ]
+        if hasAttachments || hasActiveClass || medKeywords.contains(where: { low.contains($0) }) || trimmed.count > 180 || historyCount >= 8 {
+            return (.medium, "Auto · Tools, docs or follow-up")
+        }
+
+        if !hasImages && trimmed.count < 60 {
+            return (.minimal, "Auto · Short question")
+        }
+
+        return (.low, "Auto · Balanced reply")
+    }
+
+    /// Automatic resting tier after a turn completes so heavy reasoning doesn't linger into casual follow-ups.
+    nonisolated static func cooldownThinkingLevel(hadError: Bool, totalToolCalls: Int, hasOngoingContext: Bool) -> (level: ReasoningLevel, reason: String) {
+        if hadError {
+            return (.medium, "Auto · Ready to troubleshoot")
+        }
+        if totalToolCalls == 0 && !hasOngoingContext {
+            return (.minimal, "Auto · Cooldown → Min")
+        }
+        return (.low, "Auto · Cooldown → Low")
+    }
+
+    func applyContextTierForCurrentLevel() {
+        guard selectedPreset != .m4Fast else { return }
+        let targetModel = selectedModel.isEmpty
+            ? (engine.liveModels.first?.id ?? Self.preferredDefaultModel(shared: engine.sharedModels, live: engine.liveModels))
+            : selectedModel
+        guard !targetModel.isEmpty else { return }
+        selectedModel = targetModel
+        let ctx = reasoningLevel.serverContextLabel
+        statusText = L10n.t("Resizing context to \(ctx)…", "Ajustando contexto a \(ctx)…")
+        engine.switchToModel(targetModel, preset: selectedPreset, contextOverride: ctx, forceRestart: true)
+    }
+
+    /// Lightweight token estimate matching Splash tokenization heuristics (safe over-estimate to avoid 400 overflows).
+    nonisolated static func estimateTokens(_ messages: [[String: Any]]) -> Int {
+        var total = 1500 // tool schemas overhead
+        for msg in messages {
+            total += 16
+            if let text = msg["content"] as? String {
+                total += Int(Double(text.count) / 3.4)
+            } else if let parts = msg["content"] as? [[String: Any]] {
+                for p in parts {
+                    if let t = p["text"] as? String {
+                        total += Int(Double(t.count) / 3.4)
+                    } else if p["image_url"] != nil {
+                        total += 800
+                    }
+                }
+            }
+            if let rc = msg["reasoning_content"] as? String {
+                total += Int(Double(rc.count) / 3.4)
+            }
+            if let tcs = msg["tool_calls"] as? [[String: Any]] {
+                for tc in tcs {
+                    if let fn = tc["function"] as? [String: Any],
+                       let args = fn["arguments"] as? String {
+                        total += Int(Double(args.count) / 3.4) + 20
+                    }
+                }
+            }
+        }
+        return total
+    }
+
+    /// Compacts older reasoning traces and bulky historical tool results while preserving
+    /// the system prompt, original user goal, and the latest assistant/tool pairs intact.
+    nonisolated static func compactMessagesForContext(
+        _ messages: [[String: Any]],
+        targetTokens: Int,
+        aggressive: Bool = false
+    ) -> [[String: Any]] {
+        guard messages.count > 4 else { return messages }
+        var result = messages
+
+        // Find safe split so we never sever an assistant tool_calls message from its following tool results.
+        let desiredTail = aggressive ? 4 : 6
+        var tailStart = max(2, result.count - desiredTail)
+        while tailStart > 2 && (result[tailStart]["role"] as? String) == "tool" {
+            tailStart -= 1
+        }
+
+        let toolLimit = aggressive ? 140 : 320
+        let assistantLimit = aggressive ? 220 : 600
+        let firstUserIdx = result.firstIndex { ($0["role"] as? String) == "user" }
+
+        for i in 0..<tailStart {
+            guard var role = result[i]["role"] as? String, role != "system" else { continue }
+            var msg = result[i]
+
+            // Always strip bulky old reasoning_content from compacted history turns.
+            if msg["reasoning_content"] != nil {
+                msg.removeValue(forKey: "reasoning_content")
+            }
+
+            if role == "tool", let txt = msg["content"] as? String, txt.count > toolLimit {
+                msg["content"] = String(txt.prefix(toolLimit)) + "\n…[truncated to fit context]"
+            } else if role == "assistant", let txt = msg["content"] as? String, txt.count > assistantLimit {
+                msg["content"] = String(txt.prefix(assistantLimit)) + "\n…[compacted]"
+            } else if role == "user" && i != firstUserIdx {
+                if let parts = msg["content"] as? [[String: Any]], aggressive {
+                    let textOnly = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
+                    msg["content"] = textOnly + "\n[earlier image omitted to fit context]"
+                } else if let txt = msg["content"] as? String, aggressive && txt.count > 800 {
+                    msg["content"] = String(txt.prefix(800)) + "\n…[compacted]"
+                }
+            }
+            role = ""
+            _ = role
+            result[i] = msg
+        }
+
+        // If still over budget in aggressive mode, drop the oldest middle turns cleanly while keeping system + first user + tail.
+        if estimateTokens(result) > targetTokens && tailStart > 2 {
+            var kept: [[String: Any]] = []
+            if let sys = result.first, (sys["role"] as? String) == "system" { kept.append(sys) }
+            if let fu = firstUserIdx, fu < tailStart { kept.append(result[fu]) }
+            let omitted = max(1, tailStart - kept.count)
+            kept.append(["role": "user", "content": "[Note: \(omitted) earlier intermediate tool steps were compacted to stay within the context window.]"])
+            kept.append(contentsOf: result[tailStart...])
+            if estimateTokens(kept) < estimateTokens(result) {
+                return kept
+            }
+        }
+        return result
+    }
+
+    func switchToVisionPreset() {
+        selectedPreset = .m4Vision
+        saveConfig()
+        let targetModel = selectedModel.isEmpty
+            ? (engine.liveModels.first?.id ?? Self.preferredDefaultModel(shared: engine.sharedModels, live: engine.liveModels))
+            : selectedModel
+        guard !targetModel.isEmpty else { return }
+        selectedModel = targetModel
+        let ctx = reasoningLevel.serverContextLabel
+        statusText = L10n.t("Switching to Vision HD (\(ctx))…", "Cambiando a Visión HD (\(ctx))…")
+        engine.switchToModel(targetModel, preset: .m4Vision, contextOverride: ctx, forceRestart: true)
     }
 
     func detectedLocalDriveFolders() -> [(label: String, url: URL)] {
@@ -863,49 +1249,107 @@ final class AgentStore: ObservableObject {
 
     // MARK: - Agent Loop (Streaming OpenAI SSE to Splash)
 
-    func sendPrompt(_ rawText: String) {
-        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (!text.isEmpty || !attachedFiles.isEmpty), !isRunning else { return }
-
-        let attachments = attachedFiles
-        attachedFiles = []
-
+    private static func buildPromptBundle(text: String, attachments: [ChatAttachment], visionEnabled: Bool) -> (displayPrompt: String, modelPrompt: String, imageDataURLs: [String], imageThumbs: [Data]) {
+        let nonImageNames = attachments.filter { !$0.isImage }.map { "📎 \($0.name)" }
+        let imageNames = attachments.filter(\.isImage).map { "🖼 \($0.name)" }
+        let allBadges = imageNames + nonImageNames
         let displayPrompt: String
-        if attachments.isEmpty {
+        if allBadges.isEmpty {
             displayPrompt = text
         } else {
-            let names = attachments.map { "📎 \($0.name)" }.joined(separator: "  ")
+            let names = allBadges.joined(separator: "  ")
             displayPrompt = text.isEmpty ? names : "\(names)\n\n\(text)"
         }
 
+        var imageDataURLs: [String] = []
+        var imageThumbs: [Data] = []
         let modelPrompt: String
         if attachments.isEmpty {
             modelPrompt = text
         } else {
             var blocks: [String] = []
             for att in attachments {
-                let snippet = att.extractedText.isEmpty
-                    ? "(No extractable text found in \(att.name))"
-                    : String(att.extractedText.prefix(12_000))
-                blocks.append("--- Attached file: \(att.name) (\(att.kind.uppercased())) ---\n\(snippet)\n--- End of \(att.name) ---")
+                if att.isImage {
+                    if let durl = att.imageDataURL { imageDataURLs.append(durl) }
+                    if let th = att.thumbnailData { imageThumbs.append(th) }
+                    let dims = (att.width != nil && att.height != nil) ? "\(att.width!)×\(att.height!)" : "unknown size"
+                    if visionEnabled {
+                        if att.extractedText.isEmpty {
+                            blocks.append("--- Attached image: \(att.name) (\(dims)) — attached directly for visual inspection ---")
+                        } else {
+                            blocks.append("--- Attached image: \(att.name) (\(dims)) — attached directly for visual inspection ---\nOCR text (supplementary):\n\(att.extractedText)\n--- End of \(att.name) ---")
+                        }
+                    } else if att.extractedText.isEmpty {
+                        blocks.append("--- Attached image: \(att.name) (\(dims)) ---\nText-only mode: OCR detected no text. Switch to Smart/Vision preset to view pixels.\n--- End of \(att.name) ---")
+                    } else {
+                        blocks.append("--- Attached image: \(att.name) (\(dims)) ---\nOCR text:\n\(att.extractedText)\n--- End of \(att.name) ---")
+                    }
+                } else {
+                    let snippet = att.extractedText.isEmpty
+                        ? "(No extractable text found in \(att.name))"
+                        : String(att.extractedText.prefix(12_000))
+                    blocks.append("--- Attached file: \(att.name) (\(att.kind.uppercased())) ---\n\(snippet)\n--- End of \(att.name) ---")
+                }
             }
             let header = blocks.joined(separator: "\n\n")
             modelPrompt = text.isEmpty ? header : "\(header)\n\nUser request:\n\(text)"
         }
+        return (displayPrompt, modelPrompt, imageDataURLs, imageThumbs)
+    }
+
+    func sendPrompt(_ rawText: String) {
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (!text.isEmpty || !attachedFiles.isEmpty), !isRunning else { return }
+
+        let attachments = attachedFiles
+        let pendingTasks = attachments.reduce(into: [UUID: Task<ChatAttachment?, Never>]()) { acc, att in
+            if att.isProcessing, let task = attachmentTasks[att.id] {
+                acc[att.id] = task
+            }
+        }
+        for id in pendingTasks.keys {
+            attachmentTasks.removeValue(forKey: id)
+        }
+        attachedFiles = []
 
         if apiHistory.isEmpty {
             let titleSrc = text.isEmpty ? (attachments.first?.name ?? "Chat") : text
             currentConvTitle = String(titleSrc.prefix(44)) + (titleSrc.count > 44 ? "…" : "")
         }
-        apiHistory.append(SavedMessage(role: "user", content: modelPrompt))
-        messages.append(UIMessage(role: .user, text: displayPrompt))
+
+        let willUseVision = selectedPreset.enablesVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision != false)
+        let userMsgIndex: Int
+        if pendingTasks.isEmpty {
+            let bundle = Self.buildPromptBundle(text: text, attachments: attachments, visionEnabled: willUseVision)
+            apiHistory.append(SavedMessage(
+                role: "user",
+                content: bundle.modelPrompt,
+                image_data_urls: bundle.imageDataURLs.isEmpty ? nil : bundle.imageDataURLs
+            ))
+            userMsgIndex = messages.count
+            messages.append(UIMessage(
+                role: .user,
+                text: bundle.displayPrompt,
+                imageThumbnails: bundle.imageThumbs
+            ))
+        } else {
+            let bundle = Self.buildPromptBundle(text: text, attachments: attachments, visionEnabled: willUseVision)
+            userMsgIndex = messages.count
+            messages.append(UIMessage(role: .user, text: bundle.displayPrompt))
+        }
 
         allowAllThisTurn = false
         isRunning = true
-        statusText = "Connecting to Splash…"
+        currentTurnStartedAt = Date()
+        statusText = pendingTasks.isEmpty ? "Connecting to Splash…" : L10n.t("Preparing attachment…", "Preparando adjunto…")
 
         runTask = Task { [weak self] in
-            await self?.runAgentLoop()
+            await self?.runAgentLoop(
+                pendingAttachments: attachments,
+                pendingTasks: pendingTasks,
+                userMsgIndex: pendingTasks.isEmpty ? nil : userMsgIndex,
+                rawUserText: text
+            )
         }
     }
 
@@ -948,28 +1392,111 @@ final class AgentStore: ObservableObject {
             """
         }
 
-        return """
-        You are DarkMatter, a native macOS agentic coding & research assistant running locally on Apple Silicon.
-        OS: macOS | Workspace: \(workspaceURL.path)
-        Mode: \(permissionMode.rawValue) | Capabilities: \(capText)
-        \(classBlock)
+        // Keep systemPrompt() byte-stable across turns to preserve Splash KV prefix caching!
+        // Inline full instructions only when explicitly pinned; otherwise list skill names compactly.
+        let pinnedSkills = skillManager.skills
+            .filter { pinnedSkillIds.contains($0.id) }
+            .sorted { $0.id < $1.id }
+        var skillBlock = ""
+        if !pinnedSkills.isEmpty {
+            let entries = pinnedSkills.map { sk in
+                let trimmedBody = String(sk.body.prefix(1500))
+                let dirHint = sk.directoryPath.isEmpty ? "" : "\nSkill dir: \(sk.directoryPath)"
+                return "### Pinned Skill: \(sk.name)\(dirHint)\n\(trimmedBody)"
+            }.joined(separator: "\n\n")
+            skillBlock = "\n\n\(entries)\n"
+        } else if !skillManager.skills.isEmpty {
+            let names = skillManager.skills.map(\.name).sorted().joined(separator: ", ")
+            skillBlock = "\nAvailable skills: \(names) (call read_skill when needed)."
+        }
 
-        Guidelines:
-        - For multi-step tasks, call update_plan first and update step statuses as you work.
-        - Read files before editing them. Use write_file for new files and edit_file for targeted changes.
-        - For current facts or documentation, call web_search and fetch_url and cite URLs.
-        - Verify code changes with run_command when shell tools are enabled.
-        - To generate a PDF document, ALWAYS call create_pdf in a single step instead of searching for Chrome or writing scripts.
-        - Save long markdown plans or reports with save_artifact.
-        - Keep responses concise and well structured.
+        return """
+        You are DarkMatter, a local macOS agentic coding, design & research assistant.
+        OS: macOS | Workspace: \(workspaceURL.path) | Mode: \(permissionMode.rawValue) | Tools: \(capText)
+        \(classBlock)\(skillBlock)
+
+        Rules:
+        - When an image is attached, inspect it directly with vision (do NOT call `inspect_image` unless you need extra OCR text).
+        - For 3+ step tasks, call `update_plan` first (`in_progress` -> `done`).
+        - Use `create_swift_project` for Xcode/SwiftUI apps, `create_pdf` (1 call) for PDFs, `save_artifact` for reports, `read_skill` for skills.
+        - Read before editing; verify code with `run_command`; cite URLs for `web_search`/`fetch_url`.
+        - Keep replies concise and structured.
         """
     }
 
-    private func runAgentLoop() async {
+    private func runAgentLoop(
+        pendingAttachments: [ChatAttachment] = [],
+        pendingTasks: [UUID: Task<ChatAttachment?, Never>] = [:],
+        userMsgIndex: Int? = nil,
+        rawUserText: String = ""
+    ) async {
+        var turnToolCallsCount = 0
+        var turnHadError = false
         defer {
             isRunning = false
+            currentTurnStartedAt = nil
             pendingApproval = nil
+            if autoThinking {
+                let ongoing = activeClass != nil || messages.count >= 6
+                let cool = Self.cooldownThinkingLevel(
+                    hadError: turnHadError,
+                    totalToolCalls: turnToolCallsCount,
+                    hasOngoingContext: ongoing
+                )
+                if reasoningLevel.stepIndex > cool.level.stepIndex {
+                    reasoningLevel = cool.level
+                    enableThinking = (cool.level != .off)
+                    lastAutoReason = cool.reason
+                    saveConfig()
+                }
+            }
             saveCurrentConversation()
+        }
+
+        if !pendingTasks.isEmpty {
+            statusText = L10n.t("Preparing attachment…", "Preparando adjunto…")
+            var resolved: [ChatAttachment] = []
+            for att in pendingAttachments {
+                if let task = pendingTasks[att.id] {
+                    if let finished = await task.value {
+                        resolved.append(finished)
+                    }
+                } else {
+                    resolved.append(att)
+                }
+            }
+            if Task.isCancelled { return }
+            let willUseVision = selectedPreset.enablesVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision != false)
+            let bundle = Self.buildPromptBundle(text: rawUserText, attachments: resolved, visionEnabled: willUseVision)
+            if let uIdx = userMsgIndex, messages.indices.contains(uIdx) {
+                messages[uIdx].text = bundle.displayPrompt
+                messages[uIdx].imageThumbnails = bundle.imageThumbs
+            }
+            apiHistory.append(SavedMessage(
+                role: "user",
+                content: bundle.modelPrompt,
+                image_data_urls: bundle.imageDataURLs.isEmpty ? nil : bundle.imageDataURLs
+            ))
+            statusText = "Connecting to Splash…"
+        }
+
+        // Dynamically choose optimal Thinking Level for this turn when Auto is enabled.
+        if autoThinking {
+            let hasImgs = pendingAttachments.contains(where: \.isImage) || (apiHistory.last?.image_data_urls?.isEmpty == false)
+            let hasDocs = pendingAttachments.contains(where: { !$0.isImage })
+            let rec = Self.recommendThinkingLevel(
+                prompt: rawUserText,
+                hasImages: hasImgs,
+                hasAttachments: hasDocs,
+                hasActiveClass: activeClass != nil,
+                historyCount: apiHistory.count,
+                recentToolCalls: 0,
+                hasToolError: false
+            )
+            reasoningLevel = rec.level
+            enableThinking = (rec.level != .off)
+            lastAutoReason = rec.reason
+            saveConfig()
         }
 
         let base = engine.splashURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -998,7 +1525,16 @@ final class AgentStore: ObservableObject {
                 let shortName = L10n.compactModelName(targetModel)
                 if !engine.managedRunning {
                     statusText = L10n.t("Starting \(shortName)…", "Iniciando \(shortName)…")
-                    engine.startEngine(modelId: targetModel, preset: selectedPreset)
+                    // In Auto mode give at least 48K headroom so Low <-> Med transitions never need a restart.
+                    let ctxOverride: String?
+                    if selectedPreset == .m4Fast {
+                        ctxOverride = nil
+                    } else if autoThinking && reasoningLevel.serverContextTokens < 49152 {
+                        ctxOverride = "48K"
+                    } else {
+                        ctxOverride = reasoningLevel.serverContextLabel
+                    }
+                    engine.startEngine(modelId: targetModel, preset: selectedPreset, contextOverride: ctxOverride)
                 } else {
                     statusText = L10n.t("Waiting for \(shortName)…", "Esperando a \(shortName)…")
                 }
@@ -1028,13 +1564,24 @@ final class AgentStore: ObservableObject {
             enableShell: enableShell,
             enableWeb: enableWeb,
             mode: permissionMode,
-            hasActiveClass: activeClass != nil
+            hasActiveClass: activeClass != nil,
+            includeImageGen: enableImageGen && Self.promptRequestsImageGen(rawUserText)
         )
 
+        let modelHasVision = engine.liveModels.first(where: { $0.id == selectedModel })?.vision ?? false
+        let activeModelSupportsVision = modelHasVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision == true)
         var working: [[String: Any]] = [["role": "system", "content": systemPrompt()]]
         for m in apiHistory {
             var dict: [String: Any] = ["role": m.role]
-            dict["content"] = m.content ?? ""
+            if m.role == "user", let imgs = m.image_data_urls, !imgs.isEmpty, activeModelSupportsVision {
+                var parts: [[String: Any]] = [["type": "text", "text": m.content ?? ""]]
+                for url in imgs {
+                    parts.append(["type": "image_url", "image_url": ["url": url]])
+                }
+                dict["content"] = parts
+            } else {
+                dict["content"] = m.content ?? ""
+            }
             if let rc = m.reasoning_content, !rc.isEmpty { dict["reasoning_content"] = rc }
             if let tcs = m.tool_calls, !tcs.isEmpty {
                 dict["tool_calls"] = tcs.map {
@@ -1053,35 +1600,21 @@ final class AgentStore: ObservableObject {
         var combinedReasoning = ""
         var finalVisibleText = ""
 
-        for step in 1...16 {
+        for step in 1...28 {
             if Task.isCancelled { break }
+            let level = reasoningLevel
+            let liveMaxCtx = engine.liveModels.first(where: { $0.id == selectedModel })?.maxModelLen ?? level.serverContextTokens
+            let softBudget = min(level.softCompactionTokens, Int(Double(liveMaxCtx) * 0.78))
+            if Self.estimateTokens(working) > softBudget {
+                statusText = L10n.t("Compacting context…", "Compactando contexto…")
+                working = Self.compactMessagesForContext(working, targetTokens: softBudget, aggressive: false)
+            }
+
             statusText = step == 1 ? L10n.thinking : L10n.preparingTools(messages[msgIndex].toolCalls.count)
             messages[msgIndex].isStreaming = true
 
-            var payload: [String: Any] = [
-                "messages": working,
-                "stream": true,
-                "stream_options": ["include_usage": true],
-                "temperature": 0.2,
-                "max_tokens": 8192,
-                // Always send explicit reasoning effort so models like Inkling-2-Mini don't default to "high".
-                "reasoning_effort": enableThinking ? reasoningLevel.apiValue : "none"
-            ]
-            if !selectedModel.isEmpty { payload["model"] = selectedModel }
-            if !tools.isEmpty {
-                // Deterministic tool order & NO frequency/presence penalty (per Splash docs/api.md).
-                payload["tools"] = tools
-                payload["tool_choice"] = "auto"
-            }
-
-            var req = URLRequest(url: endpoint, timeoutInterval: 300)
-            req.httpMethod = "POST"
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-            req.setValue("Bearer darkmatter-local", forHTTPHeaderField: "Authorization")
-            req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
-
-            let tStart = Date()
+            var didCompactRetry = false
+            var tStart = Date()
             var tFirst: Date? = nil
             var reasoningBuf = ""
             var contentBuf = ""
@@ -1089,77 +1622,127 @@ final class AgentStore: ObservableObject {
             var toolChunks: [Int: (id: String, name: String, args: String)] = [:]
             var completionTokens = 0
             var approxTokens = 0
+            var stepFinished = false
 
-            do {
-                let (bytes, resp) = try await URLSession.shared.bytes(for: req)
-                if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
-                    var errBody = ""
-                    for try await line in bytes.lines { errBody += line }
-                    messages[msgIndex].isStreaming = false
-                    messages[msgIndex].errorText = "Splash HTTP \(http.statusCode): \(String(errBody.prefix(400)))"
-                    return
+            while !stepFinished {
+                var payload: [String: Any] = [
+                    "messages": working,
+                    "stream": true,
+                    "stream_options": ["include_usage": true],
+                    "temperature": 0.2,
+                    "max_tokens": level.maxOutputTokens,
+                    // Dynamically scaled reasoning effort, thinking budget, and preserve_thinking per Thinking Level!
+                    "reasoning_effort": enableThinking ? level.apiValue : "none",
+                    "preserve_thinking": enableThinking && level.preserveThinking
+                ]
+                if enableThinking, let budget = level.thinkingBudget, budget > 0 {
+                    payload["thinking_token_budget"] = budget
+                }
+                if !selectedModel.isEmpty { payload["model"] = selectedModel }
+                if !tools.isEmpty {
+                    // Deterministic tool order & NO frequency/presence penalty (per Splash docs/api.md).
+                    payload["tools"] = tools
+                    payload["tool_choice"] = "auto"
                 }
 
-                for try await line in bytes.lines {
-                    if Task.isCancelled { break }
-                    let trimmed = line.trimmingCharacters(in: .whitespaces)
-                    guard trimmed.hasPrefix("data:") else { continue }
-                    let dataStr = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                    if dataStr == "[DONE]" { break }
-                    guard let data = dataStr.data(using: .utf8),
-                          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                var req = URLRequest(url: endpoint, timeoutInterval: 300)
+                req.httpMethod = "POST"
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                req.setValue("Bearer darkmatter-local", forHTTPHeaderField: "Authorization")
+                req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
-                    if let usage = obj["usage"] as? [String: Any], let ct = usage["completion_tokens"] as? Int {
-                        completionTokens = ct
+                tStart = Date()
+                tFirst = nil
+                reasoningBuf = ""
+                contentBuf = ""
+                inInlineThink = false
+                toolChunks = [:]
+                completionTokens = 0
+                approxTokens = 0
+
+                do {
+                    let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+                    if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
+                        var errBody = ""
+                        for try await line in bytes.lines { errBody += line }
+                        if http.statusCode == 400 && errBody.contains("context_length_exceeded") && !didCompactRetry {
+                            didCompactRetry = true
+                            statusText = L10n.t("Context full — compacting & retrying…", "Contexto lleno — compactando y reintentando…")
+                            working = Self.compactMessagesForContext(
+                                working,
+                                targetTokens: Int(Double(liveMaxCtx) * 0.55),
+                                aggressive: true
+                            )
+                            continue
+                        }
+                        messages[msgIndex].isStreaming = false
+                        messages[msgIndex].errorText = "Splash HTTP \(http.statusCode): \(String(errBody.prefix(400)))"
+                        return
                     }
-                    guard let choices = obj["choices"] as? [[String: Any]],
-                          let delta = choices.first?["delta"] as? [String: Any] else { continue }
 
-                    if let rc = delta["reasoning_content"] as? String, !rc.isEmpty {
-                        if tFirst == nil { tFirst = Date() }
-                        reasoningBuf += rc
-                        approxTokens += 1
-                        let sep = combinedReasoning.isEmpty ? "" : "\n\n---\n\n"
-                        messages[msgIndex].reasoning = combinedReasoning + sep + reasoningBuf
-                    }
+                    for try await line in bytes.lines {
+                        if Task.isCancelled { break }
+                        let trimmed = line.trimmingCharacters(in: .whitespaces)
+                        guard trimmed.hasPrefix("data:") else { continue }
+                        let dataStr = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                        if dataStr == "[DONE]" { break }
+                        guard let data = dataStr.data(using: .utf8),
+                              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
 
-                    if let txt = delta["content"] as? String, !txt.isEmpty {
-                        if tFirst == nil { tFirst = Date() }
-                        let split = splitInlineThink(txt, inThink: inInlineThink)
-                        inInlineThink = split.inThink
-                        if !split.reasoning.isEmpty {
-                            reasoningBuf += split.reasoning
+                        if let usage = obj["usage"] as? [String: Any], let ct = usage["completion_tokens"] as? Int {
+                            completionTokens = ct
+                        }
+                        guard let choices = obj["choices"] as? [[String: Any]],
+                              let delta = choices.first?["delta"] as? [String: Any] else { continue }
+
+                        if let rc = delta["reasoning_content"] as? String, !rc.isEmpty {
+                            if tFirst == nil { tFirst = Date() }
+                            reasoningBuf += rc
                             approxTokens += 1
                             let sep = combinedReasoning.isEmpty ? "" : "\n\n---\n\n"
                             messages[msgIndex].reasoning = combinedReasoning + sep + reasoningBuf
                         }
-                        if !split.visible.isEmpty {
-                            contentBuf += split.visible
-                            approxTokens += 1
-                            messages[msgIndex].text = finalVisibleText.isEmpty ? contentBuf : contentBuf
-                        }
-                    }
 
-                    if let tcs = delta["tool_calls"] as? [[String: Any]] {
-                        if tFirst == nil { tFirst = Date() }
-                        for tc in tcs {
-                            let idx = (tc["index"] as? Int) ?? 0
-                            var cur = toolChunks[idx] ?? (id: "", name: "", args: "")
-                            if let id = tc["id"] as? String, !id.isEmpty { cur.id = id }
-                            if let fn = tc["function"] as? [String: Any] {
-                                if let n = fn["name"] as? String { cur.name += n }
-                                if let a = fn["arguments"] as? String { cur.args += a; approxTokens += 1 }
+                        if let txt = delta["content"] as? String, !txt.isEmpty {
+                            if tFirst == nil { tFirst = Date() }
+                            let split = splitInlineThink(txt, inThink: inInlineThink)
+                            inInlineThink = split.inThink
+                            if !split.reasoning.isEmpty {
+                                reasoningBuf += split.reasoning
+                                approxTokens += 1
+                                let sep = combinedReasoning.isEmpty ? "" : "\n\n---\n\n"
+                                messages[msgIndex].reasoning = combinedReasoning + sep + reasoningBuf
                             }
-                            toolChunks[idx] = cur
+                            if !split.visible.isEmpty {
+                                contentBuf += split.visible
+                                approxTokens += 1
+                                messages[msgIndex].text = finalVisibleText.isEmpty ? contentBuf : contentBuf
+                            }
+                        }
+
+                        if let tcs = delta["tool_calls"] as? [[String: Any]] {
+                            if tFirst == nil { tFirst = Date() }
+                            for tc in tcs {
+                                let idx = (tc["index"] as? Int) ?? 0
+                                var cur = toolChunks[idx] ?? (id: "", name: "", args: "")
+                                if let id = tc["id"] as? String, !id.isEmpty { cur.id = id }
+                                if let fn = tc["function"] as? [String: Any] {
+                                    if let n = fn["name"] as? String { cur.name += n }
+                                    if let a = fn["arguments"] as? String { cur.args += a; approxTokens += 1 }
+                                }
+                                toolChunks[idx] = cur
+                            }
                         }
                     }
+                    stepFinished = true
+                } catch {
+                    if Task.isCancelled { stepFinished = true; break }
+                    messages[msgIndex].isStreaming = false
+                    messages[msgIndex].errorText = "Cannot reach Splash at \(engine.splashURL). Start Splash.app or launch a model from the Engine tab.\n(\(error.localizedDescription))"
+                    statusText = "Offline"
+                    return
                 }
-            } catch {
-                if Task.isCancelled { break }
-                messages[msgIndex].isStreaming = false
-                messages[msgIndex].errorText = "Cannot reach Splash at \(engine.splashURL). Start Splash.app or launch a model from the Engine tab.\n(\(error.localizedDescription))"
-                statusText = "Offline"
-                return
             }
 
             let now = Date()
@@ -1263,13 +1846,46 @@ final class AgentStore: ObservableObject {
 
                 statusText = "Running \(call.function.name)…"
                 let tTool = Date()
+                let isImgGenCall = (call.function.name == "generate_image")
+                if isImgGenCall {
+                    isGeneratingImage = true
+                    imageGenProgress = 0.0
+                    imageGenStage = L10n.t("Preparing…", "Preparando…")
+                    imageGenStartedAt = Date()
+                    imageGenETASeconds = nil
+                }
+                let storeRef = self
+                let progressHandler: (@Sendable (ImageGenProgressUpdate) -> Void)?
+                if isImgGenCall {
+                    progressHandler = { update in
+                        Task { @MainActor in
+                            guard storeRef.isGeneratingImage else { return }
+                            storeRef.imageGenProgress = max(0.0, min(0.99, update.fraction))
+                            storeRef.imageGenStage = update.stage
+                            storeRef.imageGenETASeconds = update.etaSeconds
+                        }
+                    }
+                } else {
+                    progressHandler = nil
+                }
                 let res = await ToolEngine.execute(
                     name: call.function.name,
                     args: argsObj,
                     workspace: workspaceURL,
                     activeClass: activeClass,
-                    activeSubfolder: activeClassSubfolder
+                    activeSubfolder: activeClassSubfolder,
+                    skills: skillManager.skills,
+                    splashURL: engine.splashURL,
+                    imageGenConfig: imageGenConfig,
+                    onImageProgress: progressHandler
                 )
+                if isImgGenCall {
+                    isGeneratingImage = false
+                    imageGenProgress = 0.0
+                    imageGenStage = ""
+                    imageGenStartedAt = nil
+                    imageGenETASeconds = nil
+                }
                 let durMs = Int(Date().timeIntervalSince(tTool) * 1000)
 
                 messages[msgIndex].toolCalls[tcIndex].ok = res.ok
@@ -1285,13 +1901,17 @@ final class AgentStore: ObservableObject {
                 messages[msgIndex].toolCalls[tcIndex].exitCode = res.exitCode
                 messages[msgIndex].toolCalls[tcIndex].errorText = res.errorText
                 messages[msgIndex].toolCalls[tcIndex].pdfPath = res.pdfPath
-                if res.diff != nil || !res.sources.isEmpty || res.command != nil || res.pdfPath != nil {
-                    messages[msgIndex].toolCalls[tcIndex].expanded = (res.pdfPath != nil)
+                messages[msgIndex].toolCalls[tcIndex].imagePath = res.imagePath
+                if res.diff != nil || !res.sources.isEmpty || res.command != nil || res.pdfPath != nil || res.imagePath != nil {
+                    messages[msgIndex].toolCalls[tcIndex].expanded = (res.pdfPath != nil || res.imagePath != nil)
                 }
 
                 if let steps = res.planSteps { planSteps = steps }
                 if let pdf = res.pdfPath, !pdf.isEmpty {
                     recordDocument(absPath: pdf, kind: "pdf")
+                }
+                if let img = res.imagePath, !img.isEmpty {
+                    recordDocument(absPath: img, kind: "file")
                 }
                 if let path = res.changedPath {
                     changedPaths.insert(path)
@@ -1312,6 +1932,27 @@ final class AgentStore: ObservableObject {
                 }
 
                 appendToolResult(call: call, content: res.contentJSON, working: &working)
+                turnToolCallsCount = messages[msgIndex].toolCalls.count
+                if !res.ok { turnHadError = true }
+            }
+
+            // Mid-turn adaptive escalation if the task turns out deeper than initial prompt.
+            if autoThinking {
+                let esc = Self.recommendThinkingLevel(
+                    prompt: rawUserText,
+                    hasImages: false,
+                    hasAttachments: false,
+                    hasActiveClass: activeClass != nil,
+                    historyCount: apiHistory.count,
+                    recentToolCalls: turnToolCallsCount,
+                    hasToolError: turnHadError
+                )
+                if esc.level.stepIndex > reasoningLevel.stepIndex {
+                    reasoningLevel = esc.level
+                    enableThinking = true
+                    lastAutoReason = esc.reason
+                    statusText = "\(esc.reason)…"
+                }
             }
         }
         messages[msgIndex].isStreaming = false

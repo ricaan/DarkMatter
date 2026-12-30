@@ -17,6 +17,8 @@ final class EngineManager: ObservableObject {
     @Published var diskFreeGiB: Double = 0
     @Published var managedRunning: Bool = false
     @Published var activeManagedModel: String = ""
+    @Published var activeManagedPreset: EnginePreset? = nil
+    @Published var activeManagedContext: String = ""
     @Published var memoryPressure: String = ""
     @Published var cacheHitRate: Double? = nil
     @Published var logs: [String] = []
@@ -113,20 +115,36 @@ final class EngineManager: ObservableObject {
         }
     }
 
+    /// Returns true for non-LLM repositories/folders (image generators, draft models, etc.)
+    /// that must never appear in the Splash LLM Engine & Models list.
+    nonisolated static func isNonLLMModelId(_ id: String) -> Bool {
+        let lower = id.lowercased()
+        let blocked = [
+            "image-gen", "mflux", "flux-", "flux.", "flux1", "flux2",
+            "z-image", "sdxl", "stable-diffusion", "dflash", "controlnet",
+            "whisper", "kokoro"
+        ]
+        return blocked.contains { lower.contains($0) }
+    }
+
     func refreshSharedModels() {
         let fm = FileManager.default
         var found: [SharedModelInfo] = []
         var seen = Set<String>()
+        let minCacheBytes: Int64 = 100 * 1024 * 1024
 
         // 1. Prepared Splash models in ~/Library/Application Support/Splash/models/<owner>/<repo:variant>
         if let owners = try? fm.contentsOfDirectory(at: Self.sharedModelsDir, includingPropertiesForKeys: [.isDirectoryKey]) {
             for owner in owners.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-                if owner.lastPathComponent.hasPrefix(".") { continue }
+                let ownerName = owner.lastPathComponent
+                if ownerName.hasPrefix(".") || ownerName.lowercased() == "image-gen" { continue }
                 guard let models = try? fm.contentsOfDirectory(at: owner, includingPropertiesForKeys: [.isDirectoryKey]) else { continue }
                 for modelDir in models.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                     if modelDir.lastPathComponent.hasPrefix(".") { continue }
-                    let id = "\(owner.lastPathComponent)/\(modelDir.lastPathComponent)"
+                    let id = "\(ownerName)/\(modelDir.lastPathComponent)"
+                    if Self.isNonLLMModelId(id) { continue }
                     let size = Self.directorySize(modelDir)
+                    guard size > 0 else { continue }
                     let lower = id.lowercased()
                     seen.insert(id)
                     found.append(SharedModelInfo(
@@ -143,26 +161,16 @@ final class EngineManager: ObservableObject {
             }
         }
 
-        // 2. Hugging Face cache ~/.cache/huggingface/hub/models--*
+        // 2. Hugging Face cache ~/.cache/huggingface/hub/models--* (real LLM weights >= 100 MiB only)
         if let repos = try? fm.contentsOfDirectory(at: Self.hfCacheDir, includingPropertiesForKeys: [.isDirectoryKey]) {
             for repo in repos.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                 let name = repo.lastPathComponent
                 guard name.hasPrefix("models--") else { continue }
                 let repoId = String(name.dropFirst("models--".count)).replacingOccurrences(of: "--", with: "/")
-                if repoId.lowercased().contains("dflash") { continue }
+                if Self.isNonLLMModelId(repoId) { continue }
+                if found.contains(where: { $0.id.hasPrefix(repoId) }) || seen.contains(repoId) { continue }
                 let size = Self.directorySize(repo)
-                if let idx = found.firstIndex(where: { $0.id.hasPrefix(repoId) }) {
-                    if found[idx].sizeBytes < size {
-                        let old = found[idx]
-                        found[idx] = SharedModelInfo(
-                            id: old.id, source: old.source, path: old.path,
-                            sizeBytes: size, sizeHuman: Self.humanBytes(size),
-                            ready: old.ready, supportsNVFP4: old.supportsNVFP4, supportsPLE: old.supportsPLE
-                        )
-                    }
-                    continue
-                }
-                if seen.contains(repoId) { continue }
+                guard size >= minCacheBytes else { continue }
                 let lower = repoId.lowercased()
                 found.append(SharedModelInfo(
                     id: repoId,
@@ -170,7 +178,7 @@ final class EngineManager: ObservableObject {
                     path: repo.path,
                     sizeBytes: size,
                     sizeHuman: Self.humanBytes(size),
-                    ready: size > 10 * 1024 * 1024,
+                    ready: true,
                     supportsNVFP4: lower.contains("qwen4"),
                     supportsPLE: lower.contains("qwen4") || lower.contains("flash-next")
                 ))
@@ -180,20 +188,30 @@ final class EngineManager: ObservableObject {
         refreshDiskSpace()
     }
 
-    static func buildServeArgs(modelId: String, port: Int = 8000, preset: EnginePreset = .m4Chat) -> [String] {
+    static func buildServeArgs(modelId: String, port: Int = 8000, preset: EnginePreset = .m4Chat, contextOverride: String? = nil) -> [String] {
         let lower = modelId.lowercased()
         let isQwen4 = lower.contains("qwen4")
         let isFlash = lower.contains("flash-next")
+        let contextCap = contextOverride ?? ((preset == .m4Fast) ? "24K" : "32K")
         var args = [
             "serve",
             "--model", modelId,
             "--port", "\(port)",
             "--host", "127.0.0.1",
-            "--language-only",
             "--max-concurrent-requests", "1",
             "--state-format", "bf16",
-            "--max-context", "48K"
+            "--max-context", contextCap
         ]
+        // Benchmarked on M4 16GB: keeping vision enabled with --max-context 32K and
+        // capped --max-image-pixels (768K vs Splash's 4M default) saves ~450 MiB of vision
+        // scratch while matching --language-only decode speed (~26-29 t/s even in Low Power Mode)
+        // and letting dragged images work automatically without switching presets.
+        if !preset.enablesVision {
+            args.append("--language-only")
+        } else {
+            let maxPixels = (preset == .m4Vision) ? "1048576" : "786432"
+            args += ["--max-image-pixels", maxPixels]
+        }
         if preset == .m4Fast {
             // Single-shot max speed: disable disk cache & reasoning
             args += ["--max-cache-disk", "0", "--reasoning-effort", "none"]
@@ -208,7 +226,7 @@ final class EngineManager: ObservableObject {
         return args
     }
 
-    func startEngine(modelId: String, preset: EnginePreset, port: Int = 8000) {
+    func startEngine(modelId: String, preset: EnginePreset, port: Int = 8000, contextOverride: String? = nil) {
         if managedRunning {
             lastError = "Engine is already running. Stop it first to switch models."
             return
@@ -220,7 +238,8 @@ final class EngineManager: ObservableObject {
         lastError = nil
         let py = Self.packagedSplashRoot.appendingPathComponent("python/bin/python3")
         let launcher = Self.packagedSplashRoot.appendingPathComponent("install/launcher.py")
-        let serveArgs = Self.buildServeArgs(modelId: modelId, port: port, preset: preset)
+        let resolvedCtx = contextOverride ?? ((preset == .m4Fast) ? "24K" : "32K")
+        let serveArgs = Self.buildServeArgs(modelId: modelId, port: port, preset: preset, contextOverride: resolvedCtx)
 
         let proc = Process()
         proc.executableURL = py
@@ -238,6 +257,8 @@ final class EngineManager: ObservableObject {
         outputPipe = pipe
         logs = ["$ splash " + serveArgs.joined(separator: " ")]
         activeManagedModel = modelId
+        activeManagedPreset = preset
+        activeManagedContext = resolvedCtx
         splashURL = "http://127.0.0.1:\(port)"
 
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
@@ -285,8 +306,68 @@ final class EngineManager: ObservableObject {
         }
         managedRunning = false
         activeManagedModel = ""
+        activeManagedPreset = nil
+        activeManagedContext = ""
         isConnected = false
         liveModels = []
+    }
+
+    /// Deletes a downloaded Splash model safely via Splash's own `models.py remove`
+    /// (preserving any blobs shared by other models), falling back to removing the symlink/folder.
+    func deleteSharedModel(_ model: SharedModelInfo, completion: ((Bool, String) -> Void)? = nil) {
+        if managedRunning && activeManagedModel == model.id {
+            stopEngine()
+        }
+        let modelId = model.id
+        let fallbackPath = model.path
+        let py = Self.packagedSplashRoot.appendingPathComponent("python/bin/python3")
+        let modelsScript = Self.packagedSplashRoot.appendingPathComponent("install/models.py")
+        let modelsDir = Self.sharedModelsDir.path
+        let supportDir = Self.splashSupportDir.path
+        let hfCache = Self.hfCacheDir.path
+
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var ok = false
+            var msg = ""
+            if FileManager.default.isExecutableFile(atPath: py.path),
+               FileManager.default.fileExists(atPath: modelsScript.path),
+               model.source.lowercased().contains("splash") {
+                let proc = Process()
+                proc.executableURL = py
+                proc.arguments = ["-I", "-B", "-u", modelsScript.path, "--models", modelsDir, "--model", modelId, "remove"]
+                var env = ProcessInfo.processInfo.environment
+                env["SPLASH_DATA_DIR"] = supportDir
+                env["HF_HUB_CACHE"] = hfCache
+                proc.environment = env
+                proc.standardOutput = Pipe()
+                let errPipe = Pipe()
+                proc.standardError = errPipe
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    ok = (proc.terminationStatus == 0)
+                    let errStr = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile().prefix(200), as: UTF8.self)
+                    msg = ok ? "Removed \(modelId)" : (errStr.isEmpty ? "Remove exited \(proc.terminationStatus)" : errStr)
+                } catch {
+                    msg = error.localizedDescription
+                }
+            } else {
+                do {
+                    try FileManager.default.removeItem(atPath: fallbackPath)
+                    ok = true
+                    msg = "Removed \(modelId)"
+                } catch {
+                    msg = error.localizedDescription
+                }
+            }
+            let finalOK = ok
+            let finalMsg = msg
+            await MainActor.run { [weak self] in
+                self?.refreshSharedModels()
+                self?.refreshDiskSpace()
+                completion?(finalOK, finalMsg)
+            }
+        }
     }
 
     // MARK: - Guaranteed Process-Tree Cleanup
@@ -395,9 +476,10 @@ final class EngineManager: ObservableObject {
         }
     }
 
-    /// Switches directly to `modelId` from the main chat window (restarting the managed engine if needed).
-    func switchToModel(_ modelId: String, preset: EnginePreset, port: Int = 8000) {
-        if liveModels.contains(where: { $0.id == modelId }) {
+    /// Switches directly to `modelId` (or restarts the same model with a different `preset` or `contextOverride`).
+    func switchToModel(_ modelId: String, preset: EnginePreset, port: Int = 8000, contextOverride: String? = nil, forceRestart: Bool = false) {
+        let sameContext = (contextOverride == nil || activeManagedContext == contextOverride)
+        if !forceRestart && activeManagedPreset == preset && sameContext && liveModels.contains(where: { $0.id == modelId }) {
             return
         }
         Task { @MainActor in
@@ -408,7 +490,7 @@ final class EngineManager: ObservableObject {
             }
             isConnected = false
             liveModels = []
-            startEngine(modelId: modelId, preset: preset, port: port)
+            startEngine(modelId: modelId, preset: preset, port: port, contextOverride: contextOverride)
         }
     }
 
@@ -421,19 +503,23 @@ final class EngineManager: ObservableObject {
         }
     }
 
+    /// Computes unique on-disk size by deduplicating `(st_dev, st_ino)` across symlinks
+    /// so HF cache `blobs/` + `snapshots/` are never double-counted.
     private static func directorySize(_ root: URL) -> Int64 {
         let fm = FileManager.default
-        guard let en = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey, .isSymbolicLinkKey]) else { return 0 }
+        guard let en = fm.enumerator(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey]) else { return 0 }
+        var seenPaths = Set<String>()
+        var seenInodes = Set<String>()
         var total: Int64 = 0
         while let url = en.nextObject() as? URL {
-            if let vals = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .fileSizeKey]) {
-                if vals.isSymbolicLink == true {
-                    if let targetVals = try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.fileSizeKey]),
-                       let sz = targetVals.fileSize {
-                        total += Int64(sz)
-                    }
-                } else if let sz = vals.fileSize {
-                    total += Int64(sz)
+            let resolved = url.resolvingSymlinksInPath()
+            let rpath = resolved.path
+            guard seenPaths.insert(rpath).inserted else { continue }
+            var st = stat()
+            if stat(rpath, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG {
+                let key = "\(st.st_dev):\(st.st_ino)"
+                if seenInodes.insert(key).inserted {
+                    total += Int64(st.st_size)
                 }
             }
         }

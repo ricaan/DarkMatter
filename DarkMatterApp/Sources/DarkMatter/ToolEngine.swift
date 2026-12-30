@@ -15,6 +15,7 @@ struct ToolExecutionResult {
     var planSteps: [PlanStep]? = nil
     var artifact: ArtifactItem? = nil
     var pdfPath: String? = nil
+    var imagePath: String? = nil
     var errorText: String? = nil
 }
 
@@ -43,6 +44,20 @@ enum ActiveSubprocessRegistry {
             EngineManager.terminateProcessTree(rootPID: proc.processIdentifier, graceSeconds: 0.5)
         }
     }
+
+    /// Terminates active subprocesses off the main thread so cancel buttons never freeze the UI.
+    static func terminateAllAsync() {
+        lock.lock()
+        let procs = Array(active.values)
+        active.removeAll()
+        lock.unlock()
+        guard !procs.isEmpty else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            for proc in procs where proc.isRunning {
+                EngineManager.terminateProcessTree(rootPID: proc.processIdentifier, graceSeconds: 0.4)
+            }
+        }
+    }
 }
 
 enum ToolEngine {
@@ -54,9 +69,10 @@ enum ToolEngine {
     static func classify(_ name: String) -> String {
         switch name {
         case "update_plan": return "plan"
-        case "list_dir", "read_file", "search_files": return "files_read"
+        case "list_dir", "read_file", "search_files", "inspect_image", "list_skills", "read_skill": return "files_read"
         case "list_class_materials", "search_class_materials", "read_class_material": return "class_read"
-        case "write_file", "edit_file", "delete_file", "save_artifact", "create_pdf": return "files_write"
+        case "write_file", "edit_file", "delete_file", "save_artifact", "create_pdf", "create_swift_project": return "files_write"
+        case "generate_image": return "image_gen"
         case "run_command": return "shell"
         case "web_search", "fetch_url": return "web"
         default: return "shell"
@@ -66,7 +82,7 @@ enum ToolEngine {
     static func needsApproval(_ name: String, mode: PermissionMode) -> Bool {
         if mode != .ask { return false }
         let group = classify(name)
-        return group == "files_write" || group == "shell"
+        return group == "files_write" || group == "shell" || group == "image_gen"
     }
 
     static func toolSchemas(
@@ -74,53 +90,56 @@ enum ToolEngine {
         enableShell: Bool,
         enableWeb: Bool,
         mode: PermissionMode,
-        hasActiveClass: Bool = false
+        hasActiveClass: Bool = false,
+        includeImageGen: Bool = false
     ) -> [[String: Any]] {
         let readonly = (mode == .readonly)
         let all: [[String: Any]] = [
-            spec("list_dir", "List files and subdirectories inside the active workspace.", [
-                "path": ["type": "string", "description": "Relative path within workspace (default '.')."],
-                "max_depth": ["type": "integer", "description": "Recursion depth (1-4, default 2)."]
+            spec("list_dir", "List workspace files/dirs.", [
+                "path": ["type": "string", "description": "Relative dir ('.')."],
+                "max_depth": ["type": "integer", "description": "Depth 1-4 (2)."]
             ], required: []),
-            spec("read_file", "Read a text file from the workspace with line numbers.", [
-                "path": ["type": "string", "description": "Relative file path within workspace."],
-                "start_line": ["type": "integer", "description": "1-based start line (default 1)."],
-                "end_line": ["type": "integer", "description": "1-based inclusive end line (default 250)."]
+            spec("read_file", "Read text file with line numbers.", [
+                "path": ["type": "string"],
+                "start_line": ["type": "integer"],
+                "end_line": ["type": "integer"]
             ], required: ["path"]),
-            spec("search_files", "Search for text or regex across workspace files.", [
-                "query": ["type": "string", "description": "Text or regex to search for."],
-                "path": ["type": "string", "description": "Relative directory to search (default '.')."],
-                "file_pattern": ["type": "string", "description": "Optional filename substring or extension like '.swift' or '.py'."]
+            spec("inspect_image", "OCR-only text extraction on a workspace image file. Do NOT use on chat-attached images for visual questions.", [
+                "path": ["type": "string"]
+            ], required: ["path"]),
+            spec("search_files", "Search text/regex in workspace.", [
+                "query": ["type": "string"],
+                "path": ["type": "string"],
+                "file_pattern": ["type": "string"]
             ], required: ["query"]),
-            spec("write_file", "Create a new file or overwrite an existing file in the workspace. Parent folders are created automatically.", [
-                "path": ["type": "string", "description": "Relative file path within workspace."],
-                "content": ["type": "string", "description": "Full text content to write."],
-                "overwrite": ["type": "boolean", "description": "Allow replacing existing file (default true)."]
+            spec("write_file", "Create or overwrite a workspace file.", [
+                "path": ["type": "string"],
+                "content": ["type": "string"],
+                "overwrite": ["type": "boolean"]
             ], required: ["path", "content"]),
-            spec("edit_file", "Edit an existing workspace file by replacing an exact unique snippet.", [
-                "path": ["type": "string", "description": "Relative file path within workspace."],
-                "target": ["type": "string", "description": "Exact existing text to replace (must match once)."],
-                "replacement": ["type": "string", "description": "New replacement text."]
+            spec("edit_file", "Replace one unique snippet in a file.", [
+                "path": ["type": "string"],
+                "target": ["type": "string"],
+                "replacement": ["type": "string"]
             ], required: ["path", "target", "replacement"]),
-            spec("delete_file", "Delete a file inside the workspace.", [
-                "path": ["type": "string", "description": "Relative file path within workspace."]
+            spec("delete_file", "Delete a workspace file.", [
+                "path": ["type": "string"]
             ], required: ["path"]),
-            spec("run_command", "Run a zsh shell command inside the active workspace directory.", [
-                "command": ["type": "string", "description": "Shell command to run."],
-                "timeout": ["type": "integer", "description": "Timeout in seconds (1-120, default 30)."]
+            spec("run_command", "Run zsh command in workspace.", [
+                "command": ["type": "string"],
+                "timeout": ["type": "integer"]
             ], required: ["command"]),
-            spec("web_search", "Search the live internet and return titles, URLs, and snippets.", [
-                "query": ["type": "string", "description": "Search query."],
-                "max_results": ["type": "integer", "description": "Maximum results (1-10, default 6)."]
+            spec("web_search", "Search the web (returns titles, URLs, snippets).", [
+                "query": ["type": "string"],
+                "max_results": ["type": "integer"]
             ], required: ["query"]),
-            spec("fetch_url", "Fetch a public HTTP/HTTPS URL and return clean readable text.", [
-                "url": ["type": "string", "description": "Full http:// or https:// URL."],
-                "max_chars": ["type": "integer", "description": "Max chars to return (default 6000, max 16000)."]
+            spec("fetch_url", "Fetch readable text from HTTP/HTTPS URL.", [
+                "url": ["type": "string"],
+                "max_chars": ["type": "integer"]
             ], required: ["url"]),
-            spec("update_plan", "Update the visible task checklist in DarkMatter for multi-step tasks.", [
+            spec("update_plan", "Update checklist for 3+ step tasks.", [
                 "steps": [
                     "type": "array",
-                    "description": "Ordered list of steps.",
                     "items": [
                         "type": "object",
                         "properties": [
@@ -132,30 +151,49 @@ enum ToolEngine {
                     ]
                 ]
             ], required: ["steps"]),
-            spec("save_artifact", "Save a markdown artifact (plan, report, summary) into .darkmatter/artifacts/ and display it in the Editor pane.", [
-                "title": ["type": "string", "description": "Artifact title."],
-                "filename": ["type": "string", "description": "Filename ending in .md."],
-                "content": ["type": "string", "description": "Markdown content."]
+            spec("save_artifact", "Save markdown artifact to .darkmatter/artifacts/.", [
+                "title": ["type": "string"],
+                "filename": ["type": "string"],
+                "content": ["type": "string"]
             ], required: ["title", "filename", "content"]),
-            spec("create_pdf", "Generate a polished, styled PDF document directly in one step from Markdown or HTML content (saves inside the workspace). Use this instead of scripting Chrome or bash.", [
-                "path": ["type": "string", "description": "Output PDF path relative to workspace (e.g. 'report.pdf')."],
-                "title": ["type": "string", "description": "Document title."],
-                "content": ["type": "string", "description": "Document body in Markdown (recommended) or HTML."],
-                "subtitle": ["type": "string", "description": "Optional subtitle or metadata line."],
-                "page_size": ["type": "string", "enum": ["A4", "Letter"], "description": "Page size (default A4)."],
-                "theme": ["type": "string", "enum": ["light", "dark"], "description": "Visual theme (default light)."]
+            spec("create_pdf", "Generate a PDF directly from Markdown/HTML (1 call).", [
+                "path": ["type": "string"],
+                "title": ["type": "string"],
+                "content": ["type": "string"],
+                "subtitle": ["type": "string"],
+                "page_size": ["type": "string", "enum": ["A4", "Letter"]],
+                "theme": ["type": "string", "enum": ["light", "dark"]]
             ], required: ["path", "title", "content"]),
-            spec("list_class_materials", "List all PDF, PowerPoint (PPTX), Word (DOCX), and note files inside the active class folder.", [:], required: []),
-            spec("search_class_materials", "Search inside all extracted slides, PDF pages, and Word documents of the active class folder (or pinned subfolder). Returns exact file + page/slide citations.", [
-                "query": ["type": "string", "description": "Keywords or phrase to search for."],
-                "folder": ["type": "string", "description": "Optional subfolder path to restrict search."],
-                "file": ["type": "string", "description": "Optional filename filter."]
+            spec("create_swift_project", "Scaffold Xcode-ready SwiftUI/Swift package.", [
+                "name": ["type": "string"],
+                "path": ["type": "string"],
+                "template": ["type": "string", "enum": ["macos_swiftui", "ios_swiftui", "swift_cli"]],
+                "bundle_id": ["type": "string"],
+                "open_in_xcode": ["type": "boolean"]
+            ], required: ["name"]),
+            spec("list_skills", "List installed skills.", [:], required: []),
+            spec("read_skill", "Read SKILL.md instructions.", [
+                "name": ["type": "string"]
+            ], required: ["name"]),
+            spec("list_class_materials", "List active class PDF/PPTX/DOCX files.", [:], required: []),
+            spec("search_class_materials", "Search active class materials with citations.", [
+                "query": ["type": "string"],
+                "folder": ["type": "string"],
+                "file": ["type": "string"]
             ], required: ["query"]),
-            spec("read_class_material", "Read extracted text from a specific class document (PDF pages, PPTX slides, Word text, or notes).", [
-                "file": ["type": "string", "description": "Filename (or substring) from list_class_materials."],
-                "start": ["type": "integer", "description": "1-based starting page or slide number (default 1)."],
-                "max_chars": ["type": "integer", "description": "Max chars to return (default 7000, max 14000)."]
-            ], required: ["file"])
+            spec("read_class_material", "Read extracted text from a class file.", [
+                "file": ["type": "string"],
+                "start": ["type": "integer"],
+                "max_chars": ["type": "integer"]
+            ], required: ["file"]),
+            spec("generate_image", "Generate a local/cloud raster PNG/JPG on demand (0 MB idle). Call ONLY when user asks to create/draw a photo or raster image (prefer SVG for logos).", [
+                "prompt": ["type": "string"],
+                "path": ["type": "string"],
+                "width": ["type": "integer"],
+                "height": ["type": "integer"],
+                "steps": ["type": "integer"],
+                "model": ["type": "string", "enum": ["flux2-klein-4b", "z-image-turbo", "schnell"]]
+            ], required: ["prompt"])
         ]
 
         return all.filter { schema in
@@ -166,6 +204,7 @@ enum ToolEngine {
             case "class_read": return hasActiveClass
             case "files_read": return enableFiles
             case "files_write": return enableFiles && !readonly
+            case "image_gen": return includeImageGen && !readonly
             case "shell": return enableShell && !readonly
             case "web": return enableWeb
             default: return false
@@ -227,12 +266,17 @@ enum ToolEngine {
         args: [String: Any],
         workspace: URL,
         activeClass: ClassFolder? = nil,
-        activeSubfolder: String = ""
+        activeSubfolder: String = "",
+        skills: [DarkMatterSkill] = [],
+        splashURL: String = "http://127.0.0.1:8000",
+        imageGenConfig: ImageGenConfig = .default,
+        onImageProgress: (@Sendable (ImageGenProgressUpdate) -> Void)? = nil
     ) async -> ToolExecutionResult {
         do {
             switch name {
             case "list_dir": return try listDir(args, workspace: workspace)
             case "read_file": return try readFile(args, workspace: workspace)
+            case "inspect_image": return try inspectImage(args, workspace: workspace)
             case "search_files": return try searchFiles(args, workspace: workspace)
             case "write_file": return try writeFile(args, workspace: workspace)
             case "edit_file": return try editFile(args, workspace: workspace)
@@ -243,6 +287,22 @@ enum ToolEngine {
             case "update_plan": return updatePlan(args)
             case "save_artifact": return try saveArtifact(args, workspace: workspace)
             case "create_pdf": return await createPDF(args, workspace: workspace)
+            case "generate_image": return await ImageGenerator.generate(args: args, workspace: workspace, splashURL: splashURL, config: imageGenConfig, onProgress: onImageProgress)
+            case "create_swift_project": return try createSwiftProject(args, workspace: workspace)
+            case "list_skills":
+                let rows = skills.map { ["id": $0.id, "name": $0.name, "description": $0.description, "source": $0.source, "dir": $0.directoryPath] }
+                return ToolExecutionResult(ok: true, contentJSON: jsonString(["skills": rows]), summary: "\(rows.count) skill(s) available")
+            case "read_skill":
+                let target = ((args["name"] as? String) ?? "").lowercased()
+                guard let sk = skills.first(where: { $0.id.lowercased() == target || $0.name.lowercased() == target }) else {
+                    return err("Skill not found: \(target)")
+                }
+                let payload: [String: Any] = [
+                    "name": sk.name,
+                    "directory": sk.directoryPath,
+                    "instructions": String(sk.body.prefix(12_000))
+                ]
+                return ToolExecutionResult(ok: true, contentJSON: jsonString(payload), summary: "Loaded skill '\(sk.name)'")
             case "list_class_materials":
                 guard let cls = activeClass else { return err("No active class attached to this chat.") }
                 return ClassToolRunner.listMaterials(cls, defaultSubfolder: activeSubfolder)
@@ -261,6 +321,210 @@ enum ToolEngine {
     }
 
     // MARK: - File tools
+
+    private static func createSwiftProject(_ args: [String: Any], workspace: URL) throws -> ToolExecutionResult {
+        let rawName = ((args["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeName = rawName.replacingOccurrences(of: "[^A-Za-z0-9_]", with: "", options: .regularExpression)
+        guard !safeName.isEmpty else {
+            return err("Project name must contain alphanumeric characters.")
+        }
+        let template = ((args["template"] as? String) ?? "macos_swiftui").lowercased()
+        let rawPath = ((args["path"] as? String) ?? safeName).trimmingCharacters(in: .whitespacesAndNewlines)
+        let projDir = try resolveWorkspaceURL(workspace: workspace, rawPath: rawPath)
+        let bundleId = ((args["bundle_id"] as? String) ?? "com.darkmatter.\(safeName.lowercased())")
+        let openInXcode = (args["open_in_xcode"] as? Bool) ?? false
+
+        let fm = FileManager.default
+        let srcDir = projDir.appendingPathComponent("Sources/\(safeName)")
+        let testDir = projDir.appendingPathComponent("Tests/\(safeName)Tests")
+        try fm.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: testDir, withIntermediateDirectories: true)
+
+        var createdFiles: [String] = []
+        func emit(_ url: URL, _ content: String) throws {
+            try content.write(to: url, atomically: true, encoding: .utf8)
+            createdFiles.append(relativePath(workspace: workspace, url: url))
+        }
+
+        if template == "swift_cli" {
+            try emit(projDir.appendingPathComponent("Package.swift"), """
+            // swift-tools-version: 6.0
+            import PackageDescription
+
+            let package = Package(
+                name: "\(safeName)",
+                platforms: [.macOS(.v15)],
+                products: [.executable(name: "\(safeName)", targets: ["\(safeName)"])],
+                targets: [
+                    .executableTarget(name: "\(safeName)", path: "Sources/\(safeName)"),
+                    .testTarget(name: "\(safeName)Tests", dependencies: ["\(safeName)"], path: "Tests/\(safeName)Tests")
+                ]
+            )
+            """)
+            try emit(srcDir.appendingPathComponent("main.swift"), """
+            import Foundation
+
+            print("Hello from \(safeName)!")
+            """)
+        } else {
+            let platformDecl = template == "ios_swiftui" ? ".iOS(.v17), .macOS(.v15)" : ".macOS(.v15)"
+            try emit(projDir.appendingPathComponent("Package.swift"), """
+            // swift-tools-version: 6.0
+            import PackageDescription
+
+            let package = Package(
+                name: "\(safeName)",
+                platforms: [\(platformDecl)],
+                products: [.executable(name: "\(safeName)", targets: ["\(safeName)"])],
+                targets: [
+                    .executableTarget(
+                        name: "\(safeName)",
+                        path: "Sources/\(safeName)",
+                        swiftSettings: [.swiftLanguageMode(.v5)]
+                    ),
+                    .testTarget(
+                        name: "\(safeName)Tests",
+                        dependencies: ["\(safeName)"],
+                        path: "Tests/\(safeName)Tests",
+                        swiftSettings: [.swiftLanguageMode(.v5)]
+                    )
+                ]
+            )
+            """)
+            try emit(srcDir.appendingPathComponent("\(safeName)App.swift"), """
+            import SwiftUI
+
+            @main
+            struct \(safeName)App: App {
+                var body: some Scene {
+                    WindowGroup {
+                        ContentView()
+                    }
+                }
+            }
+            """)
+            try emit(srcDir.appendingPathComponent("ContentView.swift"), """
+            import SwiftUI
+
+            struct ContentView: View {
+                @State private var count = 0
+
+                var body: some View {
+                    VStack(spacing: 16) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 38))
+                            .foregroundStyle(.tint)
+                        Text("\(safeName)")
+                            .font(.title.bold())
+                        Button("Count: \\(count)") {
+                            count += 1
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .padding(32)
+                    .frame(minWidth: 380, minHeight: 280)
+                }
+            }
+            """)
+            let platformName = template == "ios_swiftui" ? "iOS" : "macOS"
+            let deployTarget = template == "ios_swiftui" ? "17.0" : "15.0"
+            try emit(projDir.appendingPathComponent("project.yml"), """
+            name: \(safeName)
+            options:
+              bundleIdPrefix: \(bundleId)
+            targets:
+              \(safeName):
+                type: application
+                platform: \(platformName)
+                deploymentTarget: "\(deployTarget)"
+                sources: [Sources/\(safeName)]
+                settings:
+                  PRODUCT_BUNDLE_IDENTIFIER: \(bundleId)
+            """)
+        }
+
+        try emit(testDir.appendingPathComponent("\(safeName)Tests.swift"), """
+        import XCTest
+        @testable import \(safeName)
+
+        final class \(safeName)Tests: XCTestCase {
+            func testExample() {
+                XCTAssertTrue(true)
+            }
+        }
+        """)
+
+        // If XcodeGen is installed, generate a real .xcodeproj automatically
+        var xcodeprojPath: String? = nil
+        let xcodegenCandidates = ["/opt/homebrew/bin/xcodegen", "/usr/local/bin/xcodegen"]
+        if template != "swift_cli", let xg = xcodegenCandidates.first(where: { fm.isExecutableFile(atPath: $0) }) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: xg)
+            p.arguments = ["generate"]
+            p.currentDirectoryURL = projDir
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            ActiveSubprocessRegistry.register(p)
+            defer { ActiveSubprocessRegistry.unregister(p) }
+            try? p.run()
+            p.waitUntilExit()
+            let xp = projDir.appendingPathComponent("\(safeName).xcodeproj")
+            if fm.fileExists(atPath: xp.path) {
+                xcodeprojPath = relativePath(workspace: workspace, url: xp)
+            }
+        }
+
+        if openInXcode {
+            let openTarget = xcodeprojPath.map { projDir.deletingLastPathComponent().appendingPathComponent($0) }
+                ?? projDir.appendingPathComponent("Package.swift")
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            p.arguments = ["-a", "Xcode", openTarget.path]
+            try? p.run()
+        }
+
+        let payload: [String: Any] = [
+            "project": safeName,
+            "template": template,
+            "directory": relativePath(workspace: workspace, url: projDir),
+            "files": createdFiles,
+            "xcodeproj": xcodeprojPath ?? NSNull(),
+            "next_step": "Run 'swift build' in \(relativePath(workspace: workspace, url: projDir)) or open Package.swift in Xcode."
+        ]
+        return ToolExecutionResult(
+            ok: true,
+            contentJSON: jsonString(payload),
+            summary: "Created \(template) project '\(safeName)' (\(createdFiles.count) files)",
+            changedPath: createdFiles.first,
+            changeKind: "created"
+        )
+    }
+
+    private static func inspectImage(_ args: [String: Any], workspace: URL) throws -> ToolExecutionResult {
+        guard let rawPath = args["path"] as? String, !rawPath.isEmpty else {
+            return err("Missing path parameter.")
+        }
+        let target = try resolveWorkspaceURL(workspace: workspace, rawPath: rawPath)
+        guard FileManager.default.fileExists(atPath: target.path) else {
+            return err("Image file not found: \(rawPath)")
+        }
+        guard let info = ImageInspector.inspect(url: target, accurateOCR: false) else {
+            return err("Could not decode image: \(rawPath)")
+        }
+        let payload: [String: Any] = [
+            "path": relativePath(workspace: workspace, url: target),
+            "format": info.format,
+            "width": info.width,
+            "height": info.height,
+            "ocr_text": info.ocrText,
+            "has_text": !info.ocrText.isEmpty,
+            "note": "OCR only. For visual content (objects, food, colors, charts), inspect the attached image directly with vision."
+        ]
+        let summary = info.ocrText.isEmpty
+            ? "Inspected \(target.lastPathComponent) (\(info.width)×\(info.height), no text detected)"
+            : "Extracted \(info.ocrText.count) chars from \(target.lastPathComponent) (\(info.width)×\(info.height))"
+        return ToolExecutionResult(ok: true, contentJSON: jsonString(payload), summary: summary)
+    }
 
     private static func listDir(_ args: [String: Any], workspace: URL) throws -> ToolExecutionResult {
         let target = try resolveWorkspaceURL(workspace: workspace, rawPath: (args["path"] as? String) ?? ".")
@@ -1020,7 +1284,7 @@ enum ToolEngine {
         return r
     }
 
-    private static func jsonString(_ obj: [String: Any]) -> String {
+    static func jsonString(_ obj: [String: Any]) -> String {
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes]) else {
             return "{}"
         }

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 private enum AppearancePreference: String, CaseIterable, Identifiable {
     case system
@@ -28,6 +29,8 @@ private enum AppearancePreference: String, CaseIterable, Identifiable {
 struct ContentView: View {
     @ObservedObject var store: AgentStore
     @AppStorage("dm_appearance") private var appearanceRaw: String = AppearancePreference.system.rawValue
+    @AppStorage("dm_completed_onboarding") private var completedOnboarding: Bool = false
+    @State private var showOnboarding: Bool = false
     @State private var draft: String = ""
     @State private var showProfileMenu: Bool = false
     @FocusState private var composerFocused: Bool
@@ -106,10 +109,70 @@ struct ContentView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottomLeading)))
                 .zIndex(30)
             }
+
+            // Simple in-window Downloads popover (pure SwiftUI material, reliable click-outside & X dismiss)
+            if store.downloads.showPopover {
+                Button(action: { store.downloads.showPopover = false }) {
+                    Color.black.opacity(0.001)
+                        .ignoresSafeArea()
+                }
+                .buttonStyle(.plain)
+                .zIndex(40)
+
+                VStack {
+                    HStack {
+                        Spacer()
+                        DownloadsDropdownCard(downloads: store.downloads) {
+                            store.downloads.showPopover = false
+                            store.requestedSettingsCategory = SettingsCategory.imageGen.rawValue
+                            store.showSettings = true
+                        }
+                        .padding(.top, 48)
+                        .padding(.trailing, 14)
+                    }
+                    Spacer()
+                }
+                .zIndex(50)
+            }
+
+            // First-boot splash screen summarizing DarkMatter + direct Splash model downloader
+            if !completedOnboarding || showOnboarding {
+                FirstBootOnboardingView(
+                    store: store,
+                    engine: store.engine,
+                    downloads: store.downloads,
+                    onFinish: {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            completedOnboarding = true
+                            showOnboarding = false
+                        }
+                    }
+                )
+                .transition(.opacity)
+                .zIndex(100)
+            }
         }
         .animation(.easeInOut(duration: 0.16), value: store.showSettings)
         .preferredColorScheme(preferredScheme)
         .frame(minWidth: 920, minHeight: 620)
+        .onAppear {
+            store.downloads.onStateChange = {
+                store.engine.refreshSharedModels()
+            }
+            let activeFolders = store.downloads.activeImageModelFolders
+            let skipHF = !store.downloads.activeItems.isEmpty
+            Task.detached(priority: .utility) {
+                let res = ImageGenerator.cleanupIncompleteModels(
+                    activeImageModelFolders: activeFolders,
+                    skipHFCache: skipHF
+                )
+                if !res.removedPaths.isEmpty {
+                    await MainActor.run {
+                        store.engine.refreshSharedModels()
+                    }
+                }
+            }
+        }
         .sheet(isPresented: $store.showFreefall) {
             FreefallSheetView(store: store, engine: store.engine, freefall: store.freefall)
                 .preferredColorScheme(preferredScheme)
@@ -386,12 +449,12 @@ private struct ChatSidebarView: View {
             .padding(.horizontal, 8)
             .padding(.bottom, 12)
 
-            // New Chat button (clean rounded bordered button matching reference "+ New work item")
+            // New Chat row (clean flat style without box outline)
             Button(action: {
                 store.sidebarSection = .chat
                 store.newChat()
             }) {
-                HStack(spacing: 7) {
+                HStack(spacing: 8) {
                     Image(systemName: "plus")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(DMTheme.accentOrangeLight)
@@ -400,15 +463,13 @@ private struct ChatSidebarView: View {
                         .foregroundStyle(DMTheme.textPrimary)
                     Spacer()
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 7)
-                .background(DMTheme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DMTheme.borderStrong, lineWidth: 0.8))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6.5)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.horizontal, 10)
-            .padding(.bottom, 14)
+            .padding(.horizontal, 8)
+            .padding(.bottom, 12)
 
             // Recents header
             HStack {
@@ -446,7 +507,11 @@ private struct ChatSidebarView: View {
                             .padding(.vertical, 7)
                             .background(
                                 isActive ? DMTheme.elevated : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 8)
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(isActive ? DMTheme.borderStrong : Color.clear, lineWidth: 1)
                             )
                             .contentShape(Rectangle())
                             .onTapGesture {
@@ -592,6 +657,8 @@ private struct ChatMainView: View {
     @Binding var draft: String
     var composerFocused: FocusState<Bool>.Binding
     @State private var showAddContext = false
+    @State private var showThinkingPopover = false
+    @State private var isChatDropTargeted = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -605,6 +672,8 @@ private struct ChatMainView: View {
                 }
 
                 Spacer()
+
+                DownloadsToolbarButton(downloads: store.downloads)
 
                 Button(action: { store.showSettings = true }) {
                     ZStack(alignment: .topTrailing) {
@@ -670,16 +739,31 @@ private struct ChatMainView: View {
                                     .frame(maxWidth: .infinity)
                             }
                             if !store.planSteps.isEmpty {
-                                CompactPlanCard(steps: store.planSteps)
-                                    .frame(maxWidth: 740, alignment: .leading)
-                                    .frame(maxWidth: .infinity)
+                                CompactPlanCard(
+                                    steps: store.planSteps,
+                                    isRunning: store.isRunning,
+                                    statusText: store.statusText,
+                                    startedAt: store.currentTurnStartedAt
+                                )
+                                .frame(maxWidth: 740, alignment: .leading)
+                                .frame(maxWidth: .infinity)
                             }
                             if let apr = store.pendingApproval {
                                 ApprovalCardView(item: apr, store: store)
                                     .frame(maxWidth: 740)
                                     .frame(maxWidth: .infinity)
                             }
-                            if store.isRunning && (store.messages.last?.isStreaming != true) {
+                            if store.isGeneratingImage {
+                                ImageCreatingCard(
+                                    progress: store.imageGenProgress,
+                                    stage: store.imageGenStage,
+                                    startedAt: store.imageGenStartedAt,
+                                    etaSeconds: store.imageGenETASeconds
+                                )
+                                .frame(maxWidth: 740, alignment: .leading)
+                                .frame(maxWidth: .infinity)
+                            }
+                            if store.isRunning && !store.isGeneratingImage && (store.messages.last?.isStreaming != true) {
                                 HStack(spacing: 7) {
                                     ProgressView().controlSize(.mini).tint(DMTheme.accentOrange)
                                     Text(store.statusText)
@@ -736,9 +820,22 @@ private struct ChatMainView: View {
                             HStack(spacing: 6) {
                                 ForEach(store.attachedFiles) { att in
                                     HStack(spacing: 5) {
-                                        Image(systemName: "paperclip")
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(DMTheme.accentBlue)
+                                        if att.isProcessing {
+                                            ProgressView()
+                                                .controlSize(.mini)
+                                                .tint(DMTheme.accentOrange)
+                                                .frame(width: 14, height: 14)
+                                        } else if let td = att.thumbnailData, let nsImg = NSImage(data: td) {
+                                            Image(nsImage: nsImg)
+                                                .resizable()
+                                                .scaledToFill()
+                                                .frame(width: 20, height: 20)
+                                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                        } else {
+                                            Image(systemName: "paperclip")
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(DMTheme.accentBlue)
+                                        }
                                         Text(att.name)
                                             .font(DMFont.medium(11))
                                             .foregroundStyle(DMTheme.textPrimary)
@@ -756,6 +853,25 @@ private struct ChatMainView: View {
                                     .overlay(Capsule().strokeBorder(DMTheme.borderStrong))
                                 }
                             }
+                            .padding(.horizontal, 4)
+                        }
+
+                        if store.attachedFiles.contains(where: \.isImage) && !isVisionActive && !store.selectedPreset.enablesVision {
+                            Button(action: { store.switchToVisionPreset() }) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "eye")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(DMTheme.accentOrange)
+                                    Text(L10n.t("Fast text mode (OCR only) · Switch to Vision", "Modo texto rápido (solo OCR) · Cambiar a Visión"))
+                                        .font(DMFont.medium(11))
+                                        .foregroundStyle(DMTheme.textSecondary)
+                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3.5)
+                                .background(DMTheme.accentOrange.opacity(0.11), in: Capsule())
+                                .overlay(Capsule().strokeBorder(DMTheme.accentOrange.opacity(0.28)))
+                            }
+                            .buttonStyle(.plain)
                             .padding(.horizontal, 4)
                         }
                     }
@@ -813,7 +929,8 @@ private struct ChatMainView: View {
                                         Button(action: {
                                             store.selectedModel = m.id
                                             if !isLive {
-                                                engine.switchToModel(m.id, preset: store.selectedPreset)
+                                                let ctxOverride = (store.selectedPreset == .m4Fast) ? nil : store.reasoningLevel.serverContextLabel
+                                                engine.switchToModel(m.id, preset: store.selectedPreset, contextOverride: ctxOverride)
                                             }
                                         }) {
                                             if isLive {
@@ -859,43 +976,45 @@ private struct ChatMainView: View {
                         .menuStyle(.borderlessButton)
                         .fixedSize()
 
-                        // Compact always-visible reasoning effort selector inside the chat bubble
-                        Menu {
-                            Section(L10n.effortTitle) {
-                                ForEach(ReasoningLevel.allCases) { level in
-                                    Button(action: {
-                                        store.reasoningLevel = level
-                                        store.enableThinking = (level != .off)
-                                        store.saveConfig()
-                                    }) {
-                                        if store.reasoningLevel == level {
-                                            Label(L10n.effortLabel(level), systemImage: "checkmark")
-                                        } else {
-                                            Text(L10n.effortLabel(level))
-                                        }
-                                    }
-                                }
-                            }
-                        } label: {
+                        // Compact always-visible Thinking Level button opening magnetic haptic slider popover
+                        Button(action: {
+                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                            showThinkingPopover.toggle()
+                        }) {
                             HStack(spacing: 4) {
-                                Image(systemName: store.reasoningLevel == .off ? "bolt.fill" : "brain")
+                                Image(systemName: store.reasoningLevel.symbol)
                                     .font(.system(size: 10))
                                     .foregroundStyle(store.reasoningLevel == .off ? DMTheme.accentBlue : DMTheme.accentOrangeLight)
+                                if store.autoThinking {
+                                    Circle()
+                                        .fill(DMTheme.accentBlue)
+                                        .frame(width: 4.5, height: 4.5)
+                                }
                                 Text(L10n.effortLabel(store.reasoningLevel))
                                     .font(DMFont.medium(11.5))
                                     .foregroundStyle(DMTheme.textSecondary)
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 8, weight: .semibold))
-                                    .foregroundStyle(DMTheme.textMuted)
+                                if store.reasoningLevel.serverContextTokens > 32768 {
+                                    Text(store.reasoningLevel.serverContextLabel)
+                                        .font(DMFont.mono(9.5, weight: .medium))
+                                        .foregroundStyle(DMTheme.textMuted)
+                                }
                             }
-                            .padding(.horizontal, 7)
+                            .padding(.horizontal, 8)
                             .padding(.vertical, 4)
-                            .background(DMTheme.overlayTint, in: Capsule())
+                            .background(
+                                showThinkingPopover ? DMTheme.elevated : DMTheme.overlayTint,
+                                in: Capsule()
+                            )
                         }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
-                        .help(L10n.effortTitle)
+                        .buttonStyle(.plain)
+                        .popover(isPresented: $showThinkingPopover, arrowEdge: .top) {
+                            ThinkingLevelPopoverView(
+                                store: store,
+                                engine: engine,
+                                dismiss: { showThinkingPopover = false }
+                            )
+                        }
+                        .help(store.autoThinking && !store.lastAutoReason.isEmpty ? store.lastAutoReason : L10n.effortTitle)
 
                         // Compact Skill / Folder reference picker inside the chat bubble
                         Menu {
@@ -1034,6 +1153,61 @@ private struct ChatMainView: View {
             .background(DMTheme.canvas)
         }
         .background(DMTheme.canvas)
+        .overlay {
+            if isChatDropTargeted {
+                ZStack {
+                    DMTheme.canvas.opacity(0.84)
+                    VStack(spacing: 10) {
+                        Image(systemName: "arrow.down.doc.fill")
+                            .font(.system(size: 32))
+                            .foregroundStyle(DMTheme.brandGradient)
+                        Text(L10n.t("Drop files or images to attach", "Suelta archivos o imágenes para adjuntar"))
+                            .font(DMFont.demi(15))
+                            .foregroundStyle(DMTheme.textPrimary)
+                        Text("Images (OCR & Vision) · PDF · PPTX · DOCX · MD · TXT · Code")
+                            .font(DMFont.mono(11))
+                            .foregroundStyle(DMTheme.textMuted)
+                    }
+                    .padding(32)
+                    .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(DMTheme.brandGradient, style: StrokeStyle(lineWidth: 2, dash: [8, 5]))
+                    )
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: $isChatDropTargeted) { providers in
+            handleChatDrop(providers)
+        }
+    }
+
+    private func handleChatDrop(_ providers: [NSItemProvider]) -> Bool {
+        var matched = false
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                matched = true
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    var fileURL: URL?
+                    if let data = item as? Data {
+                        fileURL = URL(dataRepresentation: data, relativeTo: nil)
+                    } else if let url = item as? URL {
+                        fileURL = url
+                    }
+                    guard let resolved = fileURL.map({ ($0 as NSURL).filePathURL ?? $0 }) else { return }
+                    Task { @MainActor in
+                        store.attachFilesAsync([resolved])
+                    }
+                }
+            }
+        }
+        return matched
+    }
+
+    private var isVisionActive: Bool {
+        let modelHasVision = engine.liveModels.first(where: { $0.id == store.selectedModel })?.vision ?? false
+        return modelHasVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision == true)
     }
 
     private var skillChipLabel: String {
@@ -1175,6 +1349,22 @@ private struct AddContextPopoverView: View {
                 popRow(icon: "play.circle", title: "Freefall (Beta)") {
                     dismiss()
                     store.showFreefall = true
+                }
+                if !store.skillManager.skills.isEmpty {
+                    Rectangle().fill(DMTheme.divider).frame(height: 1).padding(.vertical, 3)
+                    ForEach(store.skillManager.skills) { sk in
+                        let pinned = store.pinnedSkillIds.contains(sk.id)
+                        popRow(
+                            icon: pinned ? "checkmark.circle.fill" : "wand.and.stars",
+                            title: sk.name,
+                            iconColor: pinned ? DMTheme.accentOrange : DMTheme.textSecondary,
+                            trailing: pinned ? L10n.t("Active", "Activo") : nil,
+                            trailingColor: DMTheme.accentOrange
+                        ) {
+                            if pinned { store.pinnedSkillIds.remove(sk.id) }
+                            else { store.pinnedSkillIds.insert(sk.id) }
+                        }
+                    }
                 }
             }
         }
@@ -1472,14 +1662,30 @@ private struct MessageRow: View {
         if msg.role == .user {
             HStack {
                 Spacer(minLength: 90)
-                Text(msg.text)
-                    .font(DMFont.regular(14.5))
-                    .foregroundStyle(DMTheme.textPrimary)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 15)
-                    .padding(.vertical, 10)
-                    .background(DMTheme.userBubble, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(DMTheme.border))
+                VStack(alignment: .trailing, spacing: 6) {
+                    if !msg.imageThumbnails.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(Array(msg.imageThumbnails.enumerated()), id: \.offset) { _, data in
+                                if let nsImg = NSImage(data: data) {
+                                    Image(nsImage: nsImg)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: 112, height: 84)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DMTheme.borderStrong))
+                                }
+                            }
+                        }
+                    }
+                    Text(msg.text)
+                        .font(DMFont.regular(14.5))
+                        .foregroundStyle(DMTheme.textPrimary)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 10)
+                        .background(DMTheme.userBubble, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(DMTheme.border))
+                }
             }
         } else {
             VStack(alignment: .leading, spacing: 10) {
@@ -1516,76 +1722,130 @@ private func formatElapsed(_ seconds: Int) -> String {
 
 private struct CompactPlanCard: View {
     let steps: [PlanStep]
+    var isRunning: Bool = false
+    var statusText: String = ""
+    var startedAt: Date? = nil
     @State private var expanded: Bool = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if expanded {
-                VStack(alignment: .leading, spacing: 9) {
-                    ForEach(steps) { step in
-                        HStack(spacing: 10) {
-                            planStepIcon(step.status)
-                                .frame(width: 14, height: 14)
-                            Text(step.title)
-                                .font(.system(size: 13, weight: step.status == "in_progress" ? .medium : .regular))
-                                .foregroundStyle(step.status == "done" ? DMTheme.textMuted : (step.status == "in_progress" ? DMTheme.textPrimary : DMTheme.textSecondary))
-                                .strikethrough(step.status == "done")
-                                .lineLimit(1)
-                            Spacer()
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
+                if expanded {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(steps) { step in
+                            HStack(spacing: 11) {
+                                planStepIcon(step.status)
+                                    .frame(width: 15, height: 15)
+                                Text(step.title)
+                                    .font(step.status == "in_progress" ? DMFont.demi(13.5) : DMFont.regular(13.5))
+                                    .foregroundStyle(step.status == "done" ? DMTheme.textMuted : (step.status == "in_progress" ? DMTheme.textPrimary : DMTheme.textSecondary))
+                                    .lineLimit(1)
+                                Spacer()
+                            }
                         }
                     }
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 13)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.14)) { expanded.toggle() }
+                    }
+                } else {
+                    let done = steps.filter { $0.status == "done" }.count
+                    HStack(spacing: 8) {
+                        if isRunning {
+                            AnimatedFourDotSpinner()
+                                .frame(width: 13, height: 13)
+                        } else {
+                            Image(systemName: "checklist")
+                                .font(.system(size: 11))
+                                .foregroundStyle(DMTheme.accentOrangeLight)
+                        }
+                        Text("\(L10n.activePlan) (\(done)/\(steps.count))")
+                            .font(DMFont.medium(12))
+                            .foregroundStyle(DMTheme.textSecondary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(DMTheme.textMuted)
+                    }
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 9)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.14)) { expanded.toggle() }
+                    }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    withAnimation(.easeInOut(duration: 0.14)) { expanded.toggle() }
-                }
-            } else {
-                let done = steps.filter { $0.status == "done" }.count
-                HStack(spacing: 8) {
-                    Image(systemName: "checklist")
-                        .font(.system(size: 11))
-                        .foregroundStyle(DMTheme.accentOrangeLight)
-                    Text("\(L10n.activePlan) (\(done)/\(steps.count))")
-                        .font(DMFont.medium(12))
-                        .foregroundStyle(DMTheme.textSecondary)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(DMTheme.textMuted)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    withAnimation(.easeInOut(duration: 0.14)) { expanded.toggle() }
+            }
+            .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
+
+            // Live activity line with animated elapsed timer right beneath the card (matching Antigravity cue)
+            if isRunning {
+                TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
+                    let secs = max(0, Int(ctx.date.timeIntervalSince(startedAt ?? ctx.date)))
+                    HStack(spacing: 8) {
+                        Text(statusText.isEmpty ? L10n.thinking : statusText)
+                            .font(DMFont.regular(12.5))
+                            .foregroundStyle(DMTheme.textMuted)
+                            .lineLimit(1)
+                        Text(formatElapsed(secs))
+                            .font(DMFont.mono(11.5))
+                            .foregroundStyle(DMTheme.textMuted.opacity(0.8))
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(DMTheme.textMuted.opacity(0.6))
+                        Spacer()
+                    }
+                    .padding(.horizontal, 4)
                 }
             }
         }
-        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
     }
 
     @ViewBuilder
     private func planStepIcon(_ status: String) -> some View {
         switch status {
         case "in_progress":
-            Image(systemName: "circle.grid.2x2.fill")
-                .font(.system(size: 10.5))
-                .foregroundStyle(DMTheme.brandGradient)
+            AnimatedFourDotSpinner()
         case "done":
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 12.5))
-                .foregroundStyle(DMTheme.success)
+            Image(systemName: "checkmark.circle")
+                .font(.system(size: 13.5, weight: .regular))
+                .foregroundStyle(DMTheme.textMuted)
         case "failed":
-            Image(systemName: "xmark.circle.fill")
-                .font(.system(size: 12.5))
+            Image(systemName: "xmark.circle")
+                .font(.system(size: 13.5, weight: .regular))
                 .foregroundStyle(DMTheme.danger)
         default:
             Circle()
-                .strokeBorder(DMTheme.textMuted.opacity(0.65), lineWidth: 1.2)
-                .frame(width: 11.5, height: 11.5)
+                .strokeBorder(DMTheme.textMuted.opacity(0.75), lineWidth: 1.2)
+                .frame(width: 12.5, height: 12.5)
+        }
+    }
+}
+
+/// Crisp animated 4-dot pulsing grid spinner matching the active step indicator.
+private struct AnimatedFourDotSpinner: View {
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.16)) { ctx in
+            let tick = Int(ctx.date.timeIntervalSinceReferenceDate / 0.16) % 4
+            let opacities: [Double] = [0, 1, 2, 3].map { idx in
+                let order = [0, 1, 3, 2] // clockwise cycle
+                let pos = order[tick]
+                if idx == pos { return 1.0 }
+                if idx == order[(tick + 3) % 4] { return 0.6 }
+                return 0.28
+            }
+            VStack(spacing: 2.5) {
+                HStack(spacing: 2.5) {
+                    Circle().fill(DMTheme.textPrimary.opacity(opacities[0])).frame(width: 4, height: 4)
+                    Circle().fill(DMTheme.textPrimary.opacity(opacities[1])).frame(width: 4, height: 4)
+                }
+                HStack(spacing: 2.5) {
+                    Circle().fill(DMTheme.textPrimary.opacity(opacities[2])).frame(width: 4, height: 4)
+                    Circle().fill(DMTheme.textPrimary.opacity(opacities[3])).frame(width: 4, height: 4)
+                }
+            }
         }
     }
 }
@@ -1744,7 +2004,37 @@ private struct CompactToolRow: View {
 
             if call.expanded {
                 VStack(alignment: .leading, spacing: 6) {
-                    if let pdf = call.pdfPath, !pdf.isEmpty {
+                    if let imgPath = call.imagePath, !imgPath.isEmpty, let nsImg = NSImage(contentsOfFile: imgPath) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Image(nsImage: nsImg)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: 320, maxHeight: 280)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DMTheme.borderStrong))
+                            HStack(spacing: 8) {
+                                Text(URL(fileURLWithPath: imgPath).lastPathComponent)
+                                    .font(DMFont.mono(10.5))
+                                    .foregroundStyle(DMTheme.textSecondary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Button(L10n.open) {
+                                    NSWorkspace.shared.open(URL(fileURLWithPath: imgPath))
+                                }
+                                .font(DMFont.demi(11))
+                                .buttonStyle(.borderedProminent)
+                                .tint(DMTheme.accentOrange)
+                                .controlSize(.mini)
+                                Button(L10n.showInFinder) {
+                                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: imgPath)])
+                                }
+                                .font(DMFont.regular(11))
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        }
+                        .padding(6)
+                    } else if let pdf = call.pdfPath, !pdf.isEmpty {
                         HStack(spacing: 8) {
                             Image(systemName: "doc.fill")
                                 .font(.system(size: 14))
@@ -2293,7 +2583,9 @@ private struct ContextMenuRow: View {
 
 private enum SettingsCategory: String, CaseIterable, Identifiable {
     case engine
+    case imageGen
     case storage
+    case skills
     case general
     case freefall
     case logs
@@ -2303,7 +2595,9 @@ private enum SettingsCategory: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .engine: return L10n.catEngineTitle
+        case .imageGen: return L10n.t("Image Generation", "Generación de imágenes")
         case .storage: return L10n.catStorageTitle
+        case .skills: return L10n.t("Skills", "Skills")
         case .general: return L10n.catGeneralTitle
         case .freefall: return L10n.catFreefallTitle
         case .logs: return L10n.catLogsTitle
@@ -2313,7 +2607,9 @@ private enum SettingsCategory: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .engine: return L10n.catEngineSub
+        case .imageGen: return L10n.t("Local 4-bit models inside Splash's folder (0 MB idle) and optional OpenAI / Gemini cloud APIs", "Modelos locales 4-bit en la carpeta de Splash (0 MB en reposo) y APIs opcionales de OpenAI / Gemini")
         case .storage: return L10n.catStorageSub
+        case .skills: return L10n.t("Loaded SKILL.md packs (logo-design, SwiftUI/Xcode, Study & custom skills)", "Skills cargadas (logo-design, SwiftUI/Xcode, Estudio y personalizadas)")
         case .general: return L10n.catGeneralSub
         case .freefall: return L10n.catFreefallSub
         case .logs: return L10n.catLogsSub
@@ -2323,7 +2619,9 @@ private enum SettingsCategory: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .engine: return "cpu"
+        case .imageGen: return "photo.on.rectangle.angled"
         case .storage: return "externaldrive"
+        case .skills: return "wand.and.stars"
         case .general: return "gearshape"
         case .freefall: return "play.circle"
         case .logs: return "terminal"
@@ -2338,6 +2636,7 @@ private struct SettingsWorkspaceView: View {
 
     @State private var selected: SettingsCategory = .engine
     @State private var searchQuery: String = ""
+    @State private var modelToDelete: SharedModelInfo? = nil
 
     private var filteredCategories: [SettingsCategory] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -2366,6 +2665,9 @@ private struct SettingsWorkspaceView: View {
                 .buttonStyle(.plain)
                 .padding(.top, 36)
                 .padding(.horizontal, 8)
+                .overlay(alignment: .trailing) {
+                    EmptyView()
+                }
 
                 // Search bar pill
                 HStack(spacing: 7) {
@@ -2386,8 +2688,8 @@ private struct SettingsWorkspaceView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        settingsGroup(title: L10n.sectionEngine, items: [.engine, .storage])
-                        settingsGroup(title: L10n.sectionApp, items: [.general, .freefall, .logs])
+                        settingsGroup(title: L10n.sectionEngine, items: [.engine, .imageGen, .storage])
+                        settingsGroup(title: L10n.sectionApp, items: [.skills, .general, .freefall, .logs])
                     }
                     .padding(.horizontal, 10)
                     .padding(.top, 6)
@@ -2411,20 +2713,40 @@ private struct SettingsWorkspaceView: View {
             // Right spacious pane (Screenshot 2: clean title + hairline-separated rows)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(selected.title)
-                        .font(DMFont.bold(24))
-                        .foregroundStyle(DMTheme.textPrimary)
-                    Text(selected.subtitle)
-                        .font(DMFont.regular(13))
-                        .foregroundStyle(DMTheme.textMuted)
-                        .padding(.top, 4)
-                        .padding(.bottom, 26)
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(selected.title)
+                                .font(DMFont.bold(24))
+                                .foregroundStyle(DMTheme.textPrimary)
+                            if selected == .imageGen {
+                                HStack(spacing: 8) {
+                                    Text(selected.subtitle)
+                                        .font(DMFont.regular(13))
+                                        .foregroundStyle(DMTheme.textMuted)
+                                    TagPill(text: "BETA", color: DMTheme.accentOrange)
+                                }
+                                .padding(.top, 4)
+                            } else {
+                                Text(selected.subtitle)
+                                    .font(DMFont.regular(13))
+                                    .foregroundStyle(DMTheme.textMuted)
+                                    .padding(.top, 4)
+                            }
+                        }
+                        Spacer()
+                        DownloadsToolbarButton(downloads: store.downloads)
+                    }
+                    .padding(.bottom, 26)
 
                     switch selected {
                     case .engine:
                         engineSection
+                    case .imageGen:
+                        ImageGenSettingsView(store: store)
                     case .storage:
                         storageSection
+                    case .skills:
+                        skillsSection
                     case .general:
                         generalSection
                     case .freefall:
@@ -2442,6 +2764,39 @@ private struct SettingsWorkspaceView: View {
             .background(DMTheme.canvas)
         }
         .ignoresSafeArea(.container, edges: .top)
+        .onAppear {
+            if let req = store.requestedSettingsCategory, let cat = SettingsCategory(rawValue: req) {
+                selected = cat
+                store.requestedSettingsCategory = nil
+            }
+        }
+        .onChange(of: store.requestedSettingsCategory) { _, newVal in
+            if let req = newVal, let cat = SettingsCategory(rawValue: req) {
+                selected = cat
+                store.requestedSettingsCategory = nil
+            }
+        }
+        .alert(
+            L10n.t("Delete model?", "¿Eliminar modelo?"),
+            isPresented: Binding(
+                get: { modelToDelete != nil },
+                set: { if !$0 { modelToDelete = nil } }
+            ),
+            presenting: modelToDelete
+        ) { target in
+            Button(L10n.t("Delete", "Eliminar"), role: .destructive) {
+                engine.deleteSharedModel(target)
+                modelToDelete = nil
+            }
+            Button(L10n.t("Cancel", "Cancelar"), role: .cancel) {
+                modelToDelete = nil
+            }
+        } message: { target in
+            Text(L10n.t(
+                "This removes \(target.id) (\(target.sizeHuman)) from Splash's shared models folder. Blobs used by other models are kept.",
+                "Esto eliminará \(target.id) (\(target.sizeHuman)) de la carpeta de modelos de Splash. Los archivos compartidos con otros modelos se conservan."
+            ))
+        }
     }
 
     @ViewBuilder
@@ -2466,6 +2821,9 @@ private struct SettingsWorkspaceView: View {
                                 .font(isSel ? DMFont.medium(13) : DMFont.regular(13))
                                 .foregroundStyle(isSel ? DMTheme.textPrimary : DMTheme.textSecondary)
                             Spacer()
+                            if cat == .imageGen {
+                                TagPill(text: "BETA", color: DMTheme.accentOrange)
+                            }
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
@@ -2553,7 +2911,10 @@ private struct SettingsWorkspaceView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 240)
+                .frame(width: 285)
+                .onChange(of: store.selectedPreset) { _, _ in
+                    store.saveConfig()
+                }
             }
 
             if let err = engine.lastError {
@@ -2563,9 +2924,20 @@ private struct SettingsWorkspaceView: View {
                     .padding(.top, 10)
             }
 
-            HStack {
+            HStack(spacing: 8) {
                 settingsSectionHeading(L10n.installedModels)
                 Spacer()
+                Button(action: {
+                    try? FileManager.default.createDirectory(at: EngineManager.sharedModelsDir, withIntermediateDirectories: true)
+                    NSWorkspace.shared.open(EngineManager.sharedModelsDir)
+                }) {
+                    Label(L10n.t("Models Folder", "Carpeta de modelos"), systemImage: "folder")
+                        .font(DMFont.medium(11.5))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help(EngineManager.sharedModelsDir.path)
+
                 if engine.managedRunning {
                     Button(L10n.stopEngine, role: .destructive) { engine.stopEngine() }
                         .buttonStyle(.bordered)
@@ -2585,16 +2957,51 @@ private struct SettingsWorkspaceView: View {
                     title: m.id,
                     description: "\(m.sizeHuman) · \(m.source)\(m.supportsNVFP4 ? " · NVFP4" : "")"
                 ) {
-                    Button(m.ready ? L10n.start : L10n.incomplete) {
-                        engine.startEngine(modelId: m.id, preset: store.selectedPreset)
+                    HStack(spacing: 8) {
+                        Button(m.ready ? L10n.start : L10n.incomplete) {
+                            engine.startEngine(modelId: m.id, preset: store.selectedPreset)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(!m.ready || engine.managedRunning)
+
+                        Menu {
+                            if m.ready && !engine.managedRunning {
+                                Button(action: {
+                                    engine.startEngine(modelId: m.id, preset: store.selectedPreset)
+                                }) {
+                                    Label(L10n.start, systemImage: "play.fill")
+                                }
+                            }
+                            Button(action: {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: m.path)])
+                            }) {
+                                Label(L10n.revealInFinder, systemImage: "folder")
+                            }
+                            Button(action: {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(m.id, forType: .string)
+                            }) {
+                                Label(L10n.t("Copy Model ID", "Copiar ID del modelo"), systemImage: "doc.on.doc")
+                            }
+                            Divider()
+                            Button(role: .destructive, action: {
+                                modelToDelete = m
+                            }) {
+                                Label(L10n.t("Delete Model…", "Eliminar modelo…"), systemImage: "trash")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.system(size: 14.5))
+                                .foregroundStyle(DMTheme.textSecondary)
+                                .frame(width: 26, height: 26)
+                                .contentShape(Rectangle())
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .help(L10n.t("Model options", "Opciones del modelo"))
                     }
-                    .font(DMFont.demi(12))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .foregroundStyle(m.ready ? Color.black.opacity(0.92) : DMTheme.textMuted)
-                    .background(m.ready ? AnyShapeStyle(DMTheme.brandGradient) : AnyShapeStyle(DMTheme.elevated), in: RoundedRectangle(cornerRadius: 7))
-                    .buttonStyle(.plain)
-                    .disabled(!m.ready || engine.managedRunning)
                 }
             }
         }
@@ -2640,6 +3047,51 @@ private struct SettingsWorkspaceView: View {
                         .font(DMFont.mono(11.5))
                         .foregroundStyle(engine.memoryPressure == "nominal" ? DMTheme.success : DMTheme.warning)
                 }
+            }
+        }
+    }
+
+    private var skillsSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                settingsSectionHeading(L10n.t("Installed Skills", "Skills instaladas"))
+                Spacer()
+                Button(action: { store.skillManager.reloadSkills() }) {
+                    Label(L10n.t("Reload", "Recargar"), systemImage: "arrow.clockwise")
+                        .font(DMFont.medium(11.5))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            ForEach(store.skillManager.skills) { sk in
+                let pinned = store.pinnedSkillIds.contains(sk.id)
+                settingsRow(
+                    title: "\(sk.name) · \(sk.source)",
+                    description: sk.description.isEmpty ? sk.directoryPath : sk.description
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { pinned },
+                        set: { on in
+                            if on { store.pinnedSkillIds.insert(sk.id) }
+                            else { store.pinnedSkillIds.remove(sk.id) }
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(DMTheme.accentOrange)
+                }
+            }
+
+            settingsRow(
+                title: L10n.t("Global Skills Folder", "Carpeta global de skills"),
+                description: SkillManager.globalSkillsDir.path
+            ) {
+                Button(L10n.openInFinder) {
+                    NSWorkspace.shared.open(SkillManager.globalSkillsDir)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
         }
     }
@@ -2712,6 +3164,18 @@ private struct SettingsWorkspaceView: View {
                 description: L10n.t("Enables expandable reasoning traces before responses.", "Activa el bloque desplegable de razonamiento antes de responder.")
             ) {
                 Toggle("", isOn: $store.enableThinking).labelsHidden().toggleStyle(.switch).tint(DMTheme.accentBlue)
+            }
+
+            settingsRow(
+                title: L10n.t("Welcome Guide & Model Setup", "Guía inicial y modelos"),
+                description: L10n.t("Re-open the first-boot splash screen to review capabilities or download Splash models.", "Vuelve a abrir la pantalla inicial para ver funciones o descargar modelos de Splash.")
+            ) {
+                Button(L10n.t("Show Guide", "Abrir guía")) {
+                    UserDefaults.standard.set(false, forKey: "dm_completed_onboarding")
+                    store.showSettings = false
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
         }
     }
@@ -3237,7 +3701,7 @@ private struct ApprovalCardView: View {
     }
 }
 
-private struct TagPill: View {
+struct TagPill: View {
     let text: String
     let color: Color
 
