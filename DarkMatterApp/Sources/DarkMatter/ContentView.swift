@@ -56,9 +56,23 @@ struct ContentView: View {
                     }
                     .zIndex(10)
 
-                    ChatMainView(store: store, engine: store.engine, draft: $draft, composerFocused: $composerFocused)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if store.showInspector {
+                    Group {
+                        switch store.sidebarSection {
+                        case .chat:
+                            ChatMainView(store: store, engine: store.engine, draft: $draft, composerFocused: $composerFocused)
+                        case .performance:
+                            PerformanceWorkspaceView(store: store, engine: store.engine)
+                        case .documents:
+                            DocumentsWorkspaceView(store: store)
+                        case .workspace:
+                            WorkspaceBrowserView(store: store)
+                        case .classes:
+                            ClassWorkspaceView(store: store)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if store.showInspector && store.sidebarSection == .chat {
                         CollapsibleRightPanel(store: store, engine: store.engine)
                             .frame(width: 328)
                             .overlay(alignment: .leading) {
@@ -100,6 +114,14 @@ struct ContentView: View {
             FreefallSheetView(store: store, engine: store.engine, freefall: store.freefall)
                 .preferredColorScheme(preferredScheme)
         }
+        .sheet(isPresented: $store.showNewClassSheet) {
+            NewClassSheetView(store: store)
+                .preferredColorScheme(preferredScheme)
+        }
+        .sheet(isPresented: $store.showDriveSetupSheet) {
+            DriveSetupSheetView(store: store)
+                .preferredColorScheme(preferredScheme)
+        }
     }
 
     private var dividerLine: some View {
@@ -113,6 +135,8 @@ private struct ChatSidebarView: View {
     @ObservedObject var store: AgentStore
     @ObservedObject var engine: EngineManager
     @Binding var showProfileMenu: Bool
+    @State private var workspaceExpanded: Bool = true
+    @State private var classesExpanded: Bool = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -128,29 +152,270 @@ private struct ChatSidebarView: View {
             .padding(.top, 38)
             .padding(.bottom, 12)
 
-            // New Chat row (flat ChatGPT style)
-            Button(action: { store.newChat() }) {
-                HStack(spacing: 9) {
-                    Image(systemName: "square.and.pencil")
-                        .font(.system(size: 13))
+            // Quick navigation rows (Performance & Documents history, matching reference screenshot)
+            VStack(spacing: 2) {
+                SidebarNavRow(
+                    icon: "speedometer",
+                    title: L10n.performanceTitle,
+                    badgeText: store.lastTokPerSec > 0 ? String(format: "%.0f t/s", store.lastTokPerSec) : nil,
+                    isActive: store.sidebarSection == .performance
+                ) {
+                    store.sidebarSection = .performance
+                }
+
+                SidebarNavRow(
+                    icon: "doc.richtext",
+                    title: L10n.documentsTitle,
+                    badgeText: store.documentHistory.isEmpty ? nil : "\(store.documentHistory.count)",
+                    isActive: store.sidebarSection == .documents
+                ) {
+                    store.scanWorkspaceDocuments()
+                    store.sidebarSection = .documents
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 10)
+
+            // Collapsible CLASSES folders section (dedicated folder per class: PDF / PPTX / DOCX)
+            VStack(alignment: .leading, spacing: 2) {
+                Button(action: {
+                    withAnimation(.easeInOut(duration: 0.14)) { classesExpanded.toggle() }
+                }) {
+                    HStack(spacing: 6) {
+                        Text(L10n.classesSection)
+                            .font(DMFont.demi(10))
+                            .tracking(0.8)
+                            .foregroundStyle(DMTheme.textMuted)
+                        Spacer()
+                        Image(systemName: classesExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(DMTheme.textMuted)
+                            .frame(width: 18, height: 18)
+                            .background(DMTheme.overlayTint, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if classesExpanded {
+                    ForEach(store.classes) { cls in
+                        let isClassSelected = store.sidebarSection == .classes && store.selectedClassId == cls.id
+                        let isSelectedRoot = isClassSelected && store.selectedClassSubfolder.isEmpty
+                        let isAttached = store.activeClassId == cls.id
+                        let topFolders = cls.subfolders.filter { !$0.contains("/") }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Button(action: {
+                                store.selectedClassId = cls.id
+                                store.selectedClassSubfolder = ""
+                                store.sidebarSection = .classes
+                            }) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: isClassSelected ? "book.closed.fill" : "book.closed")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Color(hex: cls.colorHex))
+                                    Text(cls.name)
+                                        .font(isSelectedRoot ? DMFont.medium(12.5) : DMFont.regular(12.5))
+                                        .foregroundStyle(isSelectedRoot ? DMTheme.textPrimary : DMTheme.textSecondary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if isAttached {
+                                        Circle()
+                                            .fill(Color(hex: cls.colorHex))
+                                            .frame(width: 5.5, height: 5.5)
+                                    }
+                                    if !cls.materials.isEmpty {
+                                        Text("\(cls.materials.count)")
+                                            .font(DMFont.mono(10))
+                                            .foregroundStyle(DMTheme.textMuted)
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5.5)
+                                .background(
+                                    isSelectedRoot ? DMTheme.elevated : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                )
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(L10n.newFolder) {
+                                    store.selectedClassId = cls.id
+                                    store.selectedClassSubfolder = ""
+                                    store.sidebarSection = .classes
+                                }
+                                Button(L10n.chatWithClass) { store.startChatWithClass(cls) }
+                                Button(L10n.revealInFinder) { store.revealClassFolder(cls) }
+                                Button(L10n.deleteClass, role: .destructive) { store.deleteClass(cls) }
+                            }
+
+                            if !topFolders.isEmpty && isClassSelected {
+                                ForEach(topFolders, id: \.self) { sf in
+                                    let sfActive = store.selectedClassSubfolder == sf || store.selectedClassSubfolder.hasPrefix(sf + "/")
+                                    Button(action: {
+                                        store.selectedClassId = cls.id
+                                        store.selectedClassSubfolder = sf
+                                        store.sidebarSection = .classes
+                                    }) {
+                                        HStack(spacing: 7) {
+                                            Image(systemName: sfActive ? "folder.fill" : "folder")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(sfActive ? Color(hex: cls.colorHex) : DMTheme.textMuted)
+                                            Text(sf)
+                                                .font(sfActive ? DMFont.medium(12) : DMFont.regular(12))
+                                                .foregroundStyle(sfActive ? DMTheme.textPrimary : DMTheme.textSecondary)
+                                                .lineLimit(1)
+                                            Spacer()
+                                        }
+                                        .padding(.leading, 26)
+                                        .padding(.trailing, 10)
+                                        .padding(.vertical, 4)
+                                        .background(
+                                            sfActive ? DMTheme.elevated : Color.clear,
+                                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        )
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
+                    Button(action: { store.showNewClassSheet = true }) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(DMTheme.textMuted)
+                                .frame(width: 15)
+                            Text(L10n.newClass)
+                                .font(DMFont.regular(12))
+                                .foregroundStyle(DMTheme.textMuted)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4.5)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 10)
+
+            // Collapsible WORKSPACE folders section (matching reference screenshot)
+            VStack(alignment: .leading, spacing: 2) {
+                Button(action: {
+                    withAnimation(.easeInOut(duration: 0.14)) { workspaceExpanded.toggle() }
+                }) {
+                    HStack(spacing: 6) {
+                        Text(L10n.workspaceSection)
+                            .font(DMFont.demi(10))
+                            .tracking(0.8)
+                            .foregroundStyle(DMTheme.textMuted)
+                        Spacer()
+                        Image(systemName: workspaceExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(DMTheme.textMuted)
+                            .frame(width: 18, height: 18)
+                            .background(DMTheme.overlayTint, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if workspaceExpanded {
+                    ForEach(store.recentWorkspaces.prefix(4), id: \.path) { url in
+                        let isCurrent = url.resolvingSymlinksInPath().path == store.workspaceURL.resolvingSymlinksInPath().path
+                        let isHighlighted = isCurrent && store.sidebarSection == .workspace
+                        Button(action: { store.switchWorkspace(to: url, openBrowser: true) }) {
+                            HStack(spacing: 8) {
+                                Image(systemName: isCurrent ? "folder.fill" : "folder")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(isCurrent ? DMTheme.accentOrange : DMTheme.textSecondary)
+                                Text(url.lastPathComponent)
+                                    .font((isCurrent || isHighlighted) ? DMFont.medium(12.5) : DMFont.regular(12.5))
+                                    .foregroundStyle((isCurrent || isHighlighted) ? DMTheme.textPrimary : DMTheme.textSecondary)
+                                    .lineLimit(1)
+                                Spacer()
+                                if isCurrent {
+                                    Circle()
+                                        .fill(isHighlighted ? DMTheme.accentOrange : DMTheme.accentBlue)
+                                        .frame(width: 5.5, height: 5.5)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5.5)
+                            .background(
+                                isHighlighted ? DMTheme.elevated : (isCurrent ? DMTheme.overlayTint : Color.clear),
+                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(L10n.revealInFinder) { store.revealWorkspace(url) }
+                            if store.recentWorkspaces.count > 1 {
+                                Button(L10n.removeFromList, role: .destructive) { store.removeRecentWorkspace(url) }
+                            }
+                        }
+                    }
+
+                    Button(action: { store.pickWorkspace() }) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(DMTheme.textMuted)
+                                .frame(width: 15)
+                            Text(L10n.openFolder)
+                                .font(DMFont.regular(12))
+                                .foregroundStyle(DMTheme.textMuted)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4.5)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 12)
+
+            // New Chat button (clean rounded bordered button matching reference "+ New work item")
+            Button(action: {
+                store.sidebarSection = .chat
+                store.newChat()
+            }) {
+                HStack(spacing: 7) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(DMTheme.accentOrangeLight)
                     Text(L10n.newChat)
-                        .font(DMFont.medium(13.5))
+                        .font(DMFont.medium(12.5))
                         .foregroundStyle(DMTheme.textPrimary)
                     Spacer()
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 11)
                 .padding(.vertical, 7)
+                .background(DMTheme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DMTheme.borderStrong, lineWidth: 0.8))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 10)
             .padding(.bottom, 14)
 
             // Recents header
             HStack {
                 Text(L10n.recents)
-                    .font(DMFont.medium(11.5))
+                    .font(DMFont.demi(10))
+                    .textCase(.uppercase)
+                    .tracking(0.8)
                     .foregroundStyle(DMTheme.textMuted)
                 Spacer()
             }
@@ -169,7 +434,7 @@ private struct ChatSidebarView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         ForEach(store.conversations) { conv in
-                            let isActive = conv.id == store.currentConvId
+                            let isActive = store.sidebarSection == .chat && conv.id == store.currentConvId
                             HStack(spacing: 8) {
                                 Text(conv.title)
                                     .font(isActive ? DMFont.medium(12.5) : DMFont.regular(12.5))
@@ -184,7 +449,10 @@ private struct ChatSidebarView: View {
                                 in: RoundedRectangle(cornerRadius: 8)
                             )
                             .contentShape(Rectangle())
-                            .onTapGesture { store.loadConversation(conv.id) }
+                            .onTapGesture {
+                                store.sidebarSection = .chat
+                                store.loadConversation(conv.id)
+                            }
                             .contextMenu {
                                 Button(L10n.deleteChat, role: .destructive) {
                                     store.deleteConversation(conv.id)
@@ -274,6 +542,48 @@ private struct ChatSidebarView: View {
     }
 }
 
+private struct SidebarNavRow: View {
+    let icon: String
+    let title: String
+    let badgeText: String?
+    let isActive: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: icon)
+                    .font(.system(size: 13))
+                    .foregroundStyle(isActive ? DMTheme.textPrimary : DMTheme.textSecondary)
+                    .frame(width: 18)
+                Text(title)
+                    .font(isActive ? DMFont.demi(12.5) : DMFont.medium(12.5))
+                    .foregroundStyle(isActive ? DMTheme.textPrimary : DMTheme.textSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if let badgeText {
+                    Text(badgeText)
+                        .font(DMFont.mono(10.5, weight: isActive ? .semibold : .regular))
+                        .foregroundStyle(isActive ? DMTheme.textPrimary : DMTheme.textMuted)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(DMTheme.overlayTint, in: Capsule())
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6.5)
+            .background(
+                (isActive || hovering) ? DMTheme.elevated.opacity(isActive ? 1 : 0.65) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
 // MARK: - Center Chat View (ChatGPT-clean + Antigravity composer bar)
 
 private struct ChatMainView: View {
@@ -281,45 +591,35 @@ private struct ChatMainView: View {
     @ObservedObject var engine: EngineManager
     @Binding var draft: String
     var composerFocused: FocusState<Bool>.Binding
+    @State private var showAddContext = false
 
     var body: some View {
         VStack(spacing: 0) {
-            // Ultra-minimal top bar (ChatGPT macOS cue: session title + minimal right icons)
+            // Ultra-minimal top bar (no redundant DarkMatter dropdown on empty splash screen)
             HStack(spacing: 10) {
-                Menu {
-                    Button(action: { store.newChat() }) {
-                        Label(L10n.newChat, systemImage: "square.and.pencil")
-                    }
-                    if store.currentConvId != nil {
-                        Button(role: .destructive, action: {
-                            if let id = store.currentConvId { store.deleteConversation(id) }
-                        }) {
-                            Label(L10n.deleteChat, systemImage: "trash")
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(store.messages.isEmpty ? "DarkMatter" : store.currentConvTitle)
-                            .font(DMFont.demi(14))
-                            .foregroundStyle(DMTheme.textPrimary)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(DMTheme.textMuted)
-                    }
+                if !store.messages.isEmpty {
+                    Text(store.currentConvTitle)
+                        .font(DMFont.demi(14))
+                        .foregroundStyle(DMTheme.textPrimary)
+                        .lineLimit(1)
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
 
                 Spacer()
 
                 Button(action: { store.showSettings = true }) {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 13))
-                        .foregroundStyle(DMTheme.textSecondary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 13))
+                            .foregroundStyle(DMTheme.textSecondary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                        if store.splashUpdater.updateAvailable {
+                            Circle()
+                                .fill(DMTheme.accentOrange)
+                                .frame(width: 7, height: 7)
+                                .offset(x: -4, y: 4)
+                        }
+                    }
                 }
                 .buttonStyle(.plain)
                 .help("\(L10n.settings) (⌘,)")
@@ -347,16 +647,21 @@ private struct ChatMainView: View {
             .padding(.bottom, 10)
             .background(DMTheme.canvas)
 
+            // Non-intrusive Splash backend update alert strip
+            if store.splashUpdater.shouldShowBanner {
+                SplashUpdateBanner(updater: store.splashUpdater, engine: engine)
+            }
+
             // Messages stream
             ScrollViewReader { proxy in
                 ScrollView {
                     if store.messages.isEmpty {
-                        MinimalWelcomeView { starter in
+                        MinimalWelcomeView(store: store, engine: engine) { starter in
                             draft = starter
                             send()
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.top, 118)
+                        .padding(.top, 112)
                     } else {
                         LazyVStack(alignment: .leading, spacing: 22) {
                             ForEach($store.messages) { $msg in
@@ -398,6 +703,63 @@ private struct ChatMainView: View {
             // Antigravity-style compact composer bubble WITH model picker & permission pill inside
             VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 6) {
+                    if let cls = store.activeClass {
+                        let sub = store.activeClassSubfolder
+                        let scopedCount = sub.isEmpty
+                            ? cls.materials.count
+                            : cls.materials.filter { $0.subfolder == sub || $0.subfolder.hasPrefix(sub + "/") }.count
+                        let labelText = sub.isEmpty ? cls.name : "\(cls.name) › \(sub.replacingOccurrences(of: "/", with: " › "))"
+                        HStack(spacing: 6) {
+                            Image(systemName: sub.isEmpty ? "book.closed.fill" : "folder.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(Color(hex: cls.colorHex))
+                            Text("\(labelText) · \(scopedCount)")
+                                .font(DMFont.medium(11))
+                                .foregroundStyle(DMTheme.textPrimary)
+                                .lineLimit(1)
+                            Button(action: { store.setSkillReference(classId: nil) }) {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(DMTheme.textMuted)
+                            }
+                            .buttonStyle(.plain)
+                            .help(L10n.detachClass)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3.5)
+                        .background(Color(hex: cls.colorHex).opacity(0.13), in: Capsule())
+                        .padding(.horizontal, 4)
+                    }
+
+                    if !store.attachedFiles.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(store.attachedFiles) { att in
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "paperclip")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(DMTheme.accentBlue)
+                                        Text(att.name)
+                                            .font(DMFont.medium(11))
+                                            .foregroundStyle(DMTheme.textPrimary)
+                                            .lineLimit(1)
+                                        Button(action: { store.removeAttachment(att.id) }) {
+                                            Image(systemName: "xmark")
+                                                .font(.system(size: 8.5, weight: .bold))
+                                                .foregroundStyle(DMTheme.textMuted)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 3.5)
+                                    .background(DMTheme.elevated, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(DMTheme.borderStrong))
+                                }
+                            }
+                            .padding(.horizontal, 4)
+                        }
+                    }
+
                     TextField(L10n.askPlaceholder, text: $draft, axis: .vertical)
                         .textFieldStyle(.plain)
                         .font(DMFont.regular(14.5))
@@ -412,15 +774,25 @@ private struct ChatMainView: View {
 
                     // Bottom toolbar inside bubble
                     HStack(spacing: 6) {
-                        Button(action: { store.pickWorkspace() }) {
+                        Button(action: { showAddContext.toggle() }) {
                             Image(systemName: "plus")
                                 .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(DMTheme.textSecondary)
+                                .foregroundStyle(showAddContext ? DMTheme.textPrimary : DMTheme.textSecondary)
                                 .frame(width: 26, height: 26)
-                                .background(DMTheme.elevated.opacity(0.75), in: Circle())
+                                .background(
+                                    showAddContext ? DMTheme.elevated : DMTheme.elevated.opacity(0.75),
+                                    in: Circle()
+                                )
                         }
                         .buttonStyle(.plain)
-                        .help(L10n.attachWorkspace)
+                        .popover(isPresented: $showAddContext, arrowEdge: .top) {
+                            AddContextPopoverView(
+                                store: store,
+                                draft: $draft,
+                                dismiss: { showAddContext = false }
+                            )
+                        }
+                        .help(L10n.addContext)
 
                         // Compact model picker inside the chat bubble
                         Menu {
@@ -521,8 +893,75 @@ private struct ChatMainView: View {
                             .background(DMTheme.overlayTint, in: Capsule())
                         }
                         .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
                         .fixedSize()
                         .help(L10n.effortTitle)
+
+                        // Compact Skill / Folder reference picker inside the chat bubble
+                        Menu {
+                            if store.activeClassId != nil {
+                                Button(role: .destructive, action: { store.setSkillReference(classId: nil) }) {
+                                    Label(L10n.detachClass, systemImage: "xmark.circle")
+                                }
+                                Divider()
+                            }
+                            ForEach(store.classes) { cls in
+                                Menu {
+                                    Button(action: { store.setSkillReference(classId: cls.id, subfolder: "") }) {
+                                        let isExact = store.activeClassId == cls.id && store.activeClassSubfolder.isEmpty
+                                        if isExact {
+                                            Label("\(L10n.skillAllClass) (\(cls.materials.count))", systemImage: "checkmark")
+                                        } else {
+                                            Label("\(L10n.skillAllClass) (\(cls.materials.count))", systemImage: "book.closed")
+                                        }
+                                    }
+                                    if !cls.subfolders.isEmpty {
+                                        Divider()
+                                        ForEach(cls.subfolders, id: \.self) { sf in
+                                            let count = cls.materials.filter { $0.subfolder == sf || $0.subfolder.hasPrefix(sf + "/") }.count
+                                            let isExact = store.activeClassId == cls.id && store.activeClassSubfolder == sf
+                                            Button(action: { store.setSkillReference(classId: cls.id, subfolder: sf) }) {
+                                                let nice = sf.replacingOccurrences(of: "/", with: " › ")
+                                                if isExact {
+                                                    Label("\(nice) (\(count))", systemImage: "checkmark")
+                                                } else {
+                                                    Label("\(nice) (\(count))", systemImage: "folder")
+                                                }
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    Label(cls.name, systemImage: "book.closed.fill")
+                                }
+                            }
+                            Divider()
+                            Button(action: { store.showNewClassSheet = true }) {
+                                Label(L10n.newClass, systemImage: "plus")
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: store.activeClass == nil ? "at" : "folder.fill")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(store.activeClass.map { Color(hex: $0.colorHex) } ?? DMTheme.textMuted)
+                                Text(skillChipLabel)
+                                    .font(DMFont.medium(11.5))
+                                    .foregroundStyle(store.activeClass == nil ? DMTheme.textSecondary : DMTheme.textPrimary)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8, weight: .semibold))
+                                    .foregroundStyle(DMTheme.textMuted)
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(
+                                store.activeClass.map { Color(hex: $0.colorHex).opacity(0.12) } ?? DMTheme.overlayTint,
+                                in: Capsule()
+                            )
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .help(L10n.skillFocus)
 
                         Spacer()
 
@@ -563,7 +1002,7 @@ private struct ChatMainView: View {
                             }
                             .buttonStyle(.plain)
                         } else {
-                            let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.attachedFiles.isEmpty
                             Button(action: send) {
                                 Image(systemName: "arrow.up")
                                     .font(.system(size: 12.5, weight: .bold))
@@ -597,6 +1036,16 @@ private struct ChatMainView: View {
         .background(DMTheme.canvas)
     }
 
+    private var skillChipLabel: String {
+        guard let cls = store.activeClass else {
+            return L10n.t("Folder", "Carpeta")
+        }
+        if !store.activeClassSubfolder.isEmpty {
+            return URL(fileURLWithPath: store.activeClassSubfolder).lastPathComponent
+        }
+        return cls.name
+    }
+
     private var compactDisplayModel: String {
         if engine.managedRunning && !engine.isConnected {
             let loading = L10n.compactModelName(engine.activeManagedModel)
@@ -613,8 +1062,335 @@ private struct ChatMainView: View {
     }
 }
 
+// MARK: - Add Context Popover ("+" button menu matching screenshot)
+
+private struct AddContextPopoverView: View {
+    @ObservedObject var store: AgentStore
+    @Binding var draft: String
+    let dismiss: () -> Void
+
+    @State private var panel: String = "root" // root | folder | mentions | actions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if panel == "root" {
+                Text(L10n.addContext)
+                    .font(DMFont.medium(11.5))
+                    .foregroundStyle(DMTheme.textMuted)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+                    .padding(.bottom, 4)
+
+                popRow(icon: "paperclip", title: L10n.ctxFiles) {
+                    dismiss()
+                    store.pickChatAttachments()
+                }
+                popRow(icon: "folder", title: L10n.ctxFolder, showChevron: true) {
+                    panel = "folder"
+                }
+                popRow(icon: "at", title: L10n.ctxMentions, showChevron: true) {
+                    panel = "mentions"
+                }
+                popRow(icon: "square.and.pencil", title: L10n.ctxActions, showChevron: true) {
+                    panel = "actions"
+                }
+                popRow(
+                    icon: "externaldrive.badge.icloud",
+                    title: L10n.ctxDrive,
+                    trailing: store.isDriveLinked() ? L10n.driveLinked : L10n.ctxSetup,
+                    trailingColor: store.isDriveLinked() ? DMTheme.success : DMTheme.accentBlue
+                ) {
+                    dismiss()
+                    store.showDriveSetupSheet = true
+                }
+            } else if panel == "folder" {
+                backHeader(L10n.ctxFolder)
+                popRow(icon: "folder.badge.plus", title: L10n.attachWorkspace) {
+                    dismiss()
+                    store.pickWorkspace()
+                }
+                if !store.classes.isEmpty {
+                    Rectangle().fill(DMTheme.divider).frame(height: 1).padding(.vertical, 3)
+                    ForEach(store.classes) { cls in
+                        popRow(icon: "book.closed.fill", title: cls.name, iconColor: Color(hex: cls.colorHex)) {
+                            store.setSkillReference(classId: cls.id, subfolder: "")
+                            dismiss()
+                        }
+                        ForEach(cls.subfolders, id: \.self) { sf in
+                            popRow(icon: "folder", title: "  \(sf.replacingOccurrences(of: "/", with: " › "))", iconColor: Color(hex: cls.colorHex)) {
+                                store.setSkillReference(classId: cls.id, subfolder: sf)
+                                dismiss()
+                            }
+                        }
+                    }
+                }
+                Rectangle().fill(DMTheme.divider).frame(height: 1).padding(.vertical, 3)
+                popRow(icon: "plus", title: L10n.newClass) {
+                    dismiss()
+                    store.showNewClassSheet = true
+                }
+            } else if panel == "mentions" {
+                backHeader(L10n.ctxMentions)
+                ForEach(store.classes) { cls in
+                    popRow(icon: "book.closed", title: "@\(cls.name)", iconColor: Color(hex: cls.colorHex)) {
+                        store.setSkillReference(classId: cls.id, subfolder: "")
+                        draft += (draft.isEmpty || draft.hasSuffix(" ") ? "" : " ") + "@\(cls.name) "
+                        dismiss()
+                    }
+                    ForEach(cls.subfolders.prefix(6), id: \.self) { sf in
+                        let short = URL(fileURLWithPath: sf).lastPathComponent
+                        popRow(icon: "folder", title: "  @\(short)", iconColor: Color(hex: cls.colorHex)) {
+                            store.setSkillReference(classId: cls.id, subfolder: sf)
+                            draft += (draft.isEmpty || draft.hasSuffix(" ") ? "" : " ") + "@\(short) "
+                            dismiss()
+                        }
+                    }
+                }
+                ForEach(store.documentHistory.prefix(5)) { doc in
+                    popRow(icon: "doc.text", title: "@\(doc.title)") {
+                        draft += (draft.isEmpty || draft.hasSuffix(" ") ? "" : " ") + "@\(doc.relativePath) "
+                        dismiss()
+                    }
+                }
+                if store.classes.isEmpty && store.documentHistory.isEmpty {
+                    Text(L10n.t("No classes or files yet.", "Sin clases ni archivos aún."))
+                        .font(DMFont.regular(12))
+                        .foregroundStyle(DMTheme.textMuted)
+                        .padding(12)
+                }
+            } else if panel == "actions" {
+                backHeader(L10n.ctxActions)
+                popRow(icon: "text.alignleft", title: L10n.t("Summarize documents", "Resumir documentos")) {
+                    draft = L10n.t("Summarize the key points from the referenced documents with exact page/slide citations.", "Resume los puntos clave de los documentos referenciados citando páginas o slides exactos.")
+                    dismiss()
+                }
+                popRow(icon: "doc.richtext", title: L10n.t("Create PDF report", "Crear reporte PDF")) {
+                    draft = L10n.t("Create a clean PDF report using create_pdf about ", "Crea un reporte PDF limpio usando create_pdf sobre ")
+                    dismiss()
+                }
+                popRow(icon: "globe", title: L10n.t("Search the web", "Buscar en la web")) {
+                    draft = L10n.t("Search the web using web_search for ", "Busca en la web usando web_search sobre ")
+                    dismiss()
+                }
+                popRow(icon: "play.circle", title: "Freefall (Beta)") {
+                    dismiss()
+                    store.showFreefall = true
+                }
+            }
+        }
+        .padding(.bottom, 6)
+        .padding(.horizontal, 4)
+        .frame(width: 248)
+        .background(DMTheme.canvas)
+    }
+
+    private func backHeader(_ title: String) -> some View {
+        Button(action: { panel = "root" }) {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(title)
+                    .font(DMFont.demi(12))
+                Spacer()
+            }
+            .foregroundStyle(DMTheme.textSecondary)
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func popRow(
+        icon: String,
+        title: String,
+        iconColor: Color = DMTheme.textSecondary,
+        showChevron: Bool = false,
+        trailing: String? = nil,
+        trailingColor: Color = DMTheme.accentBlue,
+        action: @escaping () -> Void
+    ) -> some View {
+        AddContextRowView(
+            icon: icon,
+            title: title,
+            iconColor: iconColor,
+            showChevron: showChevron,
+            trailing: trailing,
+            trailingColor: trailingColor,
+            action: action
+        )
+    }
+}
+
+private struct AddContextRowView: View {
+    let icon: String
+    let title: String
+    let iconColor: Color
+    let showChevron: Bool
+    let trailing: String?
+    let trailingColor: Color
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 13.5, weight: .regular))
+                    .foregroundStyle(iconColor)
+                    .frame(width: 18)
+                Text(title)
+                    .font(DMFont.medium(13))
+                    .foregroundStyle(DMTheme.textPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if let trailing {
+                    Text(trailing)
+                        .font(DMFont.demi(12))
+                        .foregroundStyle(trailingColor)
+                } else if showChevron {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(DMTheme.textMuted)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7.5)
+            .background(
+                hovering ? DMTheme.overlayTint : Color.clear,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+// MARK: - Local Drive Setup Sheet (Google Drive / iCloud Drive synced folders)
+
+private struct DriveSetupSheetView: View {
+    @ObservedObject var store: AgentStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let detected = store.detectedLocalDriveFolders()
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Image(systemName: "externaldrive.badge.icloud")
+                    .font(.system(size: 18))
+                    .foregroundStyle(DMTheme.accentBlue)
+                Text(L10n.t("Connect Local Drive", "Conectar Drive local"))
+                    .font(DMFont.bold(16))
+                    .foregroundStyle(DMTheme.textPrimary)
+                Spacer()
+                Button(L10n.done) { dismiss() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(DMTheme.accentBlue)
+                    .controlSize(.small)
+            }
+
+            Text(L10n.t(
+                "DarkMatter works 100% locally. Link a synced Google Drive or iCloud Drive folder on this Mac so local models can search and reference its files with zero cloud tokens.",
+                "DarkMatter funciona 100% local. Vincula tu carpeta sincronizada de Google Drive o iCloud Drive en esta Mac para que los modelos locales lean sus archivos sin tokens en la nube."
+            ))
+            .font(DMFont.regular(12.5))
+            .foregroundStyle(DMTheme.textSecondary)
+
+            if detected.isEmpty {
+                Text(L10n.t("No synced Google Drive or iCloud Drive folders detected automatically. Choose any folder manually.", "No se detectó automáticamente una carpeta de Google Drive o iCloud Drive. Elige cualquier carpeta manualmente."))
+                    .font(DMFont.regular(12))
+                    .foregroundStyle(DMTheme.textMuted)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(detected, id: \.url.path) { item in
+                        let linked = store.recentWorkspaces.contains { $0.resolvingSymlinksInPath().path == item.url.resolvingSymlinksInPath().path }
+                        HStack {
+                            Image(systemName: "folder.fill")
+                                .foregroundStyle(DMTheme.accentBlue)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.label)
+                                    .font(DMFont.demi(13))
+                                    .foregroundStyle(DMTheme.textPrimary)
+                                Text(item.url.path)
+                                    .font(DMFont.mono(10))
+                                    .foregroundStyle(DMTheme.textMuted)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer()
+                            Button(linked ? L10n.driveLinked : L10n.connect) {
+                                store.switchWorkspace(to: item.url, openBrowser: true)
+                                dismiss()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(linked ? DMTheme.success : DMTheme.accentBlue)
+                            .controlSize(.small)
+                        }
+                        .padding(11)
+                        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DMTheme.border))
+                    }
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button(L10n.attachWorkspace) {
+                    dismiss()
+                    store.pickWorkspace()
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(22)
+        .frame(width: 480)
+        .background(DMTheme.canvas)
+    }
+}
+
 private struct MinimalWelcomeView: View {
+    @ObservedObject var store: AgentStore
+    @ObservedObject var engine: EngineManager
     let onSelect: (String) -> Void
+
+    private var activeModelId: String {
+        if !store.selectedModel.isEmpty { return store.selectedModel }
+        if let first = engine.liveModels.first { return first.id }
+        return ""
+    }
+
+    private var liveModel: LiveModelInfo? {
+        engine.liveModels.first { $0.id == activeModelId } ?? engine.liveModels.first
+    }
+
+    private var supportsReasoning: Bool {
+        if let live = liveModel {
+            if live.reasoning { return true }
+        }
+        let lower = activeModelId.lowercased()
+        if lower.isEmpty { return store.enableThinking }
+        return lower.contains("inkling") || lower.contains("qwen4") || lower.contains("qwen3") || lower.contains("r1") || lower.contains("think")
+    }
+
+    private var supportsVision: Bool {
+        if let live = liveModel {
+            return live.vision
+        }
+        let lower = activeModelId.lowercased()
+        return lower.contains("vl") || lower.contains("vision") || lower.contains("qwen4-35b")
+    }
+
+    private var contextBadge: String? {
+        if let len = liveModel?.maxModelLen, len > 0 {
+            return len >= 1000 ? "\(len / 1000)K" : "\(len)"
+        }
+        return nil
+    }
 
     var body: some View {
         let starters = [
@@ -624,13 +1400,36 @@ private struct MinimalWelcomeView: View {
             (L10n.starterPlan, L10n.starterPlanPrompt)
         ]
 
-        VStack(spacing: 18) {
+        VStack(spacing: 16) {
             DarkMatterLogoBadge(size: 54)
                 .shadow(color: DMTheme.accentOrange.opacity(0.26), radius: 22)
 
             Text(L10n.welcomeTitle)
                 .font(DMFont.medium(28))
                 .foregroundStyle(DMTheme.textPrimary)
+
+            // Minimalist dynamic capability icons matching the active/selected model
+            HStack(spacing: 14) {
+                capabilityIcon("brain", label: L10n.t("Reasoning", "Razonamiento"), active: supportsReasoning, color: DMTheme.accentOrange)
+                capabilityIcon("eye", label: L10n.t("Vision", "Visión"), active: supportsVision, color: DMTheme.accentBlue)
+                capabilityIcon("globe", label: L10n.t("Web", "Web"), active: store.enableWeb, color: DMTheme.accentBlue)
+                capabilityIcon("doc.text", label: L10n.t("Files & PDF", "Archivos y PDF"), active: store.enableFiles, color: DMTheme.accentOrangeLight)
+                capabilityIcon("terminal", label: L10n.t("Shell", "Shell"), active: store.enableShell, color: DMTheme.success)
+                if let ctx = contextBadge {
+                    HStack(spacing: 4) {
+                        Image(systemName: "text.alignleft")
+                            .font(.system(size: 10.5))
+                        Text(ctx)
+                            .font(DMFont.mono(10.5, weight: .medium))
+                    }
+                    .foregroundStyle(DMTheme.textMuted)
+                    .help(L10n.t("Context window: \(ctx) tokens", "Ventana de contexto: \(ctx) tokens"))
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background(DMTheme.surface.opacity(0.7), in: Capsule())
+            .overlay(Capsule().strokeBorder(DMTheme.border))
 
             HStack(spacing: 8) {
                 ForEach(starters, id: \.0) { item in
@@ -649,6 +1448,18 @@ private struct MinimalWelcomeView: View {
             .padding(.top, 4)
         }
         .padding(.horizontal, 24)
+    }
+
+    private func capabilityIcon(_ symbol: String, label: String, active: Bool, color: Color) -> some View {
+        HStack(spacing: 4.5) {
+            Image(systemName: symbol)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(active ? color : DMTheme.textMuted.opacity(0.4))
+            Text(label)
+                .font(DMFont.regular(11))
+                .foregroundStyle(active ? DMTheme.textSecondary : DMTheme.textMuted.opacity(0.45))
+        }
+        .help(active ? "\(label) ✓" : L10n.t("\(label) (not supported by current model)", "\(label) (no disponible en el modelo actual)"))
     }
 }
 
@@ -1027,7 +1838,6 @@ private struct CollapsibleRightPanel: View {
     @ObservedObject var store: AgentStore
     @ObservedObject var engine: EngineManager
 
-    @State private var openMetrics = true
     @State private var openPlan = false
     @State private var openExplorer = true
     @State private var openEditor = false
@@ -1057,39 +1867,6 @@ private struct CollapsibleRightPanel: View {
 
             ScrollView {
                 VStack(spacing: 8) {
-                    CollapsibleSection(title: L10n.livePerformance, icon: "speedometer", isExpanded: $openMetrics) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(store.latestMetrics)
-                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(engine.isConnected ? DMTheme.accentBlue : DMTheme.textMuted)
-                                Spacer()
-                            }
-                            if let hit = engine.cacheHitRate {
-                                HStack {
-                                    Text("Prefix Cache")
-                                        .font(DMFont.regular(11))
-                                        .foregroundStyle(DMTheme.textMuted)
-                                    Spacer()
-                                    Text(String(format: "%.0f%%", hit * 100))
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(DMTheme.accentOrangeLight)
-                                }
-                            }
-                            if !engine.memoryPressure.isEmpty {
-                                HStack {
-                                    Text(L10n.memory)
-                                        .font(DMFont.regular(11))
-                                        .foregroundStyle(DMTheme.textMuted)
-                                    Spacer()
-                                    Text(engine.memoryPressure)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(engine.memoryPressure == "nominal" ? DMTheme.success : DMTheme.warning)
-                                }
-                            }
-                        }
-                    }
-
                     if !store.planSteps.isEmpty {
                         CollapsibleSection(
                             title: "\(L10n.activePlan) (\(store.planSteps.filter { $0.status == "done" }.count)/\(store.planSteps.count))",
@@ -1328,12 +2105,23 @@ private struct SidebarContextCard: View {
             VStack(spacing: 2) {
                 ContextMenuRow(
                     icon: "speedometer",
-                    title: L10n.livePerformance,
-                    trailingText: nil,
+                    title: L10n.performanceTitle,
+                    trailingText: store.lastTokPerSec > 0 ? String(format: "%.0f t/s", store.lastTokPerSec) : nil,
                     showChevron: true
                 ) {
                     dismissMenu()
-                    withAnimation(.easeInOut(duration: 0.16)) { store.showInspector = true }
+                    store.sidebarSection = .performance
+                }
+
+                ContextMenuRow(
+                    icon: "doc.richtext",
+                    title: L10n.documentsTitle,
+                    trailingText: store.documentHistory.isEmpty ? nil : "\(store.documentHistory.count)",
+                    showChevron: true
+                ) {
+                    dismissMenu()
+                    store.scanWorkspaceDocuments()
+                    store.sidebarSection = .documents
                 }
 
                 ContextMenuRow(
@@ -1728,6 +2516,10 @@ private struct SettingsWorkspaceView: View {
 
     private var engineSection: some View {
         VStack(alignment: .leading, spacing: 0) {
+            settingsSectionHeading(L10n.splashUpdates)
+
+            SplashUpdatesSettingsBlock(updater: store.splashUpdater, engine: engine)
+
             settingsSectionHeading(L10n.splashEndpoint)
 
             settingsRow(
@@ -2063,58 +2855,283 @@ private struct MarkdownBlockView: View {
     let text: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
-                if seg.isCode {
-                    CodeBlockView(lang: seg.lang, code: seg.content)
-                } else {
-                    if let attr = try? AttributedString(markdown: seg.content, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-                        Text(attr)
-                            .font(DMFont.regular(14.5))
-                            .foregroundStyle(DMTheme.textPrimary)
-                            .lineSpacing(5)
-                            .textSelection(.enabled)
-                            .tint(DMTheme.accentBlue)
-                    } else {
-                        Text(seg.content)
-                            .font(DMFont.regular(14.5))
-                            .foregroundStyle(DMTheme.textPrimary)
-                            .textSelection(.enabled)
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .heading(let level, let content):
+                    let size: CGFloat = level == 1 ? 21 : (level == 2 ? 17.5 : (level == 3 ? 15.5 : 14.5))
+                    let font = level <= 2 ? DMFont.bold(size) : DMFont.demi(size)
+                    inlineText(content, font: font, color: DMTheme.textPrimary)
+                        .padding(.top, level <= 2 ? 10 : 6)
+                        .padding(.bottom, 1)
+
+                case .divider:
+                    Rectangle()
+                        .fill(DMTheme.divider)
+                        .frame(height: 1)
+                        .padding(.vertical, 6)
+
+                case .bullet(let indent, let content):
+                    HStack(alignment: .top, spacing: 8) {
+                        Circle()
+                            .fill(indent == 0 ? DMTheme.textSecondary : DMTheme.textMuted)
+                            .frame(width: indent == 0 ? 5 : 4, height: indent == 0 ? 5 : 4)
+                            .padding(.top, 8)
+                        inlineText(content, font: DMFont.regular(14.5), color: DMTheme.textPrimary)
+                            .lineSpacing(4.5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .padding(.leading, CGFloat(indent) * 16 + 4)
+
+                case .numbered(let indent, let number, let content):
+                    HStack(alignment: .top, spacing: 7) {
+                        Text("\(number).")
+                            .font(DMFont.medium(14))
+                            .foregroundStyle(DMTheme.textSecondary)
+                            .frame(minWidth: 20, alignment: .trailing)
+                        inlineText(content, font: DMFont.regular(14.5), color: DMTheme.textPrimary)
+                            .lineSpacing(4.5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.leading, CGFloat(indent) * 16)
+
+                case .quote(let content):
+                    HStack(spacing: 0) {
+                        Rectangle()
+                            .fill(DMTheme.brandGradient)
+                            .frame(width: 3)
+                        inlineText(content, font: DMFont.regular(14), color: DMTheme.textSecondary)
+                            .lineSpacing(4.5)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .background(DMTheme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(.vertical, 2)
+
+                case .code(let lang, let code):
+                    CodeBlockView(lang: lang, code: code)
+                        .padding(.vertical, 4)
+
+                case .table(let headers, let rows):
+                    MarkdownTableView(headers: headers, rows: rows)
+                        .padding(.vertical, 4)
+
+                case .paragraph(let content):
+                    inlineText(content, font: DMFont.regular(14.5), color: DMTheme.textPrimary)
+                        .lineSpacing(5)
                 }
             }
         }
     }
 
-    private struct Seg { let isCode: Bool; let lang: String; let content: String }
+    private func inlineText(_ raw: String, font: Font, color: Color) -> some View {
+        let content = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let attr = try? AttributedString(markdown: content, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+            return Text(attr)
+                .font(font)
+                .foregroundStyle(color)
+                .textSelection(.enabled)
+                .tint(DMTheme.accentBlue)
+        }
+        return Text(content)
+            .font(font)
+            .foregroundStyle(color)
+            .textSelection(.enabled)
+            .tint(DMTheme.accentBlue)
+    }
 
-    private var segments: [Seg] {
-        var result: [Seg] = []
+    private enum Block {
+        case heading(Int, String)
+        case divider
+        case bullet(Int, String)
+        case numbered(Int, String, String)
+        case quote(String)
+        case code(String, String)
+        case table([String], [[String]])
+        case paragraph(String)
+    }
+
+    private var blocks: [Block] {
+        var result: [Block] = []
         let lines = text.components(separatedBy: "\n")
-        var buf: [String] = []
-        var inCode = false
-        var lang = ""
-        for line in lines {
-            if line.hasPrefix("```") {
-                if inCode {
-                    result.append(Seg(isCode: true, lang: lang, content: buf.joined(separator: "\n")))
-                    buf = []; inCode = false; lang = ""
-                } else {
-                    if !buf.isEmpty {
-                        result.append(Seg(isCode: false, lang: "", content: buf.joined(separator: "\n")))
-                        buf = []
-                    }
-                    lang = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                    inCode = true
+        var i = 0
+        var paraBuf: [String] = []
+
+        func flushPara() {
+            let joined = paraBuf.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !joined.isEmpty { result.append(.paragraph(joined)) }
+            paraBuf.removeAll()
+        }
+
+        while i < lines.count {
+            let raw = lines[i]
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+
+            // 1. Fenced code block
+            if trimmed.hasPrefix("```") {
+                flushPara()
+                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                var codeLines: [String] = []
+                i += 1
+                while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                    codeLines.append(lines[i])
+                    i += 1
                 }
-            } else {
-                buf.append(line)
+                i += 1
+                result.append(.code(lang, codeLines.joined(separator: "\n")))
+                continue
             }
+
+            // 2. Empty line
+            if trimmed.isEmpty {
+                flushPara()
+                i += 1
+                continue
+            }
+
+            // 3. Horizontal rule (---, ***, ___)
+            if trimmed.range(of: #"^([-*_])(?:\s*\1){2,}$"#, options: .regularExpression) != nil {
+                flushPara()
+                result.append(.divider)
+                i += 1
+                continue
+            }
+
+            // 4. ATX Heading (#, ##, ###, ####, #####, ######)
+            if let hashRange = trimmed.range(of: #"^#{1,6}\s+"#, options: .regularExpression) {
+                flushPara()
+                let level = trimmed[hashRange].filter { $0 == "#" }.count
+                var headingText = String(trimmed[hashRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+                // Strip optional trailing closing hashes (e.g. "## Title ##")
+                if let trailing = headingText.range(of: #"\s+#+$"#, options: .regularExpression) {
+                    headingText = String(headingText[..<trailing.lowerBound])
+                }
+                result.append(.heading(level, headingText))
+                i += 1
+                continue
+            }
+
+            // 5. Blockquote (> ...)
+            if trimmed.hasPrefix(">") {
+                flushPara()
+                var qLines: [String] = []
+                while i < lines.count && lines[i].trimmingCharacters(in: .whitespaces).hasPrefix(">") {
+                    var ql = lines[i].trimmingCharacters(in: .whitespaces)
+                    ql.removeFirst()
+                    qLines.append(ql.trimmingCharacters(in: .whitespaces))
+                    i += 1
+                }
+                result.append(.quote(qLines.joined(separator: "\n")))
+                continue
+            }
+
+            // 6. Markdown table (| h1 | h2 | followed by | --- | --- |)
+            if trimmed.contains("|"), i + 1 < lines.count {
+                let nextTrim = lines[i + 1].trimmingCharacters(in: .whitespaces)
+                if nextTrim.contains("|") && nextTrim.range(of: #"^[\|\s:\-]+$"#, options: .regularExpression) != nil {
+                    flushPara()
+                    let headers = parseTableRow(trimmed)
+                    i += 2
+                    var rows: [[String]] = []
+                    while i < lines.count {
+                        let rt = lines[i].trimmingCharacters(in: .whitespaces)
+                        guard rt.contains("|") && !rt.isEmpty else { break }
+                        rows.append(parseTableRow(rt))
+                        i += 1
+                    }
+                    result.append(.table(headers, rows))
+                    continue
+                }
+            }
+
+            // 7. Bullet list (-, *, •)
+            let leadingSpaces = raw.prefix(while: { $0 == " " }).count
+            let indent = min(3, leadingSpaces / 2)
+            if let bRange = trimmed.range(of: #"^[-*•]\s+"#, options: .regularExpression) {
+                flushPara()
+                let content = String(trimmed[bRange.upperBound...])
+                result.append(.bullet(indent, content))
+                i += 1
+                continue
+            }
+
+            // 8. Numbered list (1. , 2. )
+            if let nRange = trimmed.range(of: #"^\d+\.\s+"#, options: .regularExpression) {
+                flushPara()
+                let prefix = String(trimmed[nRange])
+                let num = prefix.filter(\.isNumber)
+                let content = String(trimmed[nRange.upperBound...])
+                result.append(.numbered(indent, num, content))
+                i += 1
+                continue
+            }
+
+            // 9. Regular paragraph line
+            paraBuf.append(raw)
+            i += 1
         }
-        if !buf.isEmpty {
-            result.append(Seg(isCode: inCode, lang: lang, content: buf.joined(separator: "\n")))
-        }
+        flushPara()
         return result
+    }
+
+    private func parseTableRow(_ line: String) -> [String] {
+        var s = line.trimmingCharacters(in: .whitespaces)
+        if s.hasPrefix("|") { s.removeFirst() }
+        if s.hasSuffix("|") { s.removeLast() }
+        return s.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+}
+
+private struct MarkdownTableView: View {
+    let headers: [String]
+    let rows: [[String]]
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 0) {
+                    ForEach(Array(headers.enumerated()), id: \.offset) { idx, h in
+                        Text((try? AttributedString(markdown: h)) ?? AttributedString(h))
+                            .font(DMFont.demi(12.5))
+                            .foregroundStyle(DMTheme.textPrimary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(minWidth: 110, alignment: .leading)
+                        if idx < headers.count - 1 {
+                            Rectangle().fill(DMTheme.divider).frame(width: 1)
+                        }
+                    }
+                }
+                .background(DMTheme.elevated.opacity(0.65))
+
+                Rectangle().fill(DMTheme.divider).frame(height: 1)
+
+                ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
+                    HStack(spacing: 0) {
+                        ForEach(0..<headers.count, id: \.self) { cIdx in
+                            let val = cIdx < row.count ? row[cIdx] : ""
+                            Text((try? AttributedString(markdown: val)) ?? AttributedString(val))
+                                .font(DMFont.regular(12.5))
+                                .foregroundStyle(DMTheme.textSecondary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .frame(minWidth: 110, alignment: .leading)
+                            if cIdx < headers.count - 1 {
+                                Rectangle().fill(DMTheme.divider).frame(width: 1)
+                            }
+                        }
+                    }
+                    if rIdx < rows.count - 1 {
+                        Rectangle().fill(DMTheme.divider).frame(height: 1)
+                    }
+                }
+            }
+            .background(DMTheme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DMTheme.border))
+        }
     }
 }
 
@@ -2231,5 +3248,138 @@ private struct TagPill: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(color.opacity(0.12), in: Capsule())
+    }
+}
+
+private struct SplashUpdateBanner: View {
+    @ObservedObject var updater: SplashUpdateManager
+    @ObservedObject var engine: EngineManager
+
+    var body: some View {
+        if let rel = updater.latestRelease {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(DMTheme.accentOrange)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(L10n.t("Splash update available: v\(updater.installedVersion) → v\(rel.version)", "Actualización de Splash disponible: v\(updater.installedVersion) → v\(rel.version)"))
+                        .font(DMFont.demi(12))
+                        .foregroundStyle(DMTheme.textPrimary)
+                    if updater.isInstalling && !updater.progressText.isEmpty {
+                        Text(updater.progressText)
+                            .font(DMFont.regular(11))
+                            .foregroundStyle(DMTheme.textMuted)
+                    }
+                }
+                Spacer()
+                if updater.isInstalling {
+                    ProgressView(value: updater.progressFraction)
+                        .frame(width: 90)
+                        .tint(DMTheme.accentOrange)
+                } else {
+                    Button(L10n.releaseNotes) { updater.openReleasePage() }
+                        .font(DMFont.medium(11))
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    Button(L10n.installUpdate) {
+                        Task {
+                            await updater.installLatestUpdate { engine.stopEngine() }
+                        }
+                    }
+                    .font(DMFont.demi(11))
+                    .buttonStyle(.borderedProminent)
+                    .tint(DMTheme.accentOrange)
+                    .controlSize(.mini)
+                    Button(action: { updater.dismissBanner() }) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(DMTheme.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(DMTheme.accentOrange.opacity(0.08))
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(DMTheme.accentOrange.opacity(0.22)).frame(height: 1)
+            }
+        }
+    }
+}
+
+private struct SplashUpdatesSettingsBlock: View {
+    @ObservedObject var updater: SplashUpdateManager
+    @ObservedObject var engine: EngineManager
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text("Splash.app")
+                            .font(DMFont.medium(13.5))
+                            .foregroundStyle(DMTheme.textPrimary)
+                        TagPill(text: "v\(updater.installedVersion)", color: updater.updateAvailable ? DMTheme.accentOrange : DMTheme.success)
+                        if updater.updateAvailable, let latest = updater.latestRelease {
+                            TagPill(text: "→ v\(latest.version)", color: DMTheme.accentBlue)
+                        }
+                    }
+                    Text(updater.isInstalling ? updater.progressText : (updater.lastError ?? (updater.statusMessage.isEmpty ? "github.com/incoai/splash" : updater.statusMessage)))
+                        .font(DMFont.regular(12))
+                        .foregroundStyle(updater.lastError != nil ? DMTheme.danger : DMTheme.textMuted)
+                }
+                Spacer()
+                if updater.isChecking || updater.isInstalling {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button(L10n.checkUpdates) {
+                        Task { await updater.checkForUpdates(silent: false) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    if updater.updateAvailable {
+                        Button(L10n.installUpdate) {
+                            Task { await updater.installLatestUpdate { engine.stopEngine() } }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(DMTheme.accentOrange)
+                        .controlSize(.small)
+                    }
+                }
+            }
+            .padding(.vertical, 14)
+
+            if updater.isInstalling {
+                ProgressView(value: updater.progressFraction)
+                    .tint(DMTheme.accentOrange)
+                    .padding(.bottom, 10)
+            }
+
+            Rectangle().fill(DMTheme.divider).frame(height: 1)
+
+            HStack {
+                Text(L10n.autoCheckUpdates)
+                    .font(DMFont.regular(12.5))
+                    .foregroundStyle(DMTheme.textPrimary)
+                Spacer()
+                Toggle("", isOn: $updater.autoCheck).labelsHidden().toggleStyle(.switch).tint(DMTheme.accentBlue)
+            }
+            .padding(.vertical, 10)
+
+            Rectangle().fill(DMTheme.divider).frame(height: 1)
+
+            HStack {
+                Text(L10n.autoInstallUpdates)
+                    .font(DMFont.regular(12.5))
+                    .foregroundStyle(DMTheme.textPrimary)
+                Spacer()
+                Toggle("", isOn: $updater.autoInstall).labelsHidden().toggleStyle(.switch).tint(DMTheme.accentOrange)
+            }
+            .padding(.vertical, 10)
+
+            Rectangle().fill(DMTheme.divider).frame(height: 1)
+        }
     }
 }

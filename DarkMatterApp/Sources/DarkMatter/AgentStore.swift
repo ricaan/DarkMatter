@@ -2,11 +2,34 @@ import AppKit
 import Foundation
 import SwiftUI
 
+struct ChatAttachment: Identifiable, Equatable {
+    let id = UUID()
+    let name: String
+    let path: String
+    let kind: String
+    let extractedText: String
+    let charCount: Int
+}
+
 @MainActor
 final class AgentStore: ObservableObject {
     @Published var workspaceURL: URL
+    @Published var recentWorkspaces: [URL] = []
+    @Published var classes: [ClassFolder] = []
+    @Published var selectedClassId: String? = nil
+    @Published var selectedClassSubfolder: String = ""
+    @Published var activeClassId: String? = nil
+    @Published var activeClassSubfolder: String = ""
+    @Published var attachedFiles: [ChatAttachment] = []
+    @Published var showNewClassSheet: Bool = false
+    @Published var showDriveSetupSheet: Bool = false
     @Published var fileTree: [FileNode] = []
     @Published var artifacts: [ArtifactItem] = []
+    @Published var documentHistory: [DocumentHistoryItem] = []
+    @Published var performanceRuns: [PerformanceRunRecord] = []
+    @Published var lastTokPerSec: Double = 0
+    @Published var lastTTFTMs: Int = 0
+    @Published var lastTokens: Int = 0
 
     @Published var messages: [UIMessage] = []
     @Published var planSteps: [PlanStep] = []
@@ -31,6 +54,7 @@ final class AgentStore: ObservableObject {
     @Published var latestMetrics: String = "Ready"
     @Published var pendingApproval: PendingApprovalItem? = nil
 
+    @Published var sidebarSection: SidebarSection = .chat
     @Published var showInspector: Bool = false
     @Published var showSettings: Bool = false
     @Published var showFreefall: Bool = false
@@ -43,6 +67,7 @@ final class AgentStore: ObservableObject {
 
     let engine = EngineManager()
     let freefall = FreefallController()
+    let splashUpdater = SplashUpdateManager()
 
     private var apiHistory: [SavedMessage] = []
     private var runTask: Task<Void, Never>? = nil
@@ -51,7 +76,21 @@ final class AgentStore: ObservableObject {
 
     static let stateDir: URL = EngineManager.splashSupportDir.appendingPathComponent("DarkMatter")
     static let convsDir: URL = stateDir.appendingPathComponent("conversations")
+    static let classesRootDir: URL = stateDir.appendingPathComponent("classes")
+    static let classesFile: URL = stateDir.appendingPathComponent("classes.json")
     static let configFile: URL = stateDir.appendingPathComponent("config.json")
+    static let perfFile: URL = stateDir.appendingPathComponent("performance.json")
+    static let docsFile: URL = stateDir.appendingPathComponent("documents.json")
+
+    var activeClass: ClassFolder? {
+        guard let id = activeClassId else { return nil }
+        return classes.first { $0.id == id }
+    }
+
+    var selectedClass: ClassFolder? {
+        guard let id = selectedClassId else { return classes.first }
+        return classes.first { $0.id == id }
+    }
 
     init() {
         let defaultWS = FileManager.default.homeDirectoryForCurrentUser
@@ -62,9 +101,224 @@ final class AgentStore: ObservableObject {
             workspaceURL = FileManager.default.homeDirectoryForCurrentUser
         }
         try? FileManager.default.createDirectory(at: Self.convsDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: Self.classesRootDir, withIntermediateDirectories: true)
         loadConfig()
+        ensureRecentWorkspace(workspaceURL)
+        loadClasses()
+        loadPerformanceRuns()
+        loadDocumentHistory()
         refreshTree()
+        scanWorkspaceDocuments()
         refreshConversations()
+        if selectedModel.isEmpty {
+            let preferred = Self.preferredDefaultModel(shared: engine.sharedModels, live: engine.liveModels)
+            if !preferred.isEmpty {
+                selectedModel = preferred
+            }
+        }
+        if splashUpdater.autoCheck {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                await self?.splashUpdater.checkForUpdates(silent: true) {
+                    Task { @MainActor in
+                        await self?.splashUpdater.installLatestUpdate {
+                            self?.engine.stopEngine()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Class Folders (dedicated folder + local PDF/PPTX/DOCX indexing)
+
+    private func loadClasses() {
+        guard let data = try? Data(contentsOf: Self.classesFile),
+              let decoded = try? JSONDecoder().decode([ClassFolder].self, from: data) else { return }
+        classes = decoded
+        if selectedClassId == nil { selectedClassId = classes.first?.id }
+    }
+
+    private func saveClasses() {
+        if let data = try? JSONEncoder().encode(classes) {
+            try? data.write(to: Self.classesFile)
+        }
+    }
+
+    @discardableResult
+    func createClass(name: String, code: String = "", colorHex: UInt32 = 0xFF8A3D) -> ClassFolder? {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else { return nil }
+        let slugBase = cleanName.lowercased()
+            .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let id = UUID().uuidString.prefix(8).lowercased()
+        let folderName = (slugBase.isEmpty ? "class" : slugBase) + "-" + id
+        let classDir = Self.classesRootDir.appendingPathComponent(folderName)
+        let materialsDir = classDir.appendingPathComponent("materials")
+        let indexDir = classDir.appendingPathComponent("index")
+        try? FileManager.default.createDirectory(at: materialsDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: indexDir, withIntermediateDirectories: true)
+
+        let cls = ClassFolder(
+            id: String(id),
+            name: cleanName,
+            code: code.trimmingCharacters(in: .whitespacesAndNewlines),
+            colorHex: colorHex,
+            folderPath: classDir.path,
+            materials: [],
+            createdAt: Date()
+        )
+        classes.append(cls)
+        selectedClassId = cls.id
+        sidebarSection = .classes
+        saveClasses()
+        return cls
+    }
+
+    func deleteClass(_ cls: ClassFolder) {
+        classes.removeAll { $0.id == cls.id }
+        try? FileManager.default.removeItem(atPath: cls.folderPath)
+        if activeClassId == cls.id { activeClassId = nil }
+        if selectedClassId == cls.id {
+            selectedClassId = classes.first?.id
+            if selectedClassId == nil && sidebarSection == .classes {
+                sidebarSection = .chat
+            }
+        }
+        saveClasses()
+    }
+
+    func createSubfolder(name: String, parent: String, in classId: String) -> String? {
+        guard let idx = classes.firstIndex(where: { $0.id == classId }) else { return nil }
+        let sanitized = name
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: "..", with: "")
+        guard !sanitized.isEmpty else { return nil }
+        let relPath = parent.isEmpty ? sanitized : "\(parent)/\(sanitized)"
+
+        let classDir = URL(fileURLWithPath: classes[idx].folderPath)
+        try? FileManager.default.createDirectory(at: classDir.appendingPathComponent("materials").appendingPathComponent(relPath), withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: classDir.appendingPathComponent("index").appendingPathComponent(relPath), withIntermediateDirectories: true)
+
+        if !classes[idx].subfolders.contains(relPath) {
+            classes[idx].subfolders.append(relPath)
+            classes[idx].subfolders.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        }
+        saveClasses()
+        return relPath
+    }
+
+    func deleteSubfolder(_ subfolder: String, in classId: String) {
+        guard let idx = classes.firstIndex(where: { $0.id == classId }), !subfolder.isEmpty else { return }
+        let prefix = subfolder + "/"
+        let classDir = URL(fileURLWithPath: classes[idx].folderPath)
+        try? FileManager.default.removeItem(at: classDir.appendingPathComponent("materials").appendingPathComponent(subfolder))
+        try? FileManager.default.removeItem(at: classDir.appendingPathComponent("index").appendingPathComponent(subfolder))
+        classes[idx].subfolders.removeAll { $0 == subfolder || $0.hasPrefix(prefix) }
+        classes[idx].materials.removeAll { $0.subfolder == subfolder || $0.subfolder.hasPrefix(prefix) }
+        if selectedClassSubfolder == subfolder || selectedClassSubfolder.hasPrefix(prefix) {
+            selectedClassSubfolder = URL(fileURLWithPath: subfolder).deletingLastPathComponent().path
+            if selectedClassSubfolder == "." || selectedClassSubfolder == "/" {
+                selectedClassSubfolder = ""
+            }
+        }
+        saveClasses()
+    }
+
+    func revealClassFolder(_ cls: ClassFolder, subfolder: String = "") {
+        var matDir = URL(fileURLWithPath: cls.folderPath).appendingPathComponent("materials")
+        if !subfolder.isEmpty {
+            matDir = matDir.appendingPathComponent(subfolder)
+        }
+        NSWorkspace.shared.open(FileManager.default.fileExists(atPath: matDir.path) ? matDir : URL(fileURLWithPath: cls.folderPath))
+    }
+
+    func startChatWithClass(_ cls: ClassFolder, subfolder: String = "") {
+        activeClassId = cls.id
+        activeClassSubfolder = subfolder
+        sidebarSection = .chat
+        newChat()
+    }
+
+    func setSkillReference(classId: String?, subfolder: String = "") {
+        activeClassId = classId
+        activeClassSubfolder = classId == nil ? "" : subfolder
+    }
+
+    func pickFilesForClass(_ classId: String, subfolder: String = "") {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = true
+        panel.prompt = L10n.t("Add to Class", "Agregar a clase")
+        if panel.runModal() == .OK, !panel.urls.isEmpty {
+            addFilesToClass(panel.urls, classId: classId, subfolder: subfolder)
+        }
+    }
+
+    func addFilesToClass(_ urls: [URL], classId: String, subfolder: String = "") {
+        guard let idx = classes.firstIndex(where: { $0.id == classId }) else { return }
+        let cleanSub = subfolder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let classDir = URL(fileURLWithPath: classes[idx].folderPath)
+        var materialsDir = classDir.appendingPathComponent("materials")
+        var indexDir = classDir.appendingPathComponent("index")
+        if !cleanSub.isEmpty {
+            materialsDir = materialsDir.appendingPathComponent(cleanSub)
+            indexDir = indexDir.appendingPathComponent(cleanSub)
+            if !classes[idx].subfolders.contains(cleanSub) {
+                classes[idx].subfolders.append(cleanSub)
+                classes[idx].subfolders.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+            }
+        }
+        try? FileManager.default.createDirectory(at: materialsDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: indexDir, withIntermediateDirectories: true)
+
+        for src in urls {
+            let ext = src.pathExtension.lowercased()
+            guard ClassTextExtractor.supportedExtensions.contains(ext) else { continue }
+            let accessed = src.startAccessingSecurityScopedResource()
+            defer { if accessed { src.stopAccessingSecurityScopedResource() } }
+
+            let filename = src.lastPathComponent
+            let destURL = materialsDir.appendingPathComponent(filename)
+            try? FileManager.default.removeItem(at: destURL)
+            do {
+                try FileManager.default.copyItem(at: src, to: destURL)
+            } catch {
+                continue
+            }
+
+            let extracted = ClassTextExtractor.extract(from: destURL)
+            let indexURL = indexDir.appendingPathComponent("\(filename).txt")
+            try? extracted.text.write(to: indexURL, atomically: true, encoding: .utf8)
+
+            let size = ((try? FileManager.default.attributesOfItem(atPath: destURL.path))?[.size] as? Int64) ?? 0
+            let mat = ClassMaterial(
+                filename: filename,
+                subfolder: cleanSub,
+                storedPath: destURL.path,
+                indexPath: indexURL.path,
+                kind: extracted.kind,
+                sizeBytes: size,
+                unitCount: extracted.unitCount,
+                charCount: extracted.text.count,
+                addedAt: Date()
+            )
+            classes[idx].materials.removeAll { $0.filename == filename && $0.subfolder == cleanSub }
+            classes[idx].materials.insert(mat, at: 0)
+            recordDocument(absPath: destURL.path, kind: mat.kind == "pdf" ? "pdf" : "file", title: mat.displayPath)
+        }
+        saveClasses()
+    }
+
+    func removeMaterial(_ mat: ClassMaterial, from classId: String) {
+        guard let idx = classes.firstIndex(where: { $0.id == classId }) else { return }
+        classes[idx].materials.removeAll { $0.id == mat.id }
+        try? FileManager.default.removeItem(atPath: mat.storedPath)
+        try? FileManager.default.removeItem(atPath: mat.indexPath)
+        saveClasses()
     }
 
     // MARK: - Config & persistence
@@ -75,6 +329,14 @@ final class AgentStore: ObservableObject {
         if let ws = obj["workspace"] as? String, FileManager.default.fileExists(atPath: ws) {
             workspaceURL = URL(fileURLWithPath: ws)
         }
+        if let recents = obj["recent_workspaces"] as? [String] {
+            var seen = Set<String>()
+            recentWorkspaces = recents.compactMap { path in
+                let std = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+                guard FileManager.default.fileExists(atPath: std), seen.insert(std).inserted else { return nil }
+                return URL(fileURLWithPath: std)
+            }
+        }
         if let url = obj["splash_url"] as? String, !url.isEmpty {
             engine.splashURL = url
         }
@@ -82,17 +344,74 @@ final class AgentStore: ObservableObject {
            let parsed = ReasoningLevel(rawValue: rawEffort) {
             reasoningLevel = parsed
         }
+        if let savedModel = obj["selected_model"] as? String, !savedModel.isEmpty {
+            selectedModel = savedModel
+        }
     }
 
     func saveConfig() {
         let obj: [String: Any] = [
             "workspace": workspaceURL.path,
+            "recent_workspaces": recentWorkspaces.map(\.path),
             "splash_url": engine.splashURL,
-            "reasoning_level": reasoningLevel.rawValue
+            "reasoning_level": reasoningLevel.rawValue,
+            "selected_model": selectedModel
         ]
         if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted]) {
             try? data.write(to: Self.configFile)
         }
+    }
+
+    /// Selects Qwen4 -> any Qwen -> first ready model automatically when no model is explicitly selected.
+    nonisolated static func preferredDefaultModel(shared: [SharedModelInfo], live: [LiveModelInfo]) -> String {
+        if let qwen4Live = live.first(where: { $0.id.lowercased().contains("qwen4") }) {
+            return qwen4Live.id
+        }
+        if let qwenLive = live.first(where: { $0.id.lowercased().contains("qwen") }) {
+            return qwenLive.id
+        }
+        if let firstLive = live.first {
+            return firstLive.id
+        }
+        let ready = shared.filter(\.ready)
+        if let qwen4 = ready.first(where: { $0.id.lowercased().contains("qwen4") }) {
+            return qwen4.id
+        }
+        if let qwen = ready.first(where: { $0.id.lowercased().contains("qwen") }) {
+            return qwen.id
+        }
+        return ready.first?.id ?? ""
+    }
+
+    private func ensureRecentWorkspace(_ url: URL) {
+        let resolved = url.resolvingSymlinksInPath()
+        recentWorkspaces.removeAll { $0.resolvingSymlinksInPath().path == resolved.path }
+        recentWorkspaces.insert(resolved, at: 0)
+        if recentWorkspaces.count > 10 {
+            recentWorkspaces = Array(recentWorkspaces.prefix(10))
+        }
+    }
+
+    func switchWorkspace(to url: URL, openBrowser: Bool = true) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        workspaceURL = url.resolvingSymlinksInPath()
+        ensureRecentWorkspace(workspaceURL)
+        saveConfig()
+        refreshTree()
+        scanWorkspaceDocuments()
+        if openBrowser {
+            sidebarSection = .workspace
+        }
+    }
+
+    func removeRecentWorkspace(_ url: URL) {
+        let target = url.resolvingSymlinksInPath().path
+        recentWorkspaces.removeAll { $0.resolvingSymlinksInPath().path == target }
+        saveConfig()
+    }
+
+    func revealWorkspace(_ url: URL) {
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     func pickWorkspace() {
@@ -104,10 +423,177 @@ final class AgentStore: ObservableObject {
         panel.prompt = "Open Workspace"
         panel.directoryURL = workspaceURL
         if panel.runModal() == .OK, let url = panel.url {
-            workspaceURL = url
-            saveConfig()
-            refreshTree()
+            switchWorkspace(to: url)
         }
+    }
+
+    // MARK: - Performance & Document History Persistence
+
+    private func loadPerformanceRuns() {
+        guard let data = try? Data(contentsOf: Self.perfFile),
+              let decoded = try? JSONDecoder().decode([PerformanceRunRecord].self, from: data) else { return }
+        performanceRuns = decoded
+        if let latest = decoded.first {
+            lastTokPerSec = latest.tokPerSec
+            lastTTFTMs = latest.ttftMs
+            lastTokens = latest.tokens
+        }
+    }
+
+    private func savePerformanceRuns() {
+        if let data = try? JSONEncoder().encode(performanceRuns) {
+            try? data.write(to: Self.perfFile)
+        }
+    }
+
+    func recordPerformanceRun(model: String, tokPerSec: Double, ttftMs: Int, tokens: Int, elapsedSecs: Int) {
+        lastTokPerSec = tokPerSec
+        lastTTFTMs = ttftMs
+        lastTokens = tokens
+        let rec = PerformanceRunRecord(
+            timestamp: Date(),
+            model: model,
+            tokPerSec: tokPerSec,
+            ttftMs: ttftMs,
+            tokens: tokens,
+            reasoningEffort: reasoningLevel.rawValue,
+            elapsedSecs: elapsedSecs,
+            cacheHitRate: engine.cacheHitRate
+        )
+        performanceRuns.insert(rec, at: 0)
+        if performanceRuns.count > 60 {
+            performanceRuns = Array(performanceRuns.prefix(60))
+        }
+        savePerformanceRuns()
+    }
+
+    func clearPerformanceRuns() {
+        performanceRuns = []
+        lastTokPerSec = 0
+        lastTTFTMs = 0
+        lastTokens = 0
+        savePerformanceRuns()
+    }
+
+    private func loadDocumentHistory() {
+        guard let data = try? Data(contentsOf: Self.docsFile),
+              let decoded = try? JSONDecoder().decode([DocumentHistoryItem].self, from: data) else { return }
+        documentHistory = decoded
+    }
+
+    private func saveDocumentHistory() {
+        if let data = try? JSONEncoder().encode(documentHistory) {
+            try? data.write(to: Self.docsFile)
+        }
+    }
+
+    func recordDocument(absPath: String, kind: String, title: String? = nil) {
+        let url = URL(fileURLWithPath: absPath)
+        let attrs = try? FileManager.default.attributesOfItem(atPath: absPath)
+        let size = (attrs?[.size] as? Int64) ?? 0
+        let modDate = (attrs?[.modificationDate] as? Date) ?? Date()
+        let wsPath = workspaceURL.resolvingSymlinksInPath().path
+        let stdPath = url.resolvingSymlinksInPath().path
+        let rel = stdPath.hasPrefix(wsPath + "/") ? String(stdPath.dropFirst(wsPath.count + 1)) : url.lastPathComponent
+        let item = DocumentHistoryItem(
+            title: title ?? url.lastPathComponent,
+            path: stdPath,
+            relativePath: rel,
+            workspaceName: workspaceURL.lastPathComponent,
+            kind: kind,
+            sizeBytes: size,
+            createdAt: modDate
+        )
+        documentHistory.removeAll { $0.path == stdPath }
+        documentHistory.insert(item, at: 0)
+        if documentHistory.count > 120 {
+            documentHistory = Array(documentHistory.prefix(120))
+        }
+        saveDocumentHistory()
+    }
+
+    /// Scans the active workspace for PDFs (depth 2) and .darkmatter/artifacts so history is populated immediately.
+    func scanWorkspaceDocuments() {
+        let fm = FileManager.default
+        let ws = workspaceURL.resolvingSymlinksInPath()
+        let existingPaths = Set(documentHistory.map(\.path))
+        var discovered: [DocumentHistoryItem] = []
+
+        // 1. Scan .darkmatter/artifacts
+        let artDir = ws.appendingPathComponent(".darkmatter/artifacts")
+        if let files = try? fm.contentsOfDirectory(at: artDir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey], options: [.skipsHiddenFiles]) {
+            for f in files where f.pathExtension.lowercased() == "md" {
+                let std = f.resolvingSymlinksInPath().path
+                if !existingPaths.contains(std) {
+                    let vals = try? f.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                    let rel = ".darkmatter/artifacts/\(f.lastPathComponent)"
+                    discovered.append(DocumentHistoryItem(
+                        title: f.deletingPathExtension().lastPathComponent,
+                        path: std,
+                        relativePath: rel,
+                        workspaceName: ws.lastPathComponent,
+                        kind: "artifact",
+                        sizeBytes: Int64(vals?.fileSize ?? 0),
+                        createdAt: vals?.contentModificationDate ?? Date()
+                    ))
+                }
+            }
+        }
+
+        // 2. Scan top-level & 1-level-deep PDFs in workspace
+        if let topItems = try? fm.contentsOfDirectory(at: ws, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey], options: [.skipsHiddenFiles]) {
+            for url in topItems {
+                if url.pathExtension.lowercased() == "pdf" {
+                    let std = url.resolvingSymlinksInPath().path
+                    if !existingPaths.contains(std) {
+                        let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                        discovered.append(DocumentHistoryItem(
+                            title: url.lastPathComponent,
+                            path: std,
+                            relativePath: url.lastPathComponent,
+                            workspaceName: ws.lastPathComponent,
+                            kind: "pdf",
+                            sizeBytes: Int64(vals?.fileSize ?? 0),
+                            createdAt: vals?.contentModificationDate ?? Date()
+                        ))
+                    }
+                }
+            }
+        }
+
+        if !discovered.isEmpty {
+            discovered.sort { $0.createdAt > $1.createdAt }
+            documentHistory.append(contentsOf: discovered)
+            documentHistory.sort { $0.createdAt > $1.createdAt }
+            if documentHistory.count > 120 {
+                documentHistory = Array(documentHistory.prefix(120))
+            }
+            saveDocumentHistory()
+        }
+    }
+
+    func openDocumentInApp(_ item: DocumentHistoryItem) {
+        NSWorkspace.shared.open(URL(fileURLWithPath: item.path))
+    }
+
+    func revealDocument(_ item: DocumentHistoryItem) {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
+    }
+
+    func openDocumentInEditor(_ item: DocumentHistoryItem) {
+        openFile(relPath: item.relativePath, renderMarkdown: item.path.lowercased().hasSuffix(".md"))
+        sidebarSection = .chat
+        withAnimation(.easeInOut(duration: 0.16)) { showInspector = true }
+    }
+
+    func removeDocumentEntry(_ item: DocumentHistoryItem) {
+        documentHistory.removeAll { $0.id == item.id }
+        saveDocumentHistory()
+    }
+
+    func clearDocumentHistory() {
+        documentHistory = []
+        saveDocumentHistory()
     }
 
     func refreshTree() {
@@ -324,17 +810,95 @@ final class AgentStore: ObservableObject {
         engine.shutdownSync()
     }
 
+    func pickChatAttachments() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = true
+        panel.prompt = L10n.t("Attach", "Adjuntar")
+        if panel.runModal() == .OK, !panel.urls.isEmpty {
+            for url in panel.urls {
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                let extracted = ClassTextExtractor.extract(from: url)
+                let text = extracted.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let item = ChatAttachment(
+                    name: url.lastPathComponent,
+                    path: url.path,
+                    kind: extracted.kind,
+                    extractedText: text,
+                    charCount: text.count
+                )
+                attachedFiles.removeAll { $0.path == url.path }
+                attachedFiles.append(item)
+            }
+        }
+    }
+
+    func removeAttachment(_ id: UUID) {
+        attachedFiles.removeAll { $0.id == id }
+    }
+
+    func detectedLocalDriveFolders() -> [(label: String, url: URL)] {
+        var found: [(String, URL)] = []
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        let cloudStorage = home.appendingPathComponent("Library/CloudStorage")
+        if let items = try? fm.contentsOfDirectory(at: cloudStorage, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            for u in items where u.lastPathComponent.lowercased().contains("googledrive") || u.lastPathComponent.lowercased().contains("drive") {
+                found.append((u.lastPathComponent, u))
+            }
+        }
+        let iCloud = home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
+        if fm.fileExists(atPath: iCloud.path) {
+            found.append(("iCloud Drive", iCloud))
+        }
+        return found
+    }
+
+    func isDriveLinked() -> Bool {
+        let detected = Set(detectedLocalDriveFolders().map { $0.url.resolvingSymlinksInPath().path })
+        return recentWorkspaces.contains { detected.contains($0.resolvingSymlinksInPath().path) }
+    }
+
     // MARK: - Agent Loop (Streaming OpenAI SSE to Splash)
 
     func sendPrompt(_ rawText: String) {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !isRunning else { return }
+        guard (!text.isEmpty || !attachedFiles.isEmpty), !isRunning else { return }
+
+        let attachments = attachedFiles
+        attachedFiles = []
+
+        let displayPrompt: String
+        if attachments.isEmpty {
+            displayPrompt = text
+        } else {
+            let names = attachments.map { "📎 \($0.name)" }.joined(separator: "  ")
+            displayPrompt = text.isEmpty ? names : "\(names)\n\n\(text)"
+        }
+
+        let modelPrompt: String
+        if attachments.isEmpty {
+            modelPrompt = text
+        } else {
+            var blocks: [String] = []
+            for att in attachments {
+                let snippet = att.extractedText.isEmpty
+                    ? "(No extractable text found in \(att.name))"
+                    : String(att.extractedText.prefix(12_000))
+                blocks.append("--- Attached file: \(att.name) (\(att.kind.uppercased())) ---\n\(snippet)\n--- End of \(att.name) ---")
+            }
+            let header = blocks.joined(separator: "\n\n")
+            modelPrompt = text.isEmpty ? header : "\(header)\n\nUser request:\n\(text)"
+        }
 
         if apiHistory.isEmpty {
-            currentConvTitle = String(text.prefix(44)) + (text.count > 44 ? "…" : "")
+            let titleSrc = text.isEmpty ? (attachments.first?.name ?? "Chat") : text
+            currentConvTitle = String(titleSrc.prefix(44)) + (titleSrc.count > 44 ? "…" : "")
         }
-        apiHistory.append(SavedMessage(role: "user", content: text))
-        messages.append(UIMessage(role: .user, text: text))
+        apiHistory.append(SavedMessage(role: "user", content: modelPrompt))
+        messages.append(UIMessage(role: .user, text: displayPrompt))
 
         allowAllThisTurn = false
         isRunning = true
@@ -357,10 +921,38 @@ final class AgentStore: ObservableObject {
             caps.append("search the live internet (web_search) and fetch pages (fetch_url)")
         }
         let capText = caps.isEmpty ? "chat only" : caps.joined(separator: "; ")
+        var classBlock = ""
+        if let cls = activeClass {
+            let scopedSub = activeClassSubfolder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let relevantMaterials: [ClassMaterial]
+            if scopedSub.isEmpty {
+                relevantMaterials = cls.materials
+            } else {
+                let prefix = scopedSub + "/"
+                relevantMaterials = cls.materials.filter { $0.subfolder == scopedSub || $0.subfolder.hasPrefix(prefix) }
+            }
+            let listing = relevantMaterials.isEmpty
+                ? "(no documents uploaded yet in this scope)"
+                : relevantMaterials.map { "- \($0.displayPath) (\($0.kind.uppercased()), \($0.unitCount) \($0.kind == "pptx" ? "slides" : ($0.kind == "pdf" ? "pages" : "lines")))" }.joined(separator: "\n")
+            let scopeLine = scopedSub.isEmpty
+                ? "Scope: Entire '\(cls.name)' folder"
+                : "Pinned Subfolder Skill: Focus directly on '\(cls.name)/\(scopedSub)' (only pull from other subfolders if explicitly asked)."
+            classBlock = """
+
+            Active Class Context: \(cls.name)\(cls.code.isEmpty ? "" : " (\(cls.code))")
+            \(scopeLine)
+            Dedicated folder: \(cls.folderPath)
+            Uploaded materials in scope:
+            \(listing)
+            When answering questions about this class/folder, ALWAYS call search_class_materials or read_class_material first and cite exact filenames and page/slide numbers.
+            """
+        }
+
         return """
         You are DarkMatter, a native macOS agentic coding & research assistant running locally on Apple Silicon.
         OS: macOS | Workspace: \(workspaceURL.path)
         Mode: \(permissionMode.rawValue) | Capabilities: \(capText)
+        \(classBlock)
 
         Guidelines:
         - For multi-step tasks, call update_plan first and update step statuses as you work.
@@ -386,11 +978,57 @@ final class AgentStore: ObservableObject {
             return
         }
 
+        // Auto-select Qwen (or first ready model) and auto-start Splash if offline on send
+        await engine.probe()
+        if selectedModel.isEmpty {
+            let pick = Self.preferredDefaultModel(shared: engine.sharedModels, live: engine.liveModels)
+            if !pick.isEmpty {
+                selectedModel = pick
+                saveConfig()
+            }
+        }
+        if !engine.isConnected {
+            engine.refreshSharedModels()
+            let targetModel = selectedModel.isEmpty
+                ? Self.preferredDefaultModel(shared: engine.sharedModels, live: engine.liveModels)
+                : selectedModel
+            if !targetModel.isEmpty && engine.runtimeAvailable {
+                selectedModel = targetModel
+                saveConfig()
+                let shortName = L10n.compactModelName(targetModel)
+                if !engine.managedRunning {
+                    statusText = L10n.t("Starting \(shortName)…", "Iniciando \(shortName)…")
+                    engine.startEngine(modelId: targetModel, preset: selectedPreset)
+                } else {
+                    statusText = L10n.t("Waiting for \(shortName)…", "Esperando a \(shortName)…")
+                }
+                let deadline = Date().addingTimeInterval(90)
+                while !engine.isConnected && Date() < deadline && !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    await engine.probe()
+                }
+            }
+        }
+        if Task.isCancelled { return }
+        if !engine.isConnected {
+            appendError(L10n.t(
+                "Could not connect to Splash at \(engine.splashURL). Install Splash.app or start a model from Settings.",
+                "No se pudo conectar con Splash en \(engine.splashURL). Instala Splash.app o inicia un modelo desde Ajustes."
+            ))
+            statusText = "Offline"
+            return
+        }
+        if let firstLive = engine.liveModels.first,
+           selectedModel.isEmpty || !engine.liveModels.contains(where: { $0.id == selectedModel }) {
+            selectedModel = firstLive.id
+        }
+
         let tools = ToolEngine.toolSchemas(
             enableFiles: enableFiles,
             enableShell: enableShell,
             enableWeb: enableWeb,
-            mode: permissionMode
+            mode: permissionMode,
+            hasActiveClass: activeClass != nil
         )
 
         var working: [[String: Any]] = [["role": "system", "content": systemPrompt()]]
@@ -538,6 +1176,16 @@ final class AgentStore: ObservableObject {
             let metric = String(format: "%.1f tok/s · TTFT %dms · %d tok", tokS, ttftMs, tokCount)
             messages[msgIndex].metricsText = metric
             latestMetrics = metric
+            if tokCount > 0 {
+                let modelUsed = selectedModel.isEmpty ? (engine.liveModels.first?.id ?? "local") : selectedModel
+                recordPerformanceRun(
+                    model: modelUsed,
+                    tokPerSec: tokS,
+                    ttftMs: ttftMs,
+                    tokens: tokCount,
+                    elapsedSecs: max(1, Int(now.timeIntervalSince(turnStart)))
+                )
+            }
 
             // Assemble tool calls
             let sortedCalls: [SavedToolCall] = toolChunks.keys.sorted().compactMap { idx in
@@ -615,7 +1263,13 @@ final class AgentStore: ObservableObject {
 
                 statusText = "Running \(call.function.name)…"
                 let tTool = Date()
-                let res = await ToolEngine.execute(name: call.function.name, args: argsObj, workspace: workspaceURL)
+                let res = await ToolEngine.execute(
+                    name: call.function.name,
+                    args: argsObj,
+                    workspace: workspaceURL,
+                    activeClass: activeClass,
+                    activeSubfolder: activeClassSubfolder
+                )
                 let durMs = Int(Date().timeIntervalSince(tTool) * 1000)
 
                 messages[msgIndex].toolCalls[tcIndex].ok = res.ok
@@ -636,13 +1290,23 @@ final class AgentStore: ObservableObject {
                 }
 
                 if let steps = res.planSteps { planSteps = steps }
+                if let pdf = res.pdfPath, !pdf.isEmpty {
+                    recordDocument(absPath: pdf, kind: "pdf")
+                }
                 if let path = res.changedPath {
                     changedPaths.insert(path)
                     changes.removeAll { $0.path == path }
                     changes.insert(FileChangeRecord(id: UUID().uuidString, path: path, kind: res.changeKind ?? "modified", diff: res.diff ?? "", updatedAt: Date()), at: 0)
+                    let abs = workspaceURL.appendingPathComponent(path).path
+                    if res.pdfPath == nil && (res.changeKind == "created" || res.changeKind == "modified") {
+                        let isPDF = path.lowercased().hasSuffix(".pdf")
+                        recordDocument(absPath: abs, kind: isPDF ? "pdf" : "file")
+                    }
                     refreshTree()
                 }
                 if let art = res.artifact {
+                    let abs = workspaceURL.appendingPathComponent(art.path).path
+                    recordDocument(absPath: abs, kind: "artifact", title: art.title)
                     refreshArtifacts()
                     openFile(relPath: art.path, renderMarkdown: true)
                 }

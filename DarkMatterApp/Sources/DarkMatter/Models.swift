@@ -201,6 +201,7 @@ struct LiveModelInfo: Identifiable, Equatable {
     let id: String
     let maxModelLen: Int?
     let vision: Bool
+    var reasoning: Bool = false
 }
 
 struct ConversationSummary: Identifiable, Codable, Equatable {
@@ -228,6 +229,137 @@ struct SavedToolCall: Codable {
     var id: String
     var type: String
     var function: FunctionCall
+}
+
+enum SidebarSection: String, CaseIterable, Identifiable {
+    case chat
+    case performance
+    case documents
+    case workspace
+    case classes
+
+    var id: String { rawValue }
+}
+
+struct ClassMaterial: Identifiable, Codable, Equatable {
+    var id: String = UUID().uuidString
+    var filename: String
+    var subfolder: String      // Relative subfolder inside materials/, e.g. "" or "NLP/Week 1"
+    var storedPath: String     // Inside <classDir>/materials/...
+    var indexPath: String      // Inside <classDir>/index/...
+    var kind: String           // "pdf" | "pptx" | "docx" | "text"
+    var sizeBytes: Int64
+    var unitCount: Int         // pages / slides / lines
+    var charCount: Int
+    var addedAt: Date
+
+    var displayPath: String {
+        subfolder.isEmpty ? filename : "\(subfolder)/\(filename)"
+    }
+
+    init(
+        id: String = UUID().uuidString,
+        filename: String,
+        subfolder: String = "",
+        storedPath: String,
+        indexPath: String,
+        kind: String,
+        sizeBytes: Int64,
+        unitCount: Int,
+        charCount: Int,
+        addedAt: Date
+    ) {
+        self.id = id
+        self.filename = filename
+        self.subfolder = subfolder
+        self.storedPath = storedPath
+        self.indexPath = indexPath
+        self.kind = kind
+        self.sizeBytes = sizeBytes
+        self.unitCount = unitCount
+        self.charCount = charCount
+        self.addedAt = addedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        filename = try c.decode(String.self, forKey: .filename)
+        subfolder = try c.decodeIfPresent(String.self, forKey: .subfolder) ?? ""
+        storedPath = try c.decode(String.self, forKey: .storedPath)
+        indexPath = try c.decode(String.self, forKey: .indexPath)
+        kind = try c.decode(String.self, forKey: .kind)
+        sizeBytes = try c.decode(Int64.self, forKey: .sizeBytes)
+        unitCount = try c.decode(Int.self, forKey: .unitCount)
+        charCount = try c.decode(Int.self, forKey: .charCount)
+        addedAt = try c.decode(Date.self, forKey: .addedAt)
+    }
+}
+
+struct ClassFolder: Identifiable, Codable, Equatable {
+    var id: String = UUID().uuidString
+    var name: String
+    var code: String           // Optional e.g. "BIO-101"
+    var colorHex: UInt32
+    var folderPath: String     // Dedicated directory on disk
+    var subfolders: [String]   // Relative subfolder paths e.g. ["NLP", "NLP/Week 1"]
+    var materials: [ClassMaterial]
+    var createdAt: Date
+
+    init(
+        id: String = UUID().uuidString,
+        name: String,
+        code: String = "",
+        colorHex: UInt32,
+        folderPath: String,
+        subfolders: [String] = [],
+        materials: [ClassMaterial] = [],
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.code = code
+        self.colorHex = colorHex
+        self.folderPath = folderPath
+        self.subfolders = subfolders
+        self.materials = materials
+        self.createdAt = createdAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        name = try c.decode(String.self, forKey: .name)
+        code = try c.decodeIfPresent(String.self, forKey: .code) ?? ""
+        colorHex = try c.decode(UInt32.self, forKey: .colorHex)
+        folderPath = try c.decode(String.self, forKey: .folderPath)
+        subfolders = try c.decodeIfPresent([String].self, forKey: .subfolders) ?? []
+        materials = try c.decodeIfPresent([ClassMaterial].self, forKey: .materials) ?? []
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+    }
+}
+
+struct PerformanceRunRecord: Identifiable, Codable, Equatable {
+    var id: String = UUID().uuidString
+    var timestamp: Date
+    var model: String
+    var tokPerSec: Double
+    var ttftMs: Int
+    var tokens: Int
+    var reasoningEffort: String
+    var elapsedSecs: Int
+    var cacheHitRate: Double?
+}
+
+struct DocumentHistoryItem: Identifiable, Codable, Equatable {
+    var id: String = UUID().uuidString
+    var title: String
+    var path: String          // Absolute path on disk
+    var relativePath: String  // Path relative to workspace if known
+    var workspaceName: String
+    var kind: String          // "pdf" | "artifact" | "file"
+    var sizeBytes: Int64
+    var createdAt: Date
 }
 
 struct ConversationRecord: Codable {

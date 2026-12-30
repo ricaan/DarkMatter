@@ -86,10 +86,12 @@ final class EngineManager: ObservableObject {
             isConnected = true
             liveModels = items.compactMap { m in
                 guard let id = m["id"] as? String else { return nil }
+                let hasReasoning = (m["reasoning"] as? [String: Any]) != nil || (m["reasoning"] as? Bool) == true
                 return LiveModelInfo(
                     id: id,
                     maxModelLen: m["max_model_len"] as? Int,
-                    vision: (m["vision"] as? Bool) ?? false
+                    vision: (m["vision"] as? Bool) ?? false,
+                    reasoning: hasReasoning
                 )
             }
             // Pull live memory pressure & cache hit rate from /status for M4 16GB visibility

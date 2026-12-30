@@ -131,6 +131,77 @@ enum L10n {
     static var sectionApp: String { t("App", "Aplicación") }
     static var changeBtn: String { t("Change", "Cambiar") }
 
+    // Sidebar Workspace, Performance & Documents
+    static var workspaceSection: String { t("WORKSPACE", "WORKSPACES") }
+    static var openFolder: String { t("Open folder…", "Abrir carpeta…") }
+    static var revealInFinder: String { t("Reveal in Finder", "Mostrar en Finder") }
+    static var removeFromList: String { t("Remove from list", "Quitar de la lista") }
+    static var performanceTitle: String { t("Performance", "Rendimiento") }
+    static var performanceSub: String { t("Live inference speed, latency, memory pressure, and recent runs", "Velocidad de inferencia, latencia, memoria e historial reciente") }
+    static var documentsTitle: String { t("Documents", "Documentos") }
+    static var documentsSub: String { t("History of generated PDFs, artifacts, and created workspace files", "Historial de PDFs generados, artefactos y archivos creados") }
+    static var lastSpeed: String { t("Last speed", "Última velocidad") }
+    static var avgSpeed: String { t("Average speed", "Velocidad promedio") }
+    static var lastTTFT: String { t("Last TTFT", "Último TTFT") }
+    static var recentRuns: String { t("Recent runs", "Ejecuciones recientes") }
+    static var noPerfRuns: String { t("No inference runs recorded yet. Send a message to see live tok/s and TTFT metrics here.", "Aún no hay ejecuciones registradas. Envía un mensaje para ver métricas en vivo de tok/s y TTFT.") }
+    static var clearHistory: String { t("Clear", "Limpiar") }
+    static var scanWorkspace: String { t("Scan folder", "Escanear carpeta") }
+    static var searchDocs: String { t("Search documents…", "Buscar documentos…") }
+    static var noDocsYet: String { t("No documents recorded yet. Ask DarkMatter to create a PDF, report, or file.", "Aún no hay documentos registrados. Pídele a DarkMatter crear un PDF, reporte o archivo.") }
+    static var filterAll: String { t("All", "Todos") }
+    static var filterPDF: String { t("PDFs", "PDFs") }
+    static var filterArtifacts: String { t("Artifacts", "Artefactos") }
+    static var filterFiles: String { t("Files", "Archivos") }
+    static var openInEditor: String { t("Editor", "Editor") }
+    static var fileMissing: String { t("Moved or deleted", "Movido o eliminado") }
+    static var newChatHere: String { t("New chat here", "Nuevo chat aquí") }
+    static var searchFiles: String { t("Search files…", "Buscar archivos…") }
+    static var workspaceEmpty: String { t("This folder is empty.", "Esta carpeta está vacía.") }
+    static var workspaceChats: String { t("Chats in this workspace", "Chats en este workspace") }
+    static var openInFinder: String { t("Finder", "Finder") }
+    static var itemsCount: String { t("items", "elementos") }
+
+    // Classes (dedicated class folders + PPT/PDF/Word referencing)
+    static var classesSection: String { t("CLASSES", "CLASES") }
+    static var newClass: String { t("New class…", "Nueva clase…") }
+    static var createClass: String { t("Create class", "Crear clase") }
+    static var classNameLabel: String { t("Class name", "Nombre de la clase") }
+    static var classCodeLabel: String { t("Code (optional)", "Código (opcional)") }
+    static var addClassFiles: String { t("Add files…", "Agregar archivos…") }
+    static var chatWithClass: String { t("Chat with class", "Chatear con esta clase") }
+    static var dropClassFiles: String { t("Drop PDF, PowerPoint (PPTX), Word (DOCX), or notes here", "Arrastra PDF, PowerPoint (PPTX), Word (DOCX) o notas aquí") }
+    static var indexedReady: String { t("Indexed for local AI", "Indexado para IA local") }
+    static var previewText: String { t("Extracted text", "Texto extraído") }
+    static var deleteClass: String { t("Delete class", "Eliminar clase") }
+    static var cancel: String { t("Cancel", "Cancelar") }
+    static var attachClass: String { t("Reference class", "Referenciar clase") }
+    static var detachClass: String { t("Remove class context", "Quitar clase del chat") }
+    static var noClassesYet: String { t("No classes yet", "Sin clases todavía") }
+    static var classMaterialsTitle: String { t("Class materials", "Materiales de la clase") }
+    static var newFolder: String { t("New folder", "Nueva carpeta") }
+    static var folderNameLabel: String { t("Folder name", "Nombre de la carpeta") }
+    static var createFolder: String { t("Create", "Crear") }
+    static var subfoldersTitle: String { t("Folders", "Carpetas") }
+    static var deleteFolder: String { t("Delete folder", "Eliminar carpeta") }
+    static var skillFocus: String { t("Skill / Folder", "Skill / Carpeta") }
+    static var skillNone: String { t("No folder pinned", "Sin carpeta fijada") }
+    static var skillAllClass: String { t("Entire folder", "Toda la carpeta") }
+    static var addContext: String { t("Add Context", "Agregar contexto") }
+    static var ctxFiles: String { t("Files", "Archivos") }
+    static var ctxFolder: String { t("Folder", "Carpeta") }
+    static var ctxMentions: String { t("Mentions", "Menciones") }
+    static var ctxActions: String { t("Actions", "Acciones") }
+    static var ctxDrive: String { t("Drive", "Drive") }
+    static var ctxSetup: String { t("Set up", "Configurar") }
+    static var driveLinked: String { t("Linked", "Conectado") }
+    static var splashUpdates: String { t("Splash Backend Updates", "Actualizaciones de Splash") }
+    static var checkUpdates: String { t("Check now", "Buscar ahora") }
+    static var installUpdate: String { t("Install Update", "Instalar actualización") }
+    static var autoCheckUpdates: String { t("Auto-check on launch", "Buscar al iniciar") }
+    static var autoInstallUpdates: String { t("Auto-install updates", "Instalar automáticamente") }
+    static var releaseNotes: String { t("Release notes", "Notas") }
+
     static func effortLabel(_ level: ReasoningLevel) -> String {
         switch level {
         case .off: return t("Off", "Off")

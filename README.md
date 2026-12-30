@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ricaan/DarkMatter/releases/tag/v2.0.0"><img src="https://img.shields.io/badge/release-v2.0.0-ff6b2c?style=flat-square" alt="Release v2.0.0"></a>
+  <a href="https://github.com/ricaan/DarkMatter/releases/tag/v3.0.0"><img src="https://img.shields.io/badge/release-v3.0.0-ff6b2c?style=flat-square" alt="Release v3.0.0"></a>
   <img src="https://img.shields.io/badge/platform-Apple%20Silicon%20(arm64)-0a0a0d?style=flat-square" alt="Apple Silicon">
   <img src="https://img.shields.io/badge/macOS-15.0%2B-38bdf8?style=flat-square" alt="macOS 15+">
   <img src="https://img.shields.io/badge/license-Apache--2.0-34d399?style=flat-square" alt="Apache-2.0">
@@ -33,6 +33,13 @@
   - **Workspace files:** `list_dir`, `read_file`, `search_files`, `write_file`, `edit_file`, `delete_file` (strictly confined to the active workspace with live unified diffs)
   - **One-step PDF creation:** `create_pdf` renders styled Markdown/HTML PDFs locally via headless Chrome (with macOS `cupsfilter` fallback), plus inline **Open PDF** & **Finder** buttons
   - **Terminal & planning:** `run_command`, `update_plan`, `save_artifact`
+- **Auto-start default local model (`Qwen` first)** — Opening DarkMatter and pressing Enter automatically selects your installed `Qwen4` / `Qwen` model, launches Splash if offline, waits until ready, and replies seamlessly with zero extra clicks.
+- **Classes & Nested Subfolders (`CLASES`)** — Dedicated folders per Master's degree or class with nested subfolders, drag-and-drop uploads (**PDF, PPTX, Word, RTF, MD, TXT, CSV**), 100% local indexing (`PDFKit`, `unzip` XML, `textutil`), and native `search_class_materials` / `read_class_material` tools with page/slide citations.
+- **`@ Folder` Skill & `Add Context` (`+`) menu** — Pin a class or specific subfolder straight from the chatbox; attach files directly, insert `@mentions`, run quick actions, or link a local Google Drive / iCloud Drive folder.
+- **Sidebar `Performance`, `Documents` & `Workspace Browser`** — Live KPI dashboard with persistent `performance.json` history, searchable PDF/artifact history (`documents.json`), and an interactive workspace file/chat browser.
+- **Splash Backend Auto-Updater** — Silently checks `incoai/splash` GitHub Releases, alerts with a subtle top banner & gear dot, verifies `SHA-256` checksums, and safely installs `.dmg` updates with rollback.
+- **Rich native Markdown rendering** — Clean headings (no raw `#` hashes), hairline dividers, nested lists, blockquotes, and tables.
+- **Splash screen model capability icons** — Minimalist dynamic row reflecting Reasoning, Vision, Web, Files/PDF, Shell, and context length for the active model.
 - **Freefall (Beta Integration)** — Optional native Swift computer-use companion inspired by [`walidboulanouar/freefall`](https://github.com/walidboulanouar/freefall) (MIT). Accessible from the sidebar footer's context menu (`Freefall · Beta Integration`) and **Settings → Freefall**. Supports **Dry Run / Guide / Drive** modes powered directly by your local Splash model (`Vision + AX` for multimodal models, `AX` mode for text-only models), strict lazy permissions (zero prompts at startup), and a double-`Esc` kill switch.
 - **Guaranteed clean shutdown** — Automatically terminates any Splash server, Metal worker, tool subprocess, Freefall overlay, mic/speech task, and key monitor when DarkMatter closes so port `8000` is always freed for `Splash.app`.
 - **Compact, non-cluttered thinking controls** — Explicit `reasoning_effort` control (`Off / Min / Low / Med / High / Max`, defaulting to **`Low`** so models like `Inkling-2-Mini` don't overthink simple turns), and all intermediate tool steps in a turn collapse into **one clean expandable row** with live elapsed timer.
@@ -42,7 +49,7 @@ See **[CHANGELOG.md](CHANGELOG.md)** for full release notes.
 
 ## Download & Install (macOS Apple Silicon)
 
-1. Download **`DarkMatter-2.0.0-macOS-arm64.zip`** from **[GitHub Releases](https://github.com/ricaan/DarkMatter/releases/tag/v2.0.0)** (or **[andersslabs.com/apps/darkmatter](https://andersslabs.com/apps/darkmatter/)**).
+1. Download **`DarkMatter-3.0.0-macOS-arm64.zip`** from **[GitHub Releases](https://github.com/ricaan/DarkMatter/releases/tag/v3.0.0)** (or **[andersslabs.com/apps/darkmatter](https://andersslabs.com/apps/darkmatter/)**).
 2. Unzip and drag **`DarkMatter.app`** into `/Applications/`.
 3. Make sure **[Splash.app](https://github.com/incoai/splash)** is installed (DarkMatter auto-connects if Splash is running on `http://127.0.0.1:8000`, or launches Splash's engine directly from Settings / the chat model menu).
 
@@ -52,9 +59,9 @@ See **[CHANGELOG.md](CHANGELOG.md)** for full release notes.
 xattr -dr com.apple.quarantine /Applications/DarkMatter.app
 ```
 
-**SHA-256 (`DarkMatter-2.0.0-macOS-arm64.zip`):**
+**SHA-256 (`DarkMatter-3.0.0-macOS-arm64.zip`):**
 ```text
-2ab622e0f868f5448858da09a81e4aa99f0a49c8cfb112a114ad3d86fedfe3af
+7f7ac95642c85d25796a920571543bca6d018add5d349dfb648fe0e49220a05d
 ```
 
 ## M4 16 GB Benchmark (`Inkling-2-Mini-GGUF:UD-Q2_K_XL`)

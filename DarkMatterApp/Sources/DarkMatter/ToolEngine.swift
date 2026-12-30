@@ -55,6 +55,7 @@ enum ToolEngine {
         switch name {
         case "update_plan": return "plan"
         case "list_dir", "read_file", "search_files": return "files_read"
+        case "list_class_materials", "search_class_materials", "read_class_material": return "class_read"
         case "write_file", "edit_file", "delete_file", "save_artifact", "create_pdf": return "files_write"
         case "run_command": return "shell"
         case "web_search", "fetch_url": return "web"
@@ -72,7 +73,8 @@ enum ToolEngine {
         enableFiles: Bool,
         enableShell: Bool,
         enableWeb: Bool,
-        mode: PermissionMode
+        mode: PermissionMode,
+        hasActiveClass: Bool = false
     ) -> [[String: Any]] {
         let readonly = (mode == .readonly)
         let all: [[String: Any]] = [
@@ -142,7 +144,18 @@ enum ToolEngine {
                 "subtitle": ["type": "string", "description": "Optional subtitle or metadata line."],
                 "page_size": ["type": "string", "enum": ["A4", "Letter"], "description": "Page size (default A4)."],
                 "theme": ["type": "string", "enum": ["light", "dark"], "description": "Visual theme (default light)."]
-            ], required: ["path", "title", "content"])
+            ], required: ["path", "title", "content"]),
+            spec("list_class_materials", "List all PDF, PowerPoint (PPTX), Word (DOCX), and note files inside the active class folder.", [:], required: []),
+            spec("search_class_materials", "Search inside all extracted slides, PDF pages, and Word documents of the active class folder (or pinned subfolder). Returns exact file + page/slide citations.", [
+                "query": ["type": "string", "description": "Keywords or phrase to search for."],
+                "folder": ["type": "string", "description": "Optional subfolder path to restrict search."],
+                "file": ["type": "string", "description": "Optional filename filter."]
+            ], required: ["query"]),
+            spec("read_class_material", "Read extracted text from a specific class document (PDF pages, PPTX slides, Word text, or notes).", [
+                "file": ["type": "string", "description": "Filename (or substring) from list_class_materials."],
+                "start": ["type": "integer", "description": "1-based starting page or slide number (default 1)."],
+                "max_chars": ["type": "integer", "description": "Max chars to return (default 7000, max 14000)."]
+            ], required: ["file"])
         ]
 
         return all.filter { schema in
@@ -150,6 +163,7 @@ enum ToolEngine {
                   let name = fn["name"] as? String else { return false }
             switch classify(name) {
             case "plan": return true
+            case "class_read": return hasActiveClass
             case "files_read": return enableFiles
             case "files_write": return enableFiles && !readonly
             case "shell": return enableShell && !readonly
@@ -208,7 +222,13 @@ enum ToolEngine {
         return full
     }
 
-    static func execute(name: String, args: [String: Any], workspace: URL) async -> ToolExecutionResult {
+    static func execute(
+        name: String,
+        args: [String: Any],
+        workspace: URL,
+        activeClass: ClassFolder? = nil,
+        activeSubfolder: String = ""
+    ) async -> ToolExecutionResult {
         do {
             switch name {
             case "list_dir": return try listDir(args, workspace: workspace)
@@ -223,6 +243,15 @@ enum ToolEngine {
             case "update_plan": return updatePlan(args)
             case "save_artifact": return try saveArtifact(args, workspace: workspace)
             case "create_pdf": return await createPDF(args, workspace: workspace)
+            case "list_class_materials":
+                guard let cls = activeClass else { return err("No active class attached to this chat.") }
+                return ClassToolRunner.listMaterials(cls, defaultSubfolder: activeSubfolder)
+            case "search_class_materials":
+                guard let cls = activeClass else { return err("No active class attached to this chat.") }
+                return ClassToolRunner.searchMaterials(cls, args: args, defaultSubfolder: activeSubfolder)
+            case "read_class_material":
+                guard let cls = activeClass else { return err("No active class attached to this chat.") }
+                return ClassToolRunner.readMaterial(cls, args: args)
             default:
                 return err("Unknown tool: \(name)")
             }

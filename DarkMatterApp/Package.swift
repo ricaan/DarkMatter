@@ -20,7 +20,9 @@ let package = Package(
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("Speech"),
                 .linkedFramework("CoreGraphics"),
-                .linkedFramework("AppKit")
+                .linkedFramework("AppKit"),
+                .linkedFramework("PDFKit"),
+                .linkedFramework("UniformTypeIdentifiers")
             ]
         ),
         .testTarget(
