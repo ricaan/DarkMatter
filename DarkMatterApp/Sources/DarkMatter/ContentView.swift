@@ -140,9 +140,12 @@ struct ContentView: View {
             store.downloads.onStateChange = {
                 store.engine.refreshSharedModels()
             }
+            // Tests must not clean up the user's real models.
+            guard !AgentStore.isRunningTests else { return }
             let activeFolders = store.downloads.activeImageModelFolders
             let skipHF = !store.downloads.activeItems.isEmpty
             Task.detached(priority: .utility) {
+                if !skipHF { SplashCatalog.removeAbandonedPartials(olderThan: 7 * 24 * 3600) }
                 let res = ImageGenerator.cleanupIncompleteModels(
                     activeImageModelFolders: activeFolders,
                     skipHFCache: skipHF,

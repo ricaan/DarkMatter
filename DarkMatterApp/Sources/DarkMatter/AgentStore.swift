@@ -116,8 +116,8 @@ final class AgentStore: ObservableObject {
     private var apiHistory: [SavedMessage] = []
 
     /// Under XCTest everything is stored in a throwaway folder, so tests never touch the user's real history.
-    static let isRunningTests = NSClassFromString("XCTestCase") != nil
-    static let stateDir: URL = isRunningTests
+    nonisolated static let isRunningTests = NSClassFromString("XCTestCase") != nil
+    nonisolated static let stateDir: URL = isRunningTests
         ? FileManager.default.temporaryDirectory.appendingPathComponent("DarkMatterTests-\(UUID().uuidString)")
         : EngineManager.splashSupportDir.appendingPathComponent("DarkMatter")
     static let convsDir: URL = stateDir.appendingPathComponent("conversations")

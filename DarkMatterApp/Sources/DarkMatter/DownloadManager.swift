@@ -104,6 +104,9 @@ final class DownloadManager: ObservableObject {
             if let m = targetModel, !ImageGenerator.isModelDownloaded(m) {
                 ImageGenerator.deleteModel(m)
             }
+            if isSplash, await self?.isDownloading(id) == false {
+                SplashCatalog.removePartials(for: String(id.dropFirst("splash:".count)))
+            }
             if noActive && isSplash {
                 ImageGenerator.cleanupIncompleteModels(cleanImageModels: false)
             }

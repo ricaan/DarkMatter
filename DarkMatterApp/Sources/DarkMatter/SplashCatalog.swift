@@ -12,6 +12,18 @@ struct SplashCatalogEntry: Identifiable, Equatable, Sendable {
         minMemoryGB <= SplashCatalog.hostMemoryGB
     }
 
+    /// The catalog's description, which Splash writes in English.
+    var localizedAbout: String {
+        let spanish = [
+            "Newest, 1M-token context": "El más nuevo, contexto de 1M de tokens",
+            "Fast all-rounder": "Rápido y versátil",
+            "Agentic all-rounder": "Versátil, bueno como agente",
+            "Strongest at this size, slower": "El más capaz de su tamaño, más lento",
+            "Agentic, smallest download": "Bueno como agente, la descarga más pequeña"
+        ]
+        return L10n.t(about, spanish[about] ?? about)
+    }
+
     /// The catalog's size is in whole decimal GB: model, vision projector and draft.
     var expectedBytes: Int64 {
         Int64(downloadGB) * 1_000_000_000
@@ -91,7 +103,7 @@ enum SplashCatalog {
         let modelsScript = splashRoot.appendingPathComponent("install/models.py")
         guard FileManager.default.isExecutableFile(atPath: py.path),
               FileManager.default.fileExists(atPath: modelsScript.path) else {
-            return (false, "Install Splash.app first (/Applications/Splash.app).")
+            return (false, L10n.t("Install Splash.app first (/Applications/Splash.app).", "Instala Splash.app primero (/Applications/Splash.app)."))
         }
 
         let splashSupport = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Splash")
@@ -111,7 +123,8 @@ enum SplashCatalog {
         let result = await runPrepare(
             executable: py,
             arguments: [
-                "-I", "-B", "-u", modelsScript.path,
+                "-I", "-B", "-u", "-c", ModelDownloadScript.splash,
+                modelsScript.path, partialsDir(for: entry.modelId).path,
                 "--models", modelsDir.path,
                 "--model", entry.modelId,
                 "prepare", "--json-progress"
@@ -121,7 +134,33 @@ enum SplashCatalog {
             expectedBytes: entry.expectedBytes,
             onLog: onLog
         )
-        return result.ok ? (true, "\(entry.name) ready in Splash/models/") : (false, result.message)
+        if result.ok { removePartials(for: entry.modelId) }
+        return result.ok ? (true, L10n.t("\(entry.name) ready in Splash/models/", "\(entry.name) listo en Splash/models/")) : (false, result.message)
+    }
+
+    /// Unfinished files of language models, kept out of the Hugging Face cache because Splash deletes them there.
+    nonisolated static var partialsRoot: URL {
+        AgentStore.stateDir.appendingPathComponent("partial-downloads", isDirectory: true)
+    }
+
+    nonisolated static func partialsDir(for modelId: String) -> URL {
+        let name = modelId.replacingOccurrences(of: "/", with: "--").replacingOccurrences(of: ":", with: "--")
+        return partialsRoot.appendingPathComponent(name, isDirectory: true)
+    }
+
+    nonisolated static func removePartials(for modelId: String) {
+        try? FileManager.default.removeItem(at: partialsDir(for: modelId))
+    }
+
+    /// Deletes downloads nobody continued: those without a write for `age` seconds.
+    nonisolated static func removeAbandonedPartials(olderThan age: TimeInterval) {
+        let fm = FileManager.default
+        let key = URLResourceKey.contentModificationDateKey
+        for dir in (try? fm.contentsOfDirectory(at: partialsRoot, includingPropertiesForKeys: nil)) ?? [] {
+            let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [key])) ?? []
+            let last = (files + [dir]).compactMap { try? $0.resourceValues(forKeys: [key]).contentModificationDate }.max()
+            if let last, Date().timeIntervalSince(last) > age { try? fm.removeItem(at: dir) }
+        }
     }
 
     /// Runs Splash's installer, reporting its progress as it arrives. On failure `message` is Splash's own explanation.
@@ -203,7 +242,7 @@ enum SplashCatalog {
                 }
                 let lastError = String(decoding: errData, as: UTF8.self)
                     .split(separator: "\n").last.map(String.init)
-                let message = failure ?? lastError ?? "Download failed (exit \(proc.terminationStatus))."
+                let message = failure ?? lastError ?? L10n.t("Download failed (exit \(proc.terminationStatus)).", "La descarga falló (código \(proc.terminationStatus)).")
                 cont.resume(returning: (false, String(message.prefix(200))))
             }
         }
@@ -216,7 +255,7 @@ struct SplashDownloadProgress {
         var done: Int64
         var total: Int64
         /// Bytes that were on disk before this download, which say nothing about its speed.
-        let held: Int64
+        var held: Int64
     }
 
     private struct Event: Decodable {
@@ -224,12 +263,15 @@ struct SplashDownloadProgress {
         var repo: String?
         var done: Int64?
         var total: Int64?
+        var kind: String?
         var message: String?
     }
 
     let expectedBytes: Int64
     private(set) var failure: String?
     private var parts: [String: Part] = [:]
+    /// Bytes an earlier attempt left, until the event that includes them arrives.
+    private var resumed: [String: Int64] = [:]
     private var samples: [(time: Date, received: Int64)] = []
 
     init(expectedBytes: Int64) {
@@ -240,11 +282,21 @@ struct SplashDownloadProgress {
     mutating func consume(_ line: String) {
         guard line.hasPrefix("{"), let event = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)) else { return }
         if event.event == "error" {
-            failure = event.message
+            failure = event.kind == "interrupted"
+                ? L10n.t("Interrupted. Retry to continue where it stopped.", "Se interrumpió. Reintenta para continuar donde quedó.")
+                : event.message
+        } else if event.event == "resumed", let repo = event.repo {
+            resumed[repo] = event.done
         } else if event.event == "download", let repo = event.repo, let done = event.done, let total = event.total {
             // One repository can be fetched in several batches, told apart by their size.
             let key = "\(repo)|\(total)"
-            parts[key] = Part(done: done, total: total, held: parts[key]?.held ?? done)
+            var part = parts[key] ?? Part(done: done, total: total, held: done)
+            if let extra = resumed[repo], done - part.done >= extra {
+                part.held += extra
+                resumed[repo] = nil
+            }
+            part.done = done
+            parts[key] = part
         }
     }
 
