@@ -72,7 +72,7 @@ final class HandoffTests: XCTestCase {
             isDestructiveNext: false, hasProgressThisStep: false,
             state: &stallState
         )
-        XCTAssertEqual(secondStall, .pause(reason: "Paused after 2 handoffs without verifiable progress"))
+        XCTAssertEqual(secondStall, .pause(reason: "Paused after 2 consecutive handoffs without verifiable file/plan progress"))
 
         var limitState = HandoffState()
         XCTAssertEqual(limitState.maxHandoffs, 20)

@@ -201,9 +201,25 @@ private struct ChatSidebarView: View {
     @ObservedObject var engine: EngineManager
     @ObservedObject var coordinator: ChatGenerationCoordinator
     @Binding var showProfileMenu: Bool
-    @State private var workspaceExpanded: Bool = true
     @State private var classesExpanded: Bool = true
     @State private var sidebarTab: String = "classes" // classes | projects
+
+    private func sidebarTabButton(_ id: String, _ title: String) -> some View {
+        let selected = sidebarTab == id
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        return Button(action: { sidebarTab = id; classesExpanded = true }) {
+            Text(title)
+                .font(DMFont.demi(12))
+                .foregroundStyle(selected ? DMTheme.textPrimary : DMTheme.textMuted)
+                .frame(maxWidth: .infinity)
+                .frame(height: 28)
+                .background(selected ? DMTheme.accentBlue.opacity(0.18) : Color.clear, in: shape)
+                .overlay(shape.strokeBorder(selected ? DMTheme.accentBlue : Color.clear, lineWidth: 1))
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -263,49 +279,33 @@ private struct ChatSidebarView: View {
             .padding(.horizontal, 8)
             .padding(.bottom, 10)
 
-            // Collapsible CLASSES folders section (dedicated folder per class: PDF / PPTX / DOCX)
+            // Classes | Projects: pestañas y lista dentro del mismo borde
             VStack(alignment: .leading, spacing: 2) {
-                Button(action: {
-                    withAnimation(.easeInOut(duration: 0.14)) { classesExpanded.toggle() }
-                }) {
-                    HStack(spacing: 6) {
-                        Button(action: { sidebarTab = "classes"; classesExpanded = true }) {
-                            Text(L10n.classesSection)
-                                .font(DMFont.demi(12))
-                                .foregroundStyle(sidebarTab == "classes" ? DMTheme.textPrimary : Color(hex: 0x9A9AA6))
+                HStack(spacing: 4) {
+                    sidebarTabButton("classes", L10n.classesSection)
+                    sidebarTabButton("projects", L10n.t("Projects", "Proyectos"))
+                    if sidebarTab == "projects" {
+                        Button(action: { store.showNewProjectSheet = true }) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(DMTheme.textSecondary)
+                                .frame(width: 22, height: 22)
+                                .background(DMTheme.overlayTint, in: RoundedRectangle(cornerRadius: 6))
                         }
                         .buttonStyle(.plain)
-                        Text("|")
-                            .font(DMFont.regular(11))
-                            .foregroundStyle(DMTheme.textMuted)
-                        Button(action: { sidebarTab = "projects"; classesExpanded = true }) {
-                            Text(L10n.t("Projects", "Proyectos"))
-                                .font(DMFont.demi(12))
-                                .foregroundStyle(sidebarTab == "projects" ? DMTheme.textPrimary : Color(hex: 0x9A9AA6))
-                        }
-                        .buttonStyle(.plain)
-                        Spacer()
-                        if sidebarTab == "projects" {
-                            Button(action: { store.showNewProjectSheet = true }) {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(DMTheme.textSecondary)
-                                    .frame(width: 18, height: 18)
-                                    .background(DMTheme.overlayTint, in: RoundedRectangle(cornerRadius: 4))
-                            }
-                            .buttonStyle(.plain)
-                        }
+                    }
+                    Button(action: {
+                        withAnimation(.easeInOut(duration: 0.14)) { classesExpanded.toggle() }
+                    }) {
                         Image(systemName: classesExpanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(DMTheme.textMuted)
-                            .frame(width: 18, height: 18)
-                            .background(DMTheme.overlayTint, in: RoundedRectangle(cornerRadius: 4))
+                            .frame(width: 22, height: 22)
+                            .background(DMTheme.overlayTint, in: RoundedRectangle(cornerRadius: 6))
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+                .padding(.bottom, 4)
 
                 if classesExpanded && sidebarTab == "projects" {
                     if store.projects.isEmpty {
@@ -450,91 +450,10 @@ private struct ChatSidebarView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 10)
-
-            // Collapsible WORKSPACE folders section (matching reference screenshot)
-            VStack(alignment: .leading, spacing: 2) {
-                Button(action: {
-                    withAnimation(.easeInOut(duration: 0.14)) { workspaceExpanded.toggle() }
-                }) {
-                    HStack(spacing: 6) {
-                        Text(L10n.workspaceSection)
-                            .font(DMFont.demi(10))
-                            .tracking(0.8)
-                            .foregroundStyle(DMTheme.textMuted)
-                        Spacer()
-                        Image(systemName: workspaceExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(DMTheme.textMuted)
-                            .frame(width: 18, height: 18)
-                            .background(DMTheme.overlayTint, in: RoundedRectangle(cornerRadius: 4))
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                if workspaceExpanded {
-                    ForEach(store.recentWorkspaces.prefix(4), id: \.path) { url in
-                        let isCurrent = url.resolvingSymlinksInPath().path == store.workspaceURL.resolvingSymlinksInPath().path
-                        let isHighlighted = isCurrent && store.sidebarSection == .workspace
-                        Button(action: { store.switchWorkspace(to: url, openBrowser: true) }) {
-                            HStack(spacing: 8) {
-                                Image(systemName: isCurrent ? "folder.fill" : "folder")
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(isCurrent ? DMTheme.accentOrange : DMTheme.textSecondary)
-                                Text(url.lastPathComponent)
-                                    .font((isCurrent || isHighlighted) ? DMFont.medium(12.5) : DMFont.regular(12.5))
-                                    .foregroundStyle((isCurrent || isHighlighted) ? DMTheme.textPrimary : DMTheme.textSecondary)
-                                    .lineLimit(1)
-                                Spacer()
-                                if isCurrent {
-                                    Circle()
-                                        .fill(isHighlighted ? DMTheme.accentOrange : DMTheme.accentBlue)
-                                        .frame(width: 5.5, height: 5.5)
-                                }
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5.5)
-                            .background(
-                                isHighlighted ? DMTheme.elevated : (isCurrent ? DMTheme.overlayTint : Color.clear),
-                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            )
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button(L10n.revealInFinder) { store.revealWorkspace(url) }
-                            if store.recentWorkspaces.count > 1 {
-                                Button(L10n.removeFromList, role: .destructive) { store.removeRecentWorkspace(url) }
-                            }
-                        }
-                    }
-
-                    Button(action: { store.pickWorkspace() }) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(DMTheme.textMuted)
-                                .frame(width: 15)
-                            Text(L10n.openFolder)
-                                .font(DMFont.regular(12))
-                                .foregroundStyle(DMTheme.textMuted)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4.5)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
+            .padding(5)
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.borderStrong))
             .padding(.horizontal, 8)
             .padding(.bottom, 12)
-
-
 
             // Recents header
             HStack {
@@ -999,11 +918,7 @@ private struct ChatMainView: View {
                             Image(systemName: "plus")
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(showAddContext ? DMTheme.textPrimary : DMTheme.textSecondary)
-                                .frame(width: 26, height: 26)
-                                .background(
-                                    showAddContext ? DMTheme.elevated : DMTheme.elevated.opacity(0.75),
-                                    in: Circle()
-                                )
+                                .modifier(ComposerControl(fill: showAddContext ? DMTheme.elevated : DMTheme.canvas, circle: true))
                         }
                         .buttonStyle(.plain)
                         .popover(isPresented: $showAddContext, arrowEdge: .top) {
@@ -1077,11 +992,11 @@ private struct ChatMainView: View {
                                     .font(.system(size: 8.5, weight: .semibold))
                                     .foregroundStyle(DMTheme.textMuted)
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(DMTheme.overlayTint, in: Capsule())
+                            .modifier(ComposerControl())
                         }
-                        .menuStyle(.borderlessButton)
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .menuIndicator(.hidden)
                         .fixedSize()
 
                         // Compact always-visible Thinking Level button opening magnetic haptic slider popover
@@ -1107,12 +1022,7 @@ private struct ChatMainView: View {
                                         .foregroundStyle(DMTheme.textMuted)
                                 }
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(
-                                showThinkingPopover ? DMTheme.elevated : DMTheme.overlayTint,
-                                in: Capsule()
-                            )
+                            .modifier(ComposerControl(fill: showThinkingPopover ? DMTheme.elevated : DMTheme.canvas))
                         }
                         .buttonStyle(.plain)
                         .popover(isPresented: $showThinkingPopover, arrowEdge: .top) {
@@ -1136,6 +1046,26 @@ private struct ChatMainView: View {
                                 }
                                 .disabled(store.isRunning)
                             }
+                            Menu(L10n.t("Recent folders", "Carpetas recientes")) {
+                                ForEach(store.recentWorkspaces.prefix(4), id: \.path) { url in
+                                    Button(action: {
+                                        store.clearTemporaryFolder()
+                                        store.switchWorkspace(to: url, openBrowser: false)
+                                    }) {
+                                        if url.resolvingSymlinksInPath().path == store.workspaceURL.resolvingSymlinksInPath().path {
+                                            Label(url.lastPathComponent, systemImage: "checkmark")
+                                        } else {
+                                            Text(url.lastPathComponent)
+                                        }
+                                    }
+                                }
+                                Divider()
+                                Button(L10n.openFolder) {
+                                    store.clearTemporaryFolder()
+                                    store.pickWorkspace()
+                                }
+                            }
+                            .disabled(store.isRunning)
                             Divider()
                             if store.activeClassId != nil {
                                 Button(role: .destructive, action: { store.setSkillReference(classId: nil) }) {
@@ -1189,14 +1119,11 @@ private struct ChatMainView: View {
                                     .font(.system(size: 8, weight: .semibold))
                                     .foregroundStyle(DMTheme.textMuted)
                             }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 4)
-                            .background(
-                                store.activeClass.map { Color(hex: $0.colorHex).opacity(0.12) } ?? DMTheme.overlayTint,
-                                in: Capsule()
-                            )
+                            .modifier(ComposerControl(fill: store.activeClass.map { Color(hex: $0.colorHex).opacity(0.12) } ?? DMTheme.canvas))
                         }
-                        .menuStyle(.borderlessButton)
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .menuIndicator(.hidden)
                         .menuIndicator(.hidden)
                         .fixedSize()
                         .help(L10n.skillFocus)
@@ -1222,11 +1149,15 @@ private struct ChatMainView: View {
                                 Text(L10n.modeLabel(store.permissionMode))
                                     .font(DMFont.medium(11.5))
                                     .foregroundStyle(DMTheme.textSecondary)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(DMTheme.textMuted)
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
+                            .modifier(ComposerControl())
                         }
-                        .menuStyle(.borderlessButton)
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .menuIndicator(.hidden)
                         .fixedSize()
 
                         // Send / Stop circular button
@@ -1235,8 +1166,7 @@ private struct ChatMainView: View {
                                 Image(systemName: "stop.fill")
                                     .font(.system(size: 10.5, weight: .bold))
                                     .foregroundStyle(.white)
-                                    .frame(width: 28, height: 28)
-                                    .background(DMTheme.danger, in: Circle())
+                                    .modifier(ComposerControl(fill: DMTheme.danger, circle: true))
                             }
                             .buttonStyle(.plain)
                         } else {
@@ -1245,8 +1175,7 @@ private struct ChatMainView: View {
                                 Image(systemName: "arrow.up")
                                     .font(.system(size: 15, weight: .bold))
                                     .foregroundStyle(empty ? Color(hex: 0xB4B4C0) : Color(hex: 0x0B0B10))
-                                    .frame(width: 38, height: 38)
-                                    .background(empty ? Color(hex: 0x2F2F3A) : Color(hex: 0xF2F2F5), in: Circle())
+                                    .modifier(ComposerControl(fill: empty ? DMTheme.canvas : Color(hex: 0xF2F2F5), circle: true))
                             }
                             .buttonStyle(.plain)
                             .disabled(empty)
@@ -1358,11 +1287,12 @@ private struct ChatMainView: View {
         if !store.planSteps.isEmpty {
             return store.planSteps
         }
-        guard store.isRunning,
-              let lastMsg = store.messages.last,
+        guard store.isRunning else { return [] }
+        guard let lastMsg = store.messages.last,
               lastMsg.role == .assistant,
               !lastMsg.toolCalls.isEmpty else {
-            return []
+            let label = store.statusText.isEmpty ? L10n.thinking : store.statusText
+            return [PlanStep(title: label, status: "in_progress")]
         }
         let recent = Array(lastMsg.toolCalls.suffix(5))
         var rows: [PlanStep] = recent.map { tc in
@@ -4469,5 +4399,22 @@ private struct NewProjectSheetView: View {
         }
         .padding(20)
         .frame(width: 420)
+    }
+}
+
+// MARK: - Estilo común de los controles de la barra
+
+private struct ComposerControl: ViewModifier {
+    var fill: Color = DMTheme.canvas
+    var circle = false
+    private let height: CGFloat = 44 // igual al switch Local/Orquesta (38 + 3 + 3)
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, circle ? 0 : 14)
+            .frame(width: circle ? height : nil, height: height)
+            .background(fill, in: Capsule())
+            .overlay(Capsule().strokeBorder(DMTheme.border, lineWidth: 1))
+            .contentShape(Capsule())
     }
 }

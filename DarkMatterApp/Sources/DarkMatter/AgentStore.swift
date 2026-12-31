@@ -71,6 +71,9 @@ final class AgentStore: ObservableObject {
     static let maxAgentSteps = 42
     static let stepLimitWarning = 36
     var handoffState = HandoffState()
+    private var isResumingHandoff = false
+    var stallRecoveryState: StallRecoveryState = .generating
+    var stallCountForCurrentTask: Int = 0
     @Published var lastAutoReason: String = ""
 
     @Published var isRunning: Bool = false
@@ -1852,6 +1855,7 @@ final class AgentStore: ObservableObject {
     func sendPrompt(_ rawText: String) {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachedFiles.isEmpty else { return }
+        if !isResumingHandoff { handoffState.resetForNewTask() }
 
         if ChatProviderMode.current == .geminiDirect && attachedFiles.isEmpty {
             sendGeminiDirectPrompt(text)
@@ -2080,8 +2084,43 @@ final class AgentStore: ObservableObject {
                 }
                 let silentSecs = Int(Date().timeIntervalSince(session.lastModelActivityAt))
                 if let evaluated = Self.evaluateStallAlert(silentSeconds: silentSecs) {
-                    self.mutateSession(turnConvId) { s in s.modelAlert = evaluated }
+                    if evaluated.id == "stall-crit" && self.stallRecoveryState == .generating {
+                        self.stallCountForCurrentTask += 1
+                        if self.stallCountForCurrentTask == 1 {
+                            self.stallRecoveryState = .diagnosing
+                            self.mutateSession(turnConvId) { s in
+                                s.modelAlert = ModelAlert(
+                                    id: "stall-crit",
+                                    severity: .warning,
+                                    title: L10n.t("Stall detected — diagnosing & recovering", "Bloqueo detectado — diagnosticando"),
+                                    message: L10n.t(
+                                        "No output for \(silentSecs)s. Attempting local recovery without losing context.",
+                                        "Sin salida por \(silentSecs)s. Intentando recuperación local sin perder contexto."
+                                    ),
+                                    action: .stop
+                                )
+                            }
+                            self.stallRecoveryState = .recovering
+                        } else {
+                            self.stallRecoveryState = .gemini_emergency_handoff
+                            self.mutateSession(turnConvId) { s in
+                                s.modelAlert = ModelAlert(
+                                    id: "stall-crit",
+                                    severity: .critical,
+                                    title: L10n.t("Second stall — escalating to Gemini", "Segundo bloqueo — escalando a Gemini"),
+                                    message: L10n.t(
+                                        "Local recovery stalled twice (\(silentSecs)s). Emergency escalation bypasses the normal handoff limit.",
+                                        "La recuperación local se detuvo dos veces (\(silentSecs)s). La escalación omite el límite normal."
+                                    ),
+                                    action: .stop
+                                )
+                            }
+                        }
+                    } else {
+                        self.mutateSession(turnConvId) { s in s.modelAlert = evaluated }
+                    }
                 } else if session.modelAlert?.id == "stall-warn" || session.modelAlert?.id == "stall-crit" {
+                    self.stallRecoveryState = .generating
                     self.mutateSession(turnConvId) { s in s.modelAlert = nil }
                 }
             }
@@ -2368,7 +2407,12 @@ final class AgentStore: ObservableObject {
         var combinedReasoning = ""
         var finalVisibleText = ""
 
-        for step in 1...Self.maxAgentSteps {
+        var effectiveMaxSteps = Self.maxAgentSteps
+        var stepGraceGranted = false
+        var step = 0
+        var turnMadeProgress = false
+        while step < effectiveMaxSteps {
+            step += 1
             if Task.isCancelled { break }
             let level = reasoningLevel
             let liveMaxCtx = engine.liveModels.first(where: { $0.id == selectedModel })?.maxModelLen ?? level.serverContextTokens
@@ -2391,12 +2435,37 @@ final class AgentStore: ObservableObject {
                     )
                 }
             }
-            if step >= Self.stepLimitWarning {
+            if step == effectiveMaxSteps && !stepGraceGranted {
+                stepGraceGranted = true
+                mutateSession(turnConvId) { s in
+                    s.statusText = L10n.t("Step limit: checking progress…", "Límite de pasos: evaluando avance…")
+                }
+                let close = await askIfCloseToDone(endpoint: endpoint, messages: working)
+                if close {
+                    let extra = max(1, Int((Double(Self.maxAgentSteps) * 0.25).rounded()))
+                    effectiveMaxSteps += extra
+                } else {
+                    working.append(["role": "user", "content": "Step limit reached. Do not call any more tools. Summarize what is done and what is left, then stop."])
+                }
+                let newMax = effectiveMaxSteps
+                mutateSession(turnConvId) { s in
+                    s.modelAlert = ModelAlert(
+                        id: "step-limit-grace",
+                        severity: .warning,
+                        title: close
+                            ? L10n.t("Close to done: extended to \(newMax) steps", "Casi termina: extendido a \(newMax) pasos")
+                            : L10n.t("Pausing at the step limit", "Pausando en el límite de pasos"),
+                        message: close
+                            ? L10n.t("The model says it is close to finishing this step.", "El modelo dice que está por terminar este paso.")
+                            : L10n.t("The model will summarize. Reply 'continue' to resume.", "El modelo hará un resumen. Escribe 'continúa' para seguir.")
+                    )
+                }
+            } else if step >= Self.stepLimitWarning && !stepGraceGranted {
                 mutateSession(turnConvId) { s in
                     s.modelAlert = ModelAlert(
                         id: "step-limit-near",
                         severity: .warning,
-                        title: L10n.t("Approaching step limit (\(step)/\(Self.maxAgentSteps))", "Cerca del límite de pasos (\(step)/\(Self.maxAgentSteps))"),
+                        title: L10n.t("Approaching step limit (\(step)/\(effectiveMaxSteps))", "Cerca del límite de pasos (\(step)/\(effectiveMaxSteps))"),
                         message: L10n.t("Long task may pause at step \(Self.maxAgentSteps).", "La tarea larga podría detenerse en el paso \(Self.maxAgentSteps).")
                     )
                 }
@@ -2424,10 +2493,7 @@ final class AgentStore: ObservableObject {
                     isMidTool: false,
                     isStoppedByUser: Task.isCancelled,
                     isDestructiveNext: false,
-                    hasProgressThisStep: self.handoffState.recordAndCheckVerifiableProgress(
-                        changedFilesCount: self.changedPaths.count,
-                        completedPlanSteps: self.planSteps.filter { $0.status == "done" }.count
-                    ),
+                    hasProgressThisStep: turnMadeProgress,
                     state: &self.handoffState
                 )
                 switch decision {
@@ -2445,18 +2511,22 @@ final class AgentStore: ObservableObject {
                     if userIsViewingThisChat {
                         self.newChat(saveCurrent: true)
                         self.workspaceURL = preservedWorkspace
+                        self.isResumingHandoff = true
                         self.sendPromptWithForceLocal(resumePrompt)
+                        self.isResumingHandoff = false
                     } else {
                         let prevViewing = self.currentConvId
                         self.newChat(saveCurrent: true)
                         self.workspaceURL = preservedWorkspace
+                        self.isResumingHandoff = true
                         self.sendPromptWithForceLocal(resumePrompt)
+                        self.isResumingHandoff = false
                         if let back = prevViewing {
                             self.currentConvId = back
                         }
                     }
                     return
-                case .pause(let reason):
+                case .pause(let reason) where reason != "Handoff chain is paused":
                     mutateSession(turnConvId) { s in
                         s.modelAlert = ModelAlert(
                             id: "handoff-paused",
@@ -2466,7 +2536,7 @@ final class AgentStore: ObservableObject {
                             action: .stop
                         )
                     }
-                case .continueNormally:
+                case .pause, .continueNormally:
                     break
                 }
             }
@@ -2968,7 +3038,10 @@ final class AgentStore: ObservableObject {
                 if let snap = coordinator.session(for: turnConvId) {
                     saveConversationSnapshot(id: turnConvId, title: turnTitle, workspacePath: turnWorkspacePath, messages: snap.apiHistory)
                 }
-                if step == 28 { finishedWithMaxSteps = true }
+                if step == effectiveMaxSteps { finishedWithMaxSteps = true }
+                if res.changedPath != nil || (res.planSteps?.contains { $0.status == "done" } ?? false) {
+                    turnMadeProgress = true
+                }
             }
 
             // Mid-turn adaptive escalation if the task turns out deeper than initial prompt.
@@ -3001,7 +3074,7 @@ final class AgentStore: ObservableObject {
                 s.modelAlert = ModelAlert(
                     id: "max-steps",
                     severity: .critical,
-                    title: L10n.t("Step limit reached (\(Self.maxAgentSteps)/\(Self.maxAgentSteps))", "Límite de pasos alcanzado (\(Self.maxAgentSteps)/\(Self.maxAgentSteps))"),
+                    title: L10n.t("Step limit reached (\(effectiveMaxSteps))", "Límite de pasos alcanzado (\(effectiveMaxSteps))"),
                     message: L10n.t(
                         "The agent stopped before finishing. Reply 'continue' to resume or lower the scope.",
                         "El agente se detuvo antes de terminar. Escribe 'continúa' para seguir."
@@ -3009,6 +3082,30 @@ final class AgentStore: ObservableObject {
                 )
             }
         }
+    }
+
+    /// Pregunta al modelo local si le falta poco. Ante cualquier error responde que no (pausa).
+    private func askIfCloseToDone(endpoint: URL, messages: [[String: Any]]) async -> Bool {
+        let question = "You reached the step limit. Are you close to finishing the current step? Reply with exactly one word: CONTINUE if a few more tool calls will finish it, or PAUSE if not."
+        var payload: [String: Any] = [
+            "messages": messages + [["role": "user", "content": question]],
+            "stream": false,
+            "temperature": 0.0,
+            "max_tokens": 200,
+            "reasoning_effort": "none"
+        ]
+        if !selectedModel.isEmpty { payload["model"] = selectedModel }
+        var req = URLRequest(url: endpoint, timeoutInterval: 120)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer darkmatter-local", forHTTPHeaderField: "Authorization")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = json["choices"] as? [[String: Any]],
+              let message = choices.first?["message"] as? [String: Any],
+              let answer = message["content"] as? String else { return false }
+        return answer.uppercased().contains("CONTINUE")
     }
 
     private func appendToolResult(convID: String, call: SavedToolCall, content: String, working: inout [[String: Any]]) {
@@ -3055,6 +3152,19 @@ final class AgentStore: ObservableObject {
         }
         return (rOut, vOut, state)
     }
+}
+
+
+enum StallRecoveryState: String, Equatable {
+    case generating
+    case stall_detected
+    case diagnosing
+    case recovering
+    case resuming
+    case second_stall_detected
+    case gemini_emergency_handoff
+    case completed
+    case recovery_failed
 }
 
 struct ProjectRecord: Identifiable, Codable, Equatable {

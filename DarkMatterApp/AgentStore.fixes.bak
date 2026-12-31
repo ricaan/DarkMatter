@@ -1,0 +1,3152 @@
+import AppKit
+import Foundation
+import SwiftUI
+
+struct ChatAttachment: Identifiable, Equatable, Sendable {
+    var id: UUID = UUID()
+    let name: String
+    let path: String
+    let kind: String
+    let extractedText: String
+    let charCount: Int
+    var imageDataURL: String? = nil
+    var thumbnailData: Data? = nil
+    var width: Int? = nil
+    var height: Int? = nil
+    var isProcessing: Bool = false
+
+    var isImage: Bool { kind == "image" }
+}
+
+@MainActor
+final class AgentStore: ObservableObject {
+    @Published var workspaceURL: URL
+    @Published var workspaceBeforeTemp: URL? = nil
+    @Published var recentWorkspaces: [URL] = []
+    @Published var classes: [ClassFolder] = []
+    @Published var selectedClassId: String? = nil
+    @Published var selectedClassSubfolder: String = ""
+    @Published var activeClassId: String? = nil
+    @Published var activeClassSubfolder: String = ""
+    @Published var attachedFiles: [ChatAttachment] = []
+    @Published var showNewClassSheet: Bool = false
+    @Published var showNewProjectSheet: Bool = false
+    @Published var projects: [ProjectRecord] = ProjectRecord.loadAll()
+    @Published var activeProjectId: String? = nil
+    @Published var showDriveSetupSheet: Bool = false
+    @Published var fileTree: [FileNode] = []
+    @Published var artifacts: [ArtifactItem] = []
+    @Published var documentHistory: [DocumentHistoryItem] = []
+    @Published var performanceRuns: [PerformanceRunRecord] = []
+    @Published var lastTokPerSec: Double = 0
+    @Published var lastTTFTMs: Int = 0
+    @Published var lastTokens: Int = 0
+
+    @Published var messages: [UIMessage] = []
+    @Published var planSteps: [PlanStep] = []
+    @Published var modelAlert: ModelAlert? = nil
+    @Published var lastModelActivityAt: Date = Date()
+    private var watchdogTask: Task<Void, Never>? = nil
+    @Published var changes: [FileChangeRecord] = []
+    @Published var changedPaths: Set<String> = []
+
+    @Published var conversations: [ConversationSummary] = []
+    @Published var currentConvId: String? = nil
+    @Published var currentConvTitle: String = "New Chat"
+
+    @Published var selectedModel: String = ""
+    @Published var permissionMode: PermissionMode = .ask
+    @Published var selectedPreset: EnginePreset = .m4Chat
+    @Published var enableWeb: Bool = true
+    @Published var enableFiles: Bool = true
+    @Published var enableShell: Bool = true
+    @Published var enableImageGen: Bool = true
+    @Published var imageGenConfig: ImageGenConfig = .default
+    @Published var enableThinking: Bool = true
+    @Published var reasoningLevel: ReasoningLevel = .low
+    @Published var autoThinking: Bool = true
+    @Published var thinkingBudgetLimit: Int = 2048
+    @Published var contextUsedTokens: Int = 0
+    @Published var contextMaxTokens: Int = 0
+    static let maxAgentSteps = 42
+    static let stepLimitWarning = 36
+    var handoffState = HandoffState()
+    var stallRecoveryState: StallRecoveryState = .generating
+    var stallCountForCurrentTask: Int = 0
+    @Published var lastAutoReason: String = ""
+
+    @Published var isRunning: Bool = false
+    @Published var isGeneratingImage: Bool = false
+    @Published var imageGenProgress: Double = 0.0
+    @Published var imageGenStage: String = ""
+    @Published var imageGenStartedAt: Date? = nil
+    @Published var imageGenETASeconds: Int? = nil
+    @Published var currentTurnStartedAt: Date? = nil
+    @Published var statusText: String = "Ready"
+    private var pendingOrchestratorLabel: String? = nil
+    @Published var latestMetrics: String = "Ready"
+    @Published var pendingApproval: PendingApprovalItem? = nil
+
+    @Published var sidebarSection: SidebarSection = .chat
+    @Published var showInspector: Bool = false
+    @Published var showSettings: Bool = false
+    @Published var showFreefall: Bool = false
+    @Published var inspectorTab: InspectorTab = .editor
+    @Published var openFilePath: String = ""
+    @Published var openFileContent: String = ""
+    @Published var openFileIsDirty: Bool = false
+    @Published var previewMarkdown: Bool = false
+    @Published var saveFlash: Bool = false
+
+    let engine = EngineManager()
+    let freefall = FreefallController()
+    let splashUpdater = SplashUpdateManager()
+    let skillManager = SkillManager()
+    let downloads = DownloadManager()
+    @Published var requestedSettingsCategory: String? = nil
+    @Published var pinnedSkillIds: Set<String> = []
+
+    let coordinator = ChatGenerationCoordinator()
+    private var attachmentTasks: [UUID: Task<ChatAttachment?, Never>] = [:]
+    private var apiHistory: [SavedMessage] = []
+
+    static let stateDir: URL = EngineManager.splashSupportDir.appendingPathComponent("DarkMatter")
+    static let convsDir: URL = stateDir.appendingPathComponent("conversations")
+    static let classesRootDir: URL = stateDir.appendingPathComponent("classes")
+    static let classesFile: URL = stateDir.appendingPathComponent("classes.json")
+    static let configFile: URL = stateDir.appendingPathComponent("config.json")
+    static let perfFile: URL = stateDir.appendingPathComponent("performance.json")
+    static let docsFile: URL = stateDir.appendingPathComponent("documents.json")
+
+    var activeClass: ClassFolder? {
+        guard let id = activeClassId else { return nil }
+        return classes.first { $0.id == id }
+    }
+
+    var selectedClass: ClassFolder? {
+        guard let id = selectedClassId else { return classes.first }
+        return classes.first { $0.id == id }
+    }
+
+    init() {
+        let defaultWS = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".gemini/antigravity/scratch/anderssplash")
+        if FileManager.default.fileExists(atPath: defaultWS.path) {
+            workspaceURL = defaultWS
+        } else {
+            workspaceURL = FileManager.default.homeDirectoryForCurrentUser
+        }
+        try? FileManager.default.createDirectory(at: Self.convsDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: Self.classesRootDir, withIntermediateDirectories: true)
+        loadConfig()
+        ensureRecentWorkspace(workspaceURL)
+        loadClasses()
+        loadPerformanceRuns()
+        loadDocumentHistory()
+        refreshTree()
+        scanWorkspaceDocuments()
+        refreshConversations()
+        if selectedModel.isEmpty {
+            let preferred = Self.preferredDefaultModel(shared: engine.sharedModels, live: engine.liveModels)
+            if !preferred.isEmpty {
+                selectedModel = preferred
+            }
+        }
+        if splashUpdater.autoCheck {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                await self?.splashUpdater.checkForUpdates(silent: true) {
+                    Task { @MainActor in
+                        await self?.splashUpdater.installLatestUpdate {
+                            self?.engine.stopEngine()
+                        }
+                    }
+                }
+            }
+        }
+    
+        NotificationCenter.default.addObserver(
+            forName: NSNotification.Name("dm.stopLocalAgent"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.stopGeneration() }
+        }
+    }
+
+    // MARK: - Class Folders (dedicated folder + local PDF/PPTX/DOCX indexing)
+
+    private func loadClasses() {
+        guard let data = try? Data(contentsOf: Self.classesFile),
+              let decoded = try? JSONDecoder().decode([ClassFolder].self, from: data) else { return }
+        classes = decoded
+        if selectedClassId == nil { selectedClassId = classes.first?.id }
+    }
+
+    private func saveClasses() {
+        if let data = try? JSONEncoder().encode(classes) {
+            try? data.write(to: Self.classesFile)
+        }
+    }
+
+    @discardableResult
+    func createClass(name: String, code: String = "", colorHex: UInt32 = 0xFF8A3D) -> ClassFolder? {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else { return nil }
+        let slugBase = cleanName.lowercased()
+            .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let id = UUID().uuidString.prefix(8).lowercased()
+        let folderName = (slugBase.isEmpty ? "class" : slugBase) + "-" + id
+        let classDir = Self.classesRootDir.appendingPathComponent(folderName)
+        let materialsDir = classDir.appendingPathComponent("materials")
+        let indexDir = classDir.appendingPathComponent("index")
+        try? FileManager.default.createDirectory(at: materialsDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: indexDir, withIntermediateDirectories: true)
+
+        let cls = ClassFolder(
+            id: String(id),
+            name: cleanName,
+            code: code.trimmingCharacters(in: .whitespacesAndNewlines),
+            colorHex: colorHex,
+            folderPath: classDir.path,
+            materials: [],
+            createdAt: Date()
+        )
+        classes.append(cls)
+        selectedClassId = cls.id
+        sidebarSection = .classes
+        saveClasses()
+        return cls
+    }
+
+    func deleteClass(_ cls: ClassFolder) {
+        classes.removeAll { $0.id == cls.id }
+        try? FileManager.default.removeItem(atPath: cls.folderPath)
+        if activeClassId == cls.id { activeClassId = nil }
+        if selectedClassId == cls.id {
+            selectedClassId = classes.first?.id
+            if selectedClassId == nil && sidebarSection == .classes {
+                sidebarSection = .chat
+            }
+        }
+        saveClasses()
+    }
+
+    func createSubfolder(name: String, parent: String, in classId: String) -> String? {
+        guard let idx = classes.firstIndex(where: { $0.id == classId }) else { return nil }
+        let sanitized = name
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: "..", with: "")
+        guard !sanitized.isEmpty else { return nil }
+        let relPath = parent.isEmpty ? sanitized : "\(parent)/\(sanitized)"
+
+        let classDir = URL(fileURLWithPath: classes[idx].folderPath)
+        try? FileManager.default.createDirectory(at: classDir.appendingPathComponent("materials").appendingPathComponent(relPath), withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: classDir.appendingPathComponent("index").appendingPathComponent(relPath), withIntermediateDirectories: true)
+
+        if !classes[idx].subfolders.contains(relPath) {
+            classes[idx].subfolders.append(relPath)
+            classes[idx].subfolders.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        }
+        saveClasses()
+        return relPath
+    }
+
+    func deleteSubfolder(_ subfolder: String, in classId: String) {
+        guard let idx = classes.firstIndex(where: { $0.id == classId }), !subfolder.isEmpty else { return }
+        let prefix = subfolder + "/"
+        let classDir = URL(fileURLWithPath: classes[idx].folderPath)
+        try? FileManager.default.removeItem(at: classDir.appendingPathComponent("materials").appendingPathComponent(subfolder))
+        try? FileManager.default.removeItem(at: classDir.appendingPathComponent("index").appendingPathComponent(subfolder))
+        classes[idx].subfolders.removeAll { $0 == subfolder || $0.hasPrefix(prefix) }
+        classes[idx].materials.removeAll { $0.subfolder == subfolder || $0.subfolder.hasPrefix(prefix) }
+        if selectedClassSubfolder == subfolder || selectedClassSubfolder.hasPrefix(prefix) {
+            selectedClassSubfolder = URL(fileURLWithPath: subfolder).deletingLastPathComponent().path
+            if selectedClassSubfolder == "." || selectedClassSubfolder == "/" {
+                selectedClassSubfolder = ""
+            }
+        }
+        saveClasses()
+    }
+
+    func revealClassFolder(_ cls: ClassFolder, subfolder: String = "") {
+        var matDir = URL(fileURLWithPath: cls.folderPath).appendingPathComponent("materials")
+        if !subfolder.isEmpty {
+            matDir = matDir.appendingPathComponent(subfolder)
+        }
+        NSWorkspace.shared.open(FileManager.default.fileExists(atPath: matDir.path) ? matDir : URL(fileURLWithPath: cls.folderPath))
+    }
+
+    func startChatWithClass(_ cls: ClassFolder, subfolder: String = "") {
+        activeClassId = cls.id
+        activeClassSubfolder = subfolder
+        sidebarSection = .chat
+        newChat()
+    }
+
+    func setSkillReference(classId: String?, subfolder: String = "") {
+        activeClassId = classId
+        activeClassSubfolder = classId == nil ? "" : subfolder
+    }
+
+    func pickFilesForClass(_ classId: String, subfolder: String = "") {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = true
+        panel.prompt = L10n.t("Add to Class", "Agregar a clase")
+        if panel.runModal() == .OK, !panel.urls.isEmpty {
+            addFilesToClass(panel.urls, classId: classId, subfolder: subfolder)
+        }
+    }
+
+    func addFilesToClass(_ urls: [URL], classId: String, subfolder: String = "") {
+        guard let idx = classes.firstIndex(where: { $0.id == classId }) else { return }
+        let cleanSub = subfolder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let classDir = URL(fileURLWithPath: classes[idx].folderPath)
+        var materialsDir = classDir.appendingPathComponent("materials")
+        var indexDir = classDir.appendingPathComponent("index")
+        if !cleanSub.isEmpty {
+            materialsDir = materialsDir.appendingPathComponent(cleanSub)
+            indexDir = indexDir.appendingPathComponent(cleanSub)
+            if !classes[idx].subfolders.contains(cleanSub) {
+                classes[idx].subfolders.append(cleanSub)
+                classes[idx].subfolders.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+            }
+        }
+        try? FileManager.default.createDirectory(at: materialsDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: indexDir, withIntermediateDirectories: true)
+        saveClasses()
+
+        let materialsPath = materialsDir
+        let indexPath = indexDir
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var added: [ClassMaterial] = []
+            for src in urls {
+                let resolved = (src as NSURL).filePathURL ?? src
+                let ext = resolved.pathExtension.lowercased()
+                guard ClassTextExtractor.supportedExtensions.contains(ext) else { continue }
+                let accessed = resolved.startAccessingSecurityScopedResource()
+                defer { if accessed { resolved.stopAccessingSecurityScopedResource() } }
+
+                let filename = resolved.lastPathComponent
+                let destURL = materialsPath.appendingPathComponent(filename)
+                try? FileManager.default.removeItem(at: destURL)
+                do {
+                    try FileManager.default.copyItem(at: resolved, to: destURL)
+                } catch {
+                    continue
+                }
+
+                let extracted = ClassTextExtractor.extract(from: destURL)
+                let indexURL = indexPath.appendingPathComponent("\(filename).txt")
+                try? extracted.text.write(to: indexURL, atomically: true, encoding: .utf8)
+
+                let size = ((try? FileManager.default.attributesOfItem(atPath: destURL.path))?[.size] as? Int64) ?? 0
+                let mat = ClassMaterial(
+                    filename: filename,
+                    subfolder: cleanSub,
+                    storedPath: destURL.path,
+                    indexPath: indexURL.path,
+                    kind: extracted.kind,
+                    sizeBytes: size,
+                    unitCount: extracted.unitCount,
+                    charCount: extracted.text.count,
+                    addedAt: Date()
+                )
+                added.append(mat)
+            }
+            guard !added.isEmpty else { return }
+            let addedSnapshot = added
+            await MainActor.run { [weak self] in
+                guard let self, let curIdx = self.classes.firstIndex(where: { $0.id == classId }) else { return }
+                for mat in addedSnapshot {
+                    self.classes[curIdx].materials.removeAll { $0.filename == mat.filename && $0.subfolder == cleanSub }
+                    self.classes[curIdx].materials.insert(mat, at: 0)
+                    self.recordDocument(absPath: mat.storedPath, kind: mat.kind == "pdf" ? "pdf" : "file", title: mat.displayPath)
+                }
+                self.saveClasses()
+            }
+        }
+    }
+
+    func removeMaterial(_ mat: ClassMaterial, from classId: String) {
+        guard let idx = classes.firstIndex(where: { $0.id == classId }) else { return }
+        classes[idx].materials.removeAll { $0.id == mat.id }
+        try? FileManager.default.removeItem(atPath: mat.storedPath)
+        try? FileManager.default.removeItem(atPath: mat.indexPath)
+        saveClasses()
+    }
+
+    // MARK: - Config & persistence
+
+    private func loadConfig() {
+        guard let data = try? Data(contentsOf: Self.configFile),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        if let ws = obj["workspace"] as? String, FileManager.default.fileExists(atPath: ws) {
+            workspaceURL = URL(fileURLWithPath: ws)
+        }
+        if let recents = obj["recent_workspaces"] as? [String] {
+            var seen = Set<String>()
+            recentWorkspaces = recents.compactMap { path in
+                let std = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+                guard FileManager.default.fileExists(atPath: std), seen.insert(std).inserted else { return nil }
+                return URL(fileURLWithPath: std)
+            }
+        }
+        if let url = obj["splash_url"] as? String, !url.isEmpty {
+            engine.splashURL = url
+        }
+        if let rawEffort = obj["reasoning_level"] as? String,
+           let parsed = ReasoningLevel(rawValue: rawEffort) {
+            reasoningLevel = parsed
+        }
+        if let savedModel = obj["selected_model"] as? String, !savedModel.isEmpty {
+            selectedModel = savedModel
+        }
+        if let rawPreset = obj["engine_preset"] as? String,
+           let parsedPreset = EnginePreset(rawValue: rawPreset) {
+            selectedPreset = parsedPreset
+        }
+        if let autoT = obj["auto_thinking"] as? Bool {
+            autoThinking = autoT
+        }
+        if let tLimit = obj["thinking_budget_limit"] as? Int, tLimit >= 256 {
+            thinkingBudgetLimit = tLimit
+        }
+        if let imgGen = obj["enable_image_gen"] as? Bool {
+            enableImageGen = imgGen
+        }
+        if let rawImgCfg = obj["image_gen_config"],
+           let cfgData = try? JSONSerialization.data(withJSONObject: rawImgCfg),
+           let decodedCfg = try? JSONDecoder().decode(ImageGenConfig.self, from: cfgData) {
+            imageGenConfig = decodedCfg
+        }
+    }
+
+    func saveConfig() {
+        var obj: [String: Any] = [
+            "workspace": (workspaceBeforeTemp ?? workspaceURL).path,
+            "recent_workspaces": recentWorkspaces.map(\.path),
+            "splash_url": engine.splashURL,
+            "reasoning_level": reasoningLevel.rawValue,
+            "selected_model": selectedModel,
+            "engine_preset": selectedPreset.rawValue,
+            "auto_thinking": autoThinking,
+            "thinking_budget_limit": thinkingBudgetLimit,
+            "enable_image_gen": enableImageGen
+        ]
+        if let cfgData = try? JSONEncoder().encode(imageGenConfig),
+           let cfgObj = try? JSONSerialization.jsonObject(with: cfgData) {
+            obj["image_gen_config"] = cfgObj
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted]) {
+            try? data.write(to: Self.configFile)
+        }
+    }
+
+    /// Selects Qwen4 -> any Qwen -> first ready model automatically when no model is explicitly selected.
+    nonisolated static func preferredDefaultModel(shared: [SharedModelInfo], live: [LiveModelInfo]) -> String {
+        if let qwen4Live = live.first(where: { $0.id.lowercased().contains("qwen4") }) {
+            return qwen4Live.id
+        }
+        if let qwenLive = live.first(where: { $0.id.lowercased().contains("qwen") }) {
+            return qwenLive.id
+        }
+        if let firstLive = live.first {
+            return firstLive.id
+        }
+        let ready = shared.filter(\.ready)
+        if let qwen4 = ready.first(where: { $0.id.lowercased().contains("qwen4") }) {
+            return qwen4.id
+        }
+        if let qwen = ready.first(where: { $0.id.lowercased().contains("qwen") }) {
+            return qwen.id
+        }
+        return ready.first?.id ?? ""
+    }
+
+    private func ensureRecentWorkspace(_ url: URL) {
+        let resolved = url.resolvingSymlinksInPath()
+        recentWorkspaces.removeAll { $0.resolvingSymlinksInPath().path == resolved.path }
+        recentWorkspaces.insert(resolved, at: 0)
+        if recentWorkspaces.count > 10 {
+            recentWorkspaces = Array(recentWorkspaces.prefix(10))
+        }
+    }
+
+    func switchWorkspace(to url: URL, openBrowser: Bool = true) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        workspaceBeforeTemp = nil
+        workspaceURL = url.resolvingSymlinksInPath()
+        ensureRecentWorkspace(workspaceURL)
+        saveConfig()
+        refreshTree()
+        scanWorkspaceDocuments()
+        if openBrowser {
+            sidebarSection = .workspace
+        }
+    }
+
+    /// Carpeta solo para el chat actual: no se guarda en la configuración ni en recientes.
+    func pickTemporaryFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url?.resolvingSymlinksInPath() else { return }
+        let home = FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path
+        guard url.path != "/", url.path != home else { return }
+        if workspaceBeforeTemp == nil { workspaceBeforeTemp = workspaceURL }
+        workspaceURL = url
+        if let id = currentConvId {
+            coordinator.updateSession(id) { s in
+                s.workspaceBeforeTemp = workspaceBeforeTemp
+                s.workspaceURL = url
+            }
+        }
+        refreshTree()
+    }
+
+    func clearTemporaryFolder() {
+        guard let previous = workspaceBeforeTemp else { return }
+        workspaceBeforeTemp = nil
+        workspaceURL = previous
+        if let id = currentConvId {
+            coordinator.updateSession(id) { s in
+                s.workspaceBeforeTemp = nil
+                s.workspaceURL = previous
+            }
+        }
+        refreshTree()
+    }
+
+    func removeRecentWorkspace(_ url: URL) {
+        let target = url.resolvingSymlinksInPath().path
+        recentWorkspaces.removeAll { $0.resolvingSymlinksInPath().path == target }
+        saveConfig()
+    }
+
+    func revealWorkspace(_ url: URL) {
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    func pickWorkspace() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Open Workspace"
+        panel.directoryURL = workspaceURL
+        if panel.runModal() == .OK, let url = panel.url {
+            switchWorkspace(to: url)
+        }
+    }
+
+    // MARK: - Performance & Document History Persistence
+
+    private func loadPerformanceRuns() {
+        guard let data = try? Data(contentsOf: Self.perfFile),
+              let decoded = try? JSONDecoder().decode([PerformanceRunRecord].self, from: data) else { return }
+        performanceRuns = decoded
+        if let latest = decoded.first {
+            lastTokPerSec = latest.tokPerSec
+            lastTTFTMs = latest.ttftMs
+            lastTokens = latest.tokens
+        }
+    }
+
+    private func savePerformanceRuns() {
+        if let data = try? JSONEncoder().encode(performanceRuns) {
+            try? data.write(to: Self.perfFile)
+        }
+    }
+
+    func recordPerformanceRun(model: String, tokPerSec: Double, ttftMs: Int, tokens: Int, elapsedSecs: Int) {
+        lastTokPerSec = tokPerSec
+        lastTTFTMs = ttftMs
+        lastTokens = tokens
+        let rec = PerformanceRunRecord(
+            timestamp: Date(),
+            model: model,
+            tokPerSec: tokPerSec,
+            ttftMs: ttftMs,
+            tokens: tokens,
+            reasoningEffort: reasoningLevel.rawValue,
+            elapsedSecs: elapsedSecs,
+            cacheHitRate: engine.cacheHitRate
+        )
+        performanceRuns.insert(rec, at: 0)
+        if performanceRuns.count > 60 {
+            performanceRuns = Array(performanceRuns.prefix(60))
+        }
+        savePerformanceRuns()
+    }
+
+    func clearPerformanceRuns() {
+        performanceRuns = []
+        lastTokPerSec = 0
+        lastTTFTMs = 0
+        lastTokens = 0
+        savePerformanceRuns()
+    }
+
+    private func loadDocumentHistory() {
+        guard let data = try? Data(contentsOf: Self.docsFile),
+              let decoded = try? JSONDecoder().decode([DocumentHistoryItem].self, from: data) else { return }
+        documentHistory = decoded
+    }
+
+    private func saveDocumentHistory() {
+        if let data = try? JSONEncoder().encode(documentHistory) {
+            try? data.write(to: Self.docsFile)
+        }
+    }
+
+    func recordDocument(absPath: String, kind: String, title: String? = nil) {
+        let url = URL(fileURLWithPath: absPath)
+        let attrs = try? FileManager.default.attributesOfItem(atPath: absPath)
+        let size = (attrs?[.size] as? Int64) ?? 0
+        let modDate = (attrs?[.modificationDate] as? Date) ?? Date()
+        let wsPath = workspaceURL.resolvingSymlinksInPath().path
+        let stdPath = url.resolvingSymlinksInPath().path
+        let rel = stdPath.hasPrefix(wsPath + "/") ? String(stdPath.dropFirst(wsPath.count + 1)) : url.lastPathComponent
+        let item = DocumentHistoryItem(
+            title: title ?? url.lastPathComponent,
+            path: stdPath,
+            relativePath: rel,
+            workspaceName: workspaceURL.lastPathComponent,
+            kind: kind,
+            sizeBytes: size,
+            createdAt: modDate
+        )
+        documentHistory.removeAll { $0.path == stdPath }
+        documentHistory.insert(item, at: 0)
+        if documentHistory.count > 120 {
+            documentHistory = Array(documentHistory.prefix(120))
+        }
+        saveDocumentHistory()
+    }
+
+    /// Scans the active workspace for PDFs (depth 2) and .darkmatter/artifacts so history is populated immediately.
+    func scanWorkspaceDocuments() {
+        let fm = FileManager.default
+        let ws = workspaceURL.resolvingSymlinksInPath()
+        let existingPaths = Set(documentHistory.map(\.path))
+        var discovered: [DocumentHistoryItem] = []
+
+        // 1. Scan .darkmatter/artifacts
+        let artDir = ws.appendingPathComponent(".darkmatter/artifacts")
+        if let files = try? fm.contentsOfDirectory(at: artDir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey], options: [.skipsHiddenFiles]) {
+            for f in files where f.pathExtension.lowercased() == "md" {
+                let std = f.resolvingSymlinksInPath().path
+                if !existingPaths.contains(std) {
+                    let vals = try? f.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                    let rel = ".darkmatter/artifacts/\(f.lastPathComponent)"
+                    discovered.append(DocumentHistoryItem(
+                        title: f.deletingPathExtension().lastPathComponent,
+                        path: std,
+                        relativePath: rel,
+                        workspaceName: ws.lastPathComponent,
+                        kind: "artifact",
+                        sizeBytes: Int64(vals?.fileSize ?? 0),
+                        createdAt: vals?.contentModificationDate ?? Date()
+                    ))
+                }
+            }
+        }
+
+        // 2. Scan top-level & 1-level-deep PDFs in workspace
+        if let topItems = try? fm.contentsOfDirectory(at: ws, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey], options: [.skipsHiddenFiles]) {
+            for url in topItems {
+                if url.pathExtension.lowercased() == "pdf" {
+                    let std = url.resolvingSymlinksInPath().path
+                    if !existingPaths.contains(std) {
+                        let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                        discovered.append(DocumentHistoryItem(
+                            title: url.lastPathComponent,
+                            path: std,
+                            relativePath: url.lastPathComponent,
+                            workspaceName: ws.lastPathComponent,
+                            kind: "pdf",
+                            sizeBytes: Int64(vals?.fileSize ?? 0),
+                            createdAt: vals?.contentModificationDate ?? Date()
+                        ))
+                    }
+                }
+            }
+        }
+
+        if !discovered.isEmpty {
+            discovered.sort { $0.createdAt > $1.createdAt }
+            documentHistory.append(contentsOf: discovered)
+            documentHistory.sort { $0.createdAt > $1.createdAt }
+            if documentHistory.count > 120 {
+                documentHistory = Array(documentHistory.prefix(120))
+            }
+            saveDocumentHistory()
+        }
+    }
+
+    func openDocumentInApp(_ item: DocumentHistoryItem) {
+        NSWorkspace.shared.open(URL(fileURLWithPath: item.path))
+    }
+
+    func revealDocument(_ item: DocumentHistoryItem) {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
+    }
+
+    func openDocumentInEditor(_ item: DocumentHistoryItem) {
+        openFile(relPath: item.relativePath, renderMarkdown: item.path.lowercased().hasSuffix(".md"))
+        sidebarSection = .chat
+        withAnimation(.easeInOut(duration: 0.16)) { showInspector = true }
+    }
+
+    func removeDocumentEntry(_ item: DocumentHistoryItem) {
+        documentHistory.removeAll { $0.id == item.id }
+        saveDocumentHistory()
+    }
+
+    func clearDocumentHistory() {
+        documentHistory = []
+        saveDocumentHistory()
+    }
+
+    func refreshTree() {
+        let root = workspaceURL
+        fileTree = Self.buildTree(at: root, root: root, depth: 1, maxDepth: 3)
+        refreshArtifacts()
+    }
+
+    private static func buildTree(at dir: URL, root: URL, depth: Int, maxDepth: Int) -> [FileNode] {
+        guard depth <= maxDepth,
+              let kids = try? FileManager.default.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
+                options: [.skipsHiddenFiles]
+              ) else { return [] }
+        let sorted = kids.sorted { a, b in
+            let ad = (try? a.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            let bd = (try? b.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if ad != bd { return ad }
+            return a.lastPathComponent.lowercased() < b.lastPathComponent.lowercased()
+        }
+        return sorted.compactMap { url in
+            if ToolEngine.skipDirs.contains(url.lastPathComponent) { return nil }
+            let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+            let isDir = vals?.isDirectory ?? false
+            let rel = ToolEngine.relativePath(workspace: root, url: url)
+            let children = isDir ? buildTree(at: url, root: root, depth: depth + 1, maxDepth: maxDepth) : nil
+            return FileNode(
+                name: url.lastPathComponent,
+                path: rel,
+                isDirectory: isDir,
+                sizeBytes: Int64(vals?.fileSize ?? 0),
+                children: children
+            )
+        }
+    }
+
+    func refreshArtifacts() {
+        let dir = workspaceURL.appendingPathComponent(".darkmatter/artifacts")
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else {
+            artifacts = []
+            return
+        }
+        artifacts = files.filter { $0.pathExtension.lowercased() == "md" }.compactMap { url in
+            let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
+            let title = url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "-", with: " ").capitalized
+            return ArtifactItem(title: title, path: ToolEngine.relativePath(workspace: workspaceURL, url: url), updatedAt: date)
+        }.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    func openFile(relPath: String, renderMarkdown: Bool = false) {
+        guard let target = try? ToolEngine.resolveWorkspaceURL(workspace: workspaceURL, rawPath: relPath),
+              let data = try? Data(contentsOf: target),
+              !data.prefix(4096).contains(0) else { return }
+        openFilePath = ToolEngine.relativePath(workspace: workspaceURL, url: target)
+        openFileContent = String(decoding: data.prefix(512 * 1024), as: UTF8.self)
+        openFileIsDirty = false
+        previewMarkdown = renderMarkdown && openFilePath.lowercased().hasSuffix(".md")
+        inspectorTab = .editor
+        showInspector = true
+    }
+
+    func saveOpenFile() {
+        guard !openFilePath.isEmpty,
+              let target = try? ToolEngine.resolveWorkspaceURL(workspace: workspaceURL, rawPath: openFilePath) else { return }
+        try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? openFileContent.write(to: target, atomically: true, encoding: .utf8)
+        openFileIsDirty = false
+        saveFlash = true
+        refreshTree()
+        Task {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            saveFlash = false
+        }
+    }
+
+    // MARK: - Conversations
+
+    func refreshConversations() {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: Self.convsDir,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else {
+            conversations = []
+            return
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        conversations = files.filter { $0.pathExtension == "json" }.compactMap { url in
+            guard let data = try? Data(contentsOf: url),
+                  let rec = try? decoder.decode(ConversationRecord.self, from: data) else { return nil }
+            return ConversationSummary(
+                id: rec.id, title: rec.title, updatedAt: rec.updatedAt,
+                workspacePath: rec.workspacePath, messageCount: rec.messages.count
+            )
+        }.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+
+    func createProject(name: String, baseDirectory: URL? = nil) -> ProjectRecord? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let safeFolderName = trimmed
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        let rootDir = baseDirectory ?? FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Desktop/Coding projects", isDirectory: true)
+        let projectURL = rootDir.appendingPathComponent(safeFolderName, isDirectory: true)
+        try? FileManager.default.createDirectory(at: projectURL, withIntermediateDirectories: true)
+        ProjectContext.ensureProjectFiles(in: projectURL)
+
+        let record = ProjectRecord(
+            id: String(UUID().uuidString.prefix(12)),
+            name: trimmed,
+            path: projectURL.path,
+            createdAt: Date()
+        )
+        projects.insert(record, at: 0)
+        ProjectRecord.saveAll(projects)
+        openProject(record)
+        return record
+    }
+
+    func openProject(_ project: ProjectRecord) {
+        ProjectContext.ensureProjectFiles(in: project.url)
+        activeProjectId = project.id
+        workspaceURL = project.url
+        workspaceBeforeTemp = nil
+        refreshTree()
+        refreshArtifacts()
+    }
+
+    func saveCurrentConversation() {
+        guard !apiHistory.isEmpty else { return }
+        let id = currentConvId ?? String(UUID().uuidString.prefix(12))
+        currentConvId = id
+        saveConversationSnapshot(
+            id: id,
+            title: currentConvTitle,
+            workspacePath: workspaceURL.path,
+            messages: apiHistory
+        )
+        refreshConversations()
+    }
+
+    private var deletedConvIds: Set<String> = []
+
+    /// Writes a conversation snapshot atomically under its explicit ID so switching chats
+    /// during generation can never overwrite another conversation or lose messages.
+    func saveConversationSnapshot(id: String, title: String, workspacePath: String, messages: [SavedMessage], bumpDate: Bool = true) {
+        guard !messages.isEmpty, !deletedConvIds.contains(id) else { return }
+        let fileURL = Self.convsDir.appendingPathComponent("\(id).json")
+        var effectiveDate = Date()
+        if !bumpDate,
+           let existingData = try? Data(contentsOf: fileURL),
+           let existingRec = try? {
+               let d = JSONDecoder()
+               d.dateDecodingStrategy = .iso8601
+               return try d.decode(ConversationRecord.self, from: existingData)
+           }() {
+            effectiveDate = existingRec.updatedAt
+        }
+        let rec = ConversationRecord(
+            id: id,
+            title: title,
+            updatedAt: effectiveDate,
+            workspacePath: workspacePath,
+            messages: messages
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(rec) {
+            try? data.write(to: Self.convsDir.appendingPathComponent("\(id).json"), options: .atomic)
+        }
+        refreshConversations()
+    }
+
+    private func commitActiveViewToCoordinator() {
+        guard let id = currentConvId else { return }
+        if coordinator.isRunning(id) {
+            // While running, coordinator owns live messages/history/plan/alerts — only sync user-editable metadata.
+            coordinator.updateSession(id) { s in
+                s.title = currentConvTitle
+            }
+            return
+        }
+        coordinator.ensureSession(
+            id: id,
+            title: currentConvTitle,
+            workspaceURL: workspaceURL,
+            workspaceBeforeTemp: workspaceBeforeTemp,
+            activeClassId: activeClassId,
+            activeClassSubfolder: activeClassSubfolder
+        )
+        coordinator.updateSession(id) { s in
+            s.title = currentConvTitle
+            s.workspaceURL = workspaceURL
+            s.workspaceBeforeTemp = workspaceBeforeTemp
+            s.activeClassId = activeClassId
+            s.activeClassSubfolder = activeClassSubfolder
+            s.messages = messages
+            s.apiHistory = apiHistory
+            s.planSteps = planSteps
+            s.modelAlert = modelAlert
+            s.statusText = statusText
+            s.latestMetrics = latestMetrics
+        }
+    }
+
+    private func applySessionToView(_ state: ConversationSessionState) {
+        currentConvId = state.id
+        currentConvTitle = state.title
+        workspaceURL = state.workspaceURL
+        workspaceBeforeTemp = state.workspaceBeforeTemp
+        activeClassId = state.activeClassId
+        activeClassSubfolder = state.activeClassSubfolder
+        messages = state.messages
+        apiHistory = state.apiHistory
+        planSteps = state.planSteps
+        modelAlert = state.modelAlert
+        statusText = state.statusText
+        latestMetrics = state.latestMetrics
+        isRunning = state.isRunning
+        isGeneratingImage = state.isGeneratingImage
+        imageGenProgress = state.imageGenProgress
+        imageGenStage = state.imageGenStage
+        imageGenStartedAt = state.imageGenStartedAt
+        imageGenETASeconds = state.imageGenETASeconds
+        currentTurnStartedAt = state.currentTurnStartedAt
+        lastModelActivityAt = state.lastModelActivityAt
+        pendingApproval = state.pendingApproval
+    }
+
+    private func mutateSession(_ id: String, _ block: (inout ConversationSessionState) -> Void) {
+        coordinator.updateSession(id, mutate: block)
+        if currentConvId == id, let updated = coordinator.session(for: id) {
+            applySessionToView(updated)
+        }
+    }
+
+    private func parseMessages(from saved: [SavedMessage]) -> [UIMessage] {
+        var grouped: [UIMessage] = []
+        var activeAssistant: UIMessage? = nil
+        for m in saved {
+            switch m.role {
+            case "user":
+                if let pending = activeAssistant { grouped.append(pending); activeAssistant = nil }
+                grouped.append(UIMessage(role: .user, text: m.content ?? "", timestamp: m.timestamp))
+            case "assistant":
+                let tcs = (m.tool_calls ?? []).map {
+                    ToolCallItem(id: $0.id, name: $0.function.name, argumentsJSON: $0.function.arguments, ok: true, summary: "Done")
+                }
+                if var cur = activeAssistant {
+                    if let rc = m.reasoning_content, !rc.isEmpty {
+                        cur.reasoning = cur.reasoning.isEmpty ? rc : cur.reasoning + "\n\n" + rc
+                    }
+                    cur.toolCalls.append(contentsOf: tcs)
+                    if let c = m.content, !c.isEmpty { cur.text = c }
+                    cur.endedAt = m.timestamp
+                    activeAssistant = cur
+                } else {
+                    activeAssistant = UIMessage(role: .assistant, text: m.content ?? "", reasoning: m.reasoning_content ?? "", toolCalls: tcs, startedAt: m.started_at, endedAt: m.timestamp)
+                }
+            default:
+                continue
+            }
+        }
+        if let pending = activeAssistant { grouped.append(pending) }
+        return grouped
+    }
+
+    func loadConversation(_ id: String) {
+        if currentConvId == id, let live = coordinator.session(for: id) {
+            applySessionToView(live)
+            return
+        }
+        // Preserve current chat state in coordinator & on disk WITHOUT stopping background generation!
+        commitActiveViewToCoordinator()
+        if let prevId = currentConvId, let prev = coordinator.session(for: prevId), !prev.apiHistory.isEmpty {
+            saveConversationSnapshot(id: prev.id, title: prev.title, workspacePath: prev.workspaceURL.path, messages: prev.apiHistory, bumpDate: false)
+        } else if let curId = currentConvId, !apiHistory.isEmpty {
+            saveConversationSnapshot(id: curId, title: currentConvTitle, workspacePath: workspaceURL.path, messages: apiHistory, bumpDate: false)
+        }
+
+        // If target conversation already has a live session in coordinator (e.g. still generating in background),
+        // restore it directly so streamed chunks are preserved seamlessly!
+        if let existing = coordinator.session(for: id) {
+            applySessionToView(existing)
+            refreshTree()
+            return
+        }
+
+        let url = Self.convsDir.appendingPathComponent("\(id).json")
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let data = try? Data(contentsOf: url),
+              let rec = try? decoder.decode(ConversationRecord.self, from: data) else { return }
+
+        let baseWorkspace = workspaceBeforeTemp ?? workspaceURL
+        let recWorkspace = FileManager.default.fileExists(atPath: rec.workspacePath)
+            ? URL(fileURLWithPath: rec.workspacePath)
+            : baseWorkspace
+        let tempBefore: URL? = (recWorkspace.resolvingSymlinksInPath().path != baseWorkspace.resolvingSymlinksInPath().path)
+            ? baseWorkspace
+            : nil
+        let grouped = parseMessages(from: rec.messages)
+        let state = coordinator.ensureSession(
+            id: rec.id,
+            title: rec.title,
+            workspaceURL: recWorkspace,
+            workspaceBeforeTemp: tempBefore
+        )
+        _ = state
+        coordinator.updateSession(rec.id) { s in
+            s.title = rec.title
+            s.workspaceURL = recWorkspace
+            s.workspaceBeforeTemp = tempBefore
+            s.messages = grouped
+            s.apiHistory = rec.messages
+            s.planSteps = []
+            s.modelAlert = nil
+            s.isRunning = false
+            s.statusText = "Ready"
+        }
+        if let loaded = coordinator.session(for: rec.id) {
+            applySessionToView(loaded)
+        }
+        refreshTree()
+    }
+
+    func deleteConversation(_ id: String) {
+        deletedConvIds.insert(id)
+        let wasActiveSlot = coordinator.isActiveSlot(id)
+        coordinator.removeSession(id)
+        if wasActiveSlot {
+            ActiveSubprocessRegistry.terminateAllAsync()
+        }
+        if currentConvId == id {
+            newChat(saveCurrent: false)
+        }
+        try? FileManager.default.removeItem(at: Self.convsDir.appendingPathComponent("\(id).json"))
+        conversations.removeAll { $0.id == id }
+        refreshConversations()
+    }
+
+    func newChat(saveCurrent: Bool = true) {
+        if saveCurrent {
+            commitActiveViewToCoordinator()
+            if let prevId = currentConvId, let prev = coordinator.session(for: prevId), !prev.apiHistory.isEmpty {
+                saveConversationSnapshot(id: prev.id, title: prev.title, workspacePath: prev.workspaceURL.path, messages: prev.apiHistory)
+            } else if !apiHistory.isEmpty {
+                saveCurrentConversation()
+            }
+        }
+        // DO NOT stop background generation in previous chat when starting a new chat!
+        if let previous = workspaceBeforeTemp {
+            workspaceBeforeTemp = nil
+            workspaceURL = previous
+            refreshTree()
+        }
+        currentConvId = nil
+        currentConvTitle = "New Chat"
+        apiHistory = []
+        messages = []
+        planSteps = []
+        modelAlert = nil
+        pendingApproval = nil
+        isRunning = false
+        isGeneratingImage = false
+        imageGenProgress = 0.0
+        imageGenStage = ""
+        imageGenStartedAt = nil
+        imageGenETASeconds = nil
+        currentTurnStartedAt = nil
+        statusText = "Ready"
+        latestMetrics = "Ready"
+    }
+
+    // MARK: - Approvals & Stop
+
+    func resolveApproval(_ decision: ApprovalDecision) {
+        guard let id = currentConvId else { return }
+        coordinator.resolveApproval(for: id, decision: decision)
+        if let updated = coordinator.session(for: id) {
+            applySessionToView(updated)
+        }
+    }
+
+    func stopGeneration() {
+        guard let id = currentConvId else { return }
+        stopGeneration(for: id)
+    }
+
+    func stopGeneration(for id: String) {
+        let wasActiveSlot = coordinator.cancel(id)
+        if wasActiveSlot {
+            ActiveSubprocessRegistry.terminateAllAsync()
+        }
+        if currentConvId == id, let updated = coordinator.session(for: id) {
+            applySessionToView(updated)
+        }
+    }
+
+    private var didShutDown = false
+
+    /// Complete teardown called when DarkMatter closes/quits: cancels tasks, stops Freefall/mic/overlay, kills tool subprocesses, and frees Splash port.
+    func shutdownAll() {
+        guard !didShutDown else { return }
+        didShutDown = true
+        freefall.shutdownAll()
+        coordinator.cancelAll()
+        ActiveSubprocessRegistry.terminateAll()
+        engine.shutdownSync()
+    }
+
+    func pickChatAttachments() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = true
+        panel.prompt = L10n.t("Attach", "Adjuntar")
+        if panel.runModal() == .OK, !panel.urls.isEmpty {
+            attachFilesAsync(panel.urls)
+        }
+    }
+
+    func attachFiles(_ urls: [URL]) {
+        attachFilesAsync(urls)
+    }
+
+    /// Appends instant placeholder chips on `@MainActor` (<1ms) and runs decoding/OCR/text extraction
+    /// completely off the main thread so drag-and-drop commits never hang the UI.
+    func attachFilesAsync(_ urls: [URL]) {
+        for rawURL in urls {
+            let url = (rawURL as NSURL).filePathURL ?? rawURL
+            let path = url.path
+
+            for old in attachedFiles where old.path == path {
+                attachmentTasks[old.id]?.cancel()
+                attachmentTasks.removeValue(forKey: old.id)
+            }
+            attachedFiles.removeAll { $0.path == path }
+
+            let isImg = ImageInspector.isImage(url)
+            let placeholder = ChatAttachment(
+                name: url.lastPathComponent,
+                path: path,
+                kind: isImg ? "image" : url.pathExtension.lowercased(),
+                extractedText: "",
+                charCount: 0,
+                isProcessing: true
+            )
+            let itemId = placeholder.id
+            attachedFiles.append(placeholder)
+
+            let maxEdge: CGFloat = (selectedPreset == .m4Vision) ? 1024 : 896
+            let task = Task.detached(priority: .userInitiated) { () -> ChatAttachment? in
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+
+                if isImg {
+                    guard let info = ImageInspector.inspect(url: url, maxEdge: maxEdge, accurateOCR: false) else {
+                        return nil
+                    }
+                    return ChatAttachment(
+                        id: itemId,
+                        name: url.lastPathComponent,
+                        path: path,
+                        kind: "image",
+                        extractedText: info.ocrText,
+                        charCount: info.ocrText.count,
+                        imageDataURL: info.jpegDataURL,
+                        thumbnailData: info.thumbnailData,
+                        width: info.width,
+                        height: info.height,
+                        isProcessing: false
+                    )
+                } else {
+                    let extracted = ClassTextExtractor.extract(from: url)
+                    let text = extracted.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return ChatAttachment(
+                        id: itemId,
+                        name: url.lastPathComponent,
+                        path: path,
+                        kind: extracted.kind,
+                        extractedText: text,
+                        charCount: text.count,
+                        isProcessing: false
+                    )
+                }
+            }
+            attachmentTasks[itemId] = task
+
+            Task { @MainActor [weak self] in
+                let processed = await task.value
+                guard let self, !Task.isCancelled else { return }
+                self.attachmentTasks.removeValue(forKey: itemId)
+                guard let idx = self.attachedFiles.firstIndex(where: { $0.id == itemId }) else { return }
+                if let processed {
+                    self.attachedFiles[idx] = processed
+                } else {
+                    self.attachedFiles.remove(at: idx)
+                }
+            }
+        }
+    }
+
+    func removeAttachment(_ id: UUID) {
+        attachmentTasks[id]?.cancel()
+        attachmentTasks.removeValue(forKey: id)
+        attachedFiles.removeAll { $0.id == id }
+    }
+
+    func setReasoningLevel(_ level: ReasoningLevel, manual: Bool = true) {
+        reasoningLevel = level
+        enableThinking = (level != .off)
+        if manual {
+            autoThinking = false
+            lastAutoReason = ""
+        }
+        saveConfig()
+    }
+
+    func toggleAutoThinking(_ enabled: Bool) {
+        autoThinking = enabled
+        if enabled {
+            if let lastUser = messages.last(where: { $0.role == .user })?.text, !lastUser.isEmpty {
+                let rec = Self.recommendThinkingLevel(
+                    prompt: lastUser,
+                    hasImages: messages.last(where: { $0.role == .user })?.imageThumbnails.isEmpty == false,
+                    hasAttachments: lastUser.contains("📎"),
+                    hasActiveClass: activeClass != nil,
+                    historyCount: apiHistory.count,
+                    recentToolCalls: 0,
+                    hasToolError: false
+                )
+                reasoningLevel = rec.level
+                enableThinking = (rec.level != .off)
+                lastAutoReason = rec.reason
+            } else {
+                reasoningLevel = .low
+                enableThinking = true
+                lastAutoReason = L10n.t("Auto ready · adjusts per message", "Auto activo · se adapta al mensaje")
+            }
+        } else {
+            lastAutoReason = ""
+        }
+        saveConfig()
+    }
+
+    /// Lazy schema gate: only injects `generate_image` when the user explicitly asks to create/draw a raster image or photo.
+    nonisolated static func promptRequestsImageGen(_ text: String) -> Bool {
+        let low = text.lowercased()
+        let isVectorOnly = (low.contains("svg") || low.contains("vector") || low.contains("isotipo")) && !low.contains("png") && !low.contains("jpg") && !low.contains("foto") && !low.contains("photo")
+        if isVectorOnly { return false }
+        let triggers = [
+            "genera una imagen", "genera imagen", "crea una imagen", "crear imagen", "haz una imagen", "hazme una imagen",
+            "genera una foto", "crea una foto", "dibuja ", "dibújame", "ilustración de", "ilustracion de",
+            "renderiza una imagen", "generate an image", "generate image", "create an image", "create image",
+            "make an image", "draw a ", "draw an ", "generate a photo", "create a photo", "render a photo",
+            "imagen realista", "realistic image", "text-to-image", "mflux", "flux"
+        ]
+        return triggers.contains { low.contains($0) }
+    }
+
+    /// Fast deterministic heuristic choosing the optimal Thinking Level for a turn.
+    nonisolated static func recommendThinkingLevel(
+        prompt: String,
+        hasImages: Bool,
+        hasAttachments: Bool,
+        hasActiveClass: Bool,
+        historyCount: Int,
+        recentToolCalls: Int,
+        hasToolError: Bool
+    ) -> (level: ReasoningLevel, reason: String) {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let low = trimmed.lowercased()
+
+        // Mid-turn dynamic escalations
+        if hasToolError {
+            return (.high, "Auto ↑ High (debugging error)")
+        }
+        if recentToolCalls >= 10 {
+            return (.high, "Auto ↑ High (\(recentToolCalls) tool calls)")
+        }
+
+        // Trivial greetings & acknowledgments -> instant zero-thinking reply
+        let greetings: Set<String> = [
+            "hola", "hi", "hey", "hello", "buenas", "buenos dias", "buenas tardes", "buenas noches",
+            "gracias", "thanks", "thank you", "ok", "okay", "vale", "listo", "si", "sí", "no",
+            "perfecto", "genial", "super", "dale", "cool", "nice", "bye", "adios", "adiós"
+        ]
+        let stripped = low.trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
+        if !hasImages && !hasAttachments && stripped.count <= 24 && greetings.contains(stripped) {
+            return (.off, "Auto · Quick greeting")
+        }
+
+        // Count numbered requirements / list lines
+        let numberedLines = trimmed.components(separatedBy: .newlines).filter { line in
+            let l = line.trimmingCharacters(in: .whitespaces)
+            return l.range(of: #"^\d+[\.\)]\s+"#, options: .regularExpression) != nil
+        }.count
+
+        let xhighKeywords = [
+            "maximo razonamiento", "máximo razonamiento", "deep analysis", "analisis profundo", "análisis profundo",
+            "exhaustive", "exhaustivo", "benchmark completo", "full architecture", "arquitectura completa"
+        ]
+        // Only escalate to xhigh when explicitly requested; long numbered specs run cleanly on high (3K think budget).
+        if xhighKeywords.contains(where: { low.contains($0) }) {
+            return (.xhigh, "Auto · Deep reasoning requested")
+        }
+
+        let highKeywords = [
+            "swiftui", "xcode", "create_swift_project", "proyecto", "refactor", "arquitectura", "architecture",
+            "benchmark", "algoritmo", "algorithm", "compila", "build", "debug", "depura", "crashea", "crash",
+            "optimiza", "optimize", "implementa", "implement", "logo", "svg", "create_pdf", "reporte pdf",
+            "app nativa", "native app", "unit test", "tests unitarios"
+        ]
+        if highKeywords.contains(where: { low.contains($0) }) || numberedLines >= 3 || (trimmed.count > 420 && numberedLines >= 2) {
+            return (.high, "Auto · Code / multi-step build")
+        }
+
+        if recentToolCalls >= 4 {
+            return (.medium, "Auto ↑ Med (\(recentToolCalls) tool calls)")
+        }
+
+        let medKeywords = [
+            "pdf", "pptx", "docx", "word", "excel", "archivo", "file", "buscar", "search", "web",
+            "investiga", "research", "compara", "compare", "explica", "explain", "resume", "resumen",
+            "summarize", "clase", "class", "error", "bug", "fallo", "código", "codigo", "code", "script",
+            "json", "api", "función", "funcion", "function", "plan"
+        ]
+        if hasAttachments || hasActiveClass || medKeywords.contains(where: { low.contains($0) }) || trimmed.count > 180 || historyCount >= 8 {
+            return (.medium, "Auto · Tools, docs or follow-up")
+        }
+
+        if !hasImages && trimmed.count < 60 {
+            return (.minimal, "Auto · Short question")
+        }
+
+        return (.low, "Auto · Balanced reply")
+    }
+
+    /// Automatic resting tier after a turn completes so heavy reasoning doesn't linger into casual follow-ups.
+    nonisolated static func cooldownThinkingLevel(hadError: Bool, totalToolCalls: Int, hasOngoingContext: Bool) -> (level: ReasoningLevel, reason: String) {
+        if hadError {
+            return (.medium, "Auto · Ready to troubleshoot")
+        }
+        if totalToolCalls == 0 && !hasOngoingContext {
+            return (.minimal, "Auto · Cooldown → Min")
+        }
+        return (.low, "Auto · Cooldown → Low")
+    }
+
+    func applyContextTierForCurrentLevel() {
+        guard selectedPreset != .m4Fast else { return }
+        let targetModel = selectedModel.isEmpty
+            ? (engine.liveModels.first?.id ?? Self.preferredDefaultModel(shared: engine.sharedModels, live: engine.liveModels))
+            : selectedModel
+        guard !targetModel.isEmpty else { return }
+        selectedModel = targetModel
+        let ctx = reasoningLevel.serverContextLabel
+        statusText = L10n.t("Resizing context to \(ctx)…", "Ajustando contexto a \(ctx)…")
+        engine.switchToModel(targetModel, preset: selectedPreset, contextOverride: ctx, forceRestart: true)
+    }
+
+    /// Lightweight token estimate matching Splash tokenization heuristics (safe over-estimate to avoid 400 overflows).
+    nonisolated static func estimateTokens(_ messages: [[String: Any]]) -> Int {
+        var total = 1500 // tool schemas overhead
+        for msg in messages {
+            total += 16
+            if let text = msg["content"] as? String {
+                total += Int(Double(text.count) / 3.4)
+            } else if let parts = msg["content"] as? [[String: Any]] {
+                for p in parts {
+                    if let t = p["text"] as? String {
+                        total += Int(Double(t.count) / 3.4)
+                    } else if p["image_url"] != nil {
+                        total += 800
+                    }
+                }
+            }
+            if let rc = msg["reasoning_content"] as? String {
+                total += Int(Double(rc.count) / 3.4)
+            }
+            if let tcs = msg["tool_calls"] as? [[String: Any]] {
+                for tc in tcs {
+                    if let fn = tc["function"] as? [String: Any],
+                       let args = fn["arguments"] as? String {
+                        total += Int(Double(args.count) / 3.4) + 20
+                    }
+                }
+            }
+        }
+        return total
+    }
+
+    /// Compacts older reasoning traces and bulky historical tool results while preserving
+    /// the system prompt, original user goal, and the latest assistant/tool pairs intact.
+    nonisolated static func compactMessagesForContext(
+        _ messages: [[String: Any]],
+        targetTokens: Int,
+        aggressive: Bool = false
+    ) -> [[String: Any]] {
+        guard messages.count > 4 else { return messages }
+        var result = messages
+
+        // Find safe split so we never sever an assistant tool_calls message from its following tool results.
+        let desiredTail = aggressive ? 4 : 6
+        var tailStart = max(2, result.count - desiredTail)
+        while tailStart > 2 && (result[tailStart]["role"] as? String) == "tool" {
+            tailStart -= 1
+        }
+
+        let toolLimit = aggressive ? 140 : 320
+        let assistantLimit = aggressive ? 220 : 600
+        let firstUserIdx = result.firstIndex { ($0["role"] as? String) == "user" }
+
+        for i in 0..<tailStart {
+            guard var role = result[i]["role"] as? String, role != "system" else { continue }
+            var msg = result[i]
+
+            // Always strip bulky old reasoning_content from compacted history turns.
+            if msg["reasoning_content"] != nil {
+                msg.removeValue(forKey: "reasoning_content")
+            }
+
+            if role == "tool", let txt = msg["content"] as? String, txt.count > toolLimit {
+                msg["content"] = String(txt.prefix(toolLimit)) + "\n…[truncated to fit context]"
+            } else if role == "assistant", let txt = msg["content"] as? String, txt.count > assistantLimit {
+                msg["content"] = String(txt.prefix(assistantLimit)) + "\n…[compacted]"
+            } else if role == "user" && i != firstUserIdx {
+                if let parts = msg["content"] as? [[String: Any]], aggressive {
+                    let textOnly = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
+                    msg["content"] = textOnly + "\n[earlier image omitted to fit context]"
+                } else if let txt = msg["content"] as? String, aggressive && txt.count > 800 {
+                    msg["content"] = String(txt.prefix(800)) + "\n…[compacted]"
+                }
+            }
+            role = ""
+            _ = role
+            result[i] = msg
+        }
+
+        // If still over budget in aggressive mode, drop the oldest middle turns cleanly while keeping system + first user + tail.
+        if estimateTokens(result) > targetTokens && tailStart > 2 {
+            var kept: [[String: Any]] = []
+            if let sys = result.first, (sys["role"] as? String) == "system" { kept.append(sys) }
+            if let fu = firstUserIdx, fu < tailStart { kept.append(result[fu]) }
+            let omitted = max(1, tailStart - kept.count)
+            kept.append(["role": "user", "content": "[Note: \(omitted) earlier intermediate tool steps were compacted to stay within the context window.]"])
+            kept.append(contentsOf: result[tailStart...])
+            if estimateTokens(kept) < estimateTokens(result) {
+                return kept
+            }
+        }
+        return result
+    }
+
+    func switchToVisionPreset() {
+        selectedPreset = .m4Vision
+        saveConfig()
+        let targetModel = selectedModel.isEmpty
+            ? (engine.liveModels.first?.id ?? Self.preferredDefaultModel(shared: engine.sharedModels, live: engine.liveModels))
+            : selectedModel
+        guard !targetModel.isEmpty else { return }
+        selectedModel = targetModel
+        let ctx = reasoningLevel.serverContextLabel
+        statusText = L10n.t("Switching to Vision HD (\(ctx))…", "Cambiando a Visión HD (\(ctx))…")
+        engine.switchToModel(targetModel, preset: .m4Vision, contextOverride: ctx, forceRestart: true)
+    }
+
+    func detectedLocalDriveFolders() -> [(label: String, url: URL)] {
+        var found: [(String, URL)] = []
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        let cloudStorage = home.appendingPathComponent("Library/CloudStorage")
+        if let items = try? fm.contentsOfDirectory(at: cloudStorage, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            for u in items where u.lastPathComponent.lowercased().contains("googledrive") || u.lastPathComponent.lowercased().contains("drive") {
+                found.append((u.lastPathComponent, u))
+            }
+        }
+        let iCloud = home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
+        if fm.fileExists(atPath: iCloud.path) {
+            found.append(("iCloud Drive", iCloud))
+        }
+        return found
+    }
+
+    func isDriveLinked() -> Bool {
+        let detected = Set(detectedLocalDriveFolders().map { $0.url.resolvingSymlinksInPath().path })
+        return recentWorkspaces.contains { detected.contains($0.resolvingSymlinksInPath().path) }
+    }
+
+    // MARK: - Agent Loop (Streaming OpenAI SSE to Splash)
+
+    private static func buildPromptBundle(text: String, attachments: [ChatAttachment], visionEnabled: Bool) -> (displayPrompt: String, modelPrompt: String, imageDataURLs: [String], imageThumbs: [Data]) {
+        let nonImageNames = attachments.filter { !$0.isImage }.map { "📎 \($0.name)" }
+        let imageNames = attachments.filter(\.isImage).map { "🖼 \($0.name)" }
+        let allBadges = imageNames + nonImageNames
+        let displayPrompt: String
+        if allBadges.isEmpty {
+            displayPrompt = text
+        } else {
+            let names = allBadges.joined(separator: "  ")
+            displayPrompt = text.isEmpty ? names : "\(names)\n\n\(text)"
+        }
+
+        var imageDataURLs: [String] = []
+        var imageThumbs: [Data] = []
+        let modelPrompt: String
+        if attachments.isEmpty {
+            modelPrompt = text
+        } else {
+            var blocks: [String] = []
+            for att in attachments {
+                if att.isImage {
+                    if let durl = att.imageDataURL { imageDataURLs.append(durl) }
+                    if let th = att.thumbnailData { imageThumbs.append(th) }
+                    let dims = (att.width != nil && att.height != nil) ? "\(att.width!)×\(att.height!)" : "unknown size"
+                    if visionEnabled {
+                        if att.extractedText.isEmpty {
+                            blocks.append("--- Attached image: \(att.name) (\(dims)) — attached directly for visual inspection ---")
+                        } else {
+                            blocks.append("--- Attached image: \(att.name) (\(dims)) — attached directly for visual inspection ---\nOCR text (supplementary):\n\(att.extractedText)\n--- End of \(att.name) ---")
+                        }
+                    } else if att.extractedText.isEmpty {
+                        blocks.append("--- Attached image: \(att.name) (\(dims)) ---\nText-only mode: OCR detected no text. Switch to Smart/Vision preset to view pixels.\n--- End of \(att.name) ---")
+                    } else {
+                        blocks.append("--- Attached image: \(att.name) (\(dims)) ---\nOCR text:\n\(att.extractedText)\n--- End of \(att.name) ---")
+                    }
+                } else {
+                    let snippet = att.extractedText.isEmpty
+                        ? "(No extractable text found in \(att.name))"
+                        : String(att.extractedText.prefix(12_000))
+                    blocks.append("--- Attached file: \(att.name) (\(att.kind.uppercased())) ---\n\(snippet)\n--- End of \(att.name) ---")
+                }
+            }
+            let header = blocks.joined(separator: "\n\n")
+            modelPrompt = text.isEmpty ? header : "\(header)\n\nUser request:\n\(text)"
+        }
+        return (displayPrompt, modelPrompt, imageDataURLs, imageThumbs)
+    }
+
+
+
+    private func sendHybridPrompt(_ text: String) {
+        guard GeminiCloudClient.hasAPIKey else {
+            print("[HybridDebug] sendHybridPrompt: hasAPIKey == FALSE → fallback local")
+            sendPromptWithForceLocal(text)
+            return
+        }
+        print("[HybridDebug] sendHybridPrompt: INICIANDO con Gemini (\(GeminiCloudClient.selectedModel))")
+        let targetConvId = currentConvId ?? String(UUID().uuidString.prefix(12))
+        guard !coordinator.isRunning(targetConvId) else { return }
+
+        if apiHistory.isEmpty {
+            currentConvTitle = String(text.prefix(44)) + (text.count > 44 ? "…" : "")
+        }
+        currentConvId = targetConvId
+        let convTitle = currentConvTitle
+        let convWorkspace = workspaceURL
+        let wsPath = convWorkspace.path
+
+        coordinator.ensureSession(
+            id: targetConvId,
+            title: convTitle,
+            workspaceURL: convWorkspace,
+            workspaceBeforeTemp: workspaceBeforeTemp,
+            activeClassId: activeClassId,
+            activeClassSubfolder: activeClassSubfolder
+        )
+
+        let priorHistory: [GeminiCloudClient.ChatMessage] = apiHistory.compactMap { msg in
+            let role = msg.role == "assistant" ? "model" : (msg.role == "user" ? "user" : "")
+            guard !role.isEmpty, let content = msg.content, !content.isEmpty else { return nil }
+            return GeminiCloudClient.ChatMessage(role: role, text: content)
+        }
+
+        let userMsg = UIMessage(role: .user, text: text, timestamp: Date())
+        var placeholderAssistant = UIMessage(role: .assistant, text: "", timestamp: Date())
+        placeholderAssistant.replyModelLabel = "Gemini · \(GeminiCloudClient.selectedModel)"
+        messages.append(userMsg)
+        messages.append(placeholderAssistant)
+        apiHistory.append(SavedMessage(role: "user", content: text, image_data_urls: nil, timestamp: Date()))
+
+        let assistantIndex = messages.count - 1
+        let startedAt = Date()
+        isRunning = true
+        statusText = "Gemini..."
+
+        _ = coordinator.beginTask(id: targetConvId) { [weak self] in
+            guard let self else { return }
+            self.mutateSession(targetConvId) { s in
+                s.isRunning = true
+                s.statusText = "Gemini..."
+                s.currentTurnStartedAt = startedAt
+                s.messages = self.messages
+                s.apiHistory = self.apiHistory
+            }
+            if let snap = self.coordinator.session(for: targetConvId), !snap.apiHistory.isEmpty {
+                self.saveConversationSnapshot(
+                    id: snap.id,
+                    title: snap.title,
+                    workspacePath: snap.workspaceURL.path,
+                    messages: snap.apiHistory
+                )
+            }
+            do {
+                let route = try await GeminiCloudClient.routeHybrid(
+                    history: priorHistory,
+                    userMessage: text,
+                    workspacePath: wsPath
+                )
+                switch route {
+                case .answer(let reply):
+                    NotificationCenter.default.post(name: NSNotification.Name("dm.stopLocalAgent"), object: nil)
+                    let modelTag = "Gemini · \(GeminiCloudClient.selectedModel)"
+                    self.mutateSession(targetConvId) { s in
+                        if assistantIndex < s.messages.count {
+                            s.messages[assistantIndex].text = reply
+                            s.messages[assistantIndex].replyModelLabel = modelTag
+                        }
+                        s.apiHistory.append(SavedMessage(role: "assistant", content: reply, image_data_urls: nil, timestamp: Date()))
+                        s.isRunning = false
+                        s.statusText = "Ready"
+                        s.currentTurnStartedAt = nil
+                    }
+                    if self.currentConvId == targetConvId {
+                        if assistantIndex < self.messages.count {
+                            self.messages[assistantIndex].text = reply
+                            self.messages[assistantIndex].replyModelLabel = modelTag
+                        }
+                        self.apiHistory.append(SavedMessage(role: "assistant", content: reply, image_data_urls: nil, timestamp: Date()))
+                        self.isRunning = false
+                        self.statusText = "Ready"
+                    }
+                    if let snap = self.coordinator.session(for: targetConvId), !snap.apiHistory.isEmpty {
+                        self.saveConversationSnapshot(
+                            id: snap.id,
+                            title: snap.title,
+                            workspacePath: snap.workspaceURL.path,
+                            messages: snap.apiHistory
+                        )
+                    }
+                case .delegateLocal(let instruction):
+                    // Quitamos el placeholder de Gemini Y la burbuja de usuario duplicada antes de despertar al agente local
+                    let userIdx = assistantIndex - 1
+                    self.mutateSession(targetConvId) { s in
+                        if assistantIndex < s.messages.count {
+                            s.messages[assistantIndex].text = "Planificando con Gemini…"
+                            s.messages[assistantIndex].replyModelLabel = "Gemini"
+                        }
+                        s.statusText = "Planificando con Gemini…"
+                    }
+                    if self.currentConvId == targetConvId {
+                        if assistantIndex < self.messages.count {
+                            self.messages[assistantIndex].text = "Planificando con Gemini…"
+                            self.messages[assistantIndex].replyModelLabel = "Gemini"
+                        }
+                        self.statusText = "Planificando con Gemini…"
+                    }
+                    var localInstruction = instruction
+                    if let key = GeminiCloudClient.apiKey, !key.isEmpty {
+                        let historyText = priorHistory.suffix(12).map { "\($0.role.uppercased()): \($0.text)" }.joined(separator: "\n\n")
+                        let orchestrator = HybridOrchestrator(model: GeminiCloudClient.selectedModel)
+                        do {
+                            let plan = try await orchestrator.plan(userMessage: instruction, history: historyText, apiKey: key)
+                            print("[HybridOrchestrator] OK — \(plan.steps.count) pasos")
+                            if !plan.steps.isEmpty {
+                                let stepsText = plan.steps.map { step in
+                                    "Paso \(step.step): \(step.objective)\n- Herramientas: \(step.allowedTools.joined(separator: ", "))\n- Contexto: \(step.contextSummary)\n- Éxito: \(step.doneCriteria)"
+                                }.joined(separator: "\n\n")
+                                localInstruction = "Resumen: \(plan.summaryForUser)\n\nEjecuta únicamente estos pasos en orden:\n\n\(stepsText)"
+                                self.pendingOrchestratorLabel = "✦ Gemini (\(plan.steps.count) pasos) → Qwen / Local"
+                            } else {
+                                self.pendingOrchestratorLabel = "Gemini (sin pasos) → Qwen / Local"
+                            }
+                        } catch {
+                            print("[HybridOrchestrator] ERROR: \(error)")
+                            self.pendingOrchestratorLabel = "Gemini (fallback) → Qwen / Local"
+                        }
+                    } else {
+                        print("[HybridOrchestrator] Sin API Key disponible")
+                    }
+                    // Limpiar el mensaje temporal justo antes de que el agente local lo re-inserte (sin parpadeo)
+                    self.mutateSession(targetConvId) { s in
+                        if assistantIndex < s.messages.count {
+                            s.messages.remove(at: assistantIndex)
+                        }
+                        if userIdx >= 0 && userIdx < s.messages.count && s.messages[userIdx].role == .user {
+                            s.messages.remove(at: userIdx)
+                        }
+                        if let last = s.apiHistory.last, last.role == "user" {
+                            s.apiHistory.removeLast()
+                        }
+                        s.isRunning = false
+                        s.statusText = "Local (Agente)..."
+                    }
+                    if self.currentConvId == targetConvId {
+                        if assistantIndex < self.messages.count {
+                            self.messages.remove(at: assistantIndex)
+                        }
+                        if userIdx >= 0 && userIdx < self.messages.count && self.messages[userIdx].role == .user {
+                            self.messages.remove(at: userIdx)
+                        }
+                        if let last = self.apiHistory.last, last.role == "user" {
+                            self.apiHistory.removeLast()
+                        }
+                        self.isRunning = false
+                        self.statusText = "Local (Agente)..."
+                    }
+                    self.sendPromptWithForceLocal(localInstruction)
+                }
+            } catch {
+                let errText = "Error Gemini: \(error.localizedDescription)"
+                self.mutateSession(targetConvId) { s in
+                    if assistantIndex < s.messages.count {
+                        s.messages[assistantIndex].text = errText
+                        s.messages[assistantIndex].replyModelLabel = "Gemini"
+                    }
+                    s.isRunning = false
+                    s.statusText = "Error"
+                    s.currentTurnStartedAt = nil
+                }
+                if self.currentConvId == targetConvId {
+                    if assistantIndex < self.messages.count {
+                        self.messages[assistantIndex].text = errText
+                        self.messages[assistantIndex].replyModelLabel = "Gemini"
+                    }
+                    self.isRunning = false
+                    self.statusText = "Error"
+                }
+            }
+        }
+    }
+
+    private func sendPromptWithForceLocal(_ rawText: String) {
+        let prevMode = ChatProviderMode.current
+        ChatProviderMode.current = .local
+        defer { ChatProviderMode.current = prevMode }
+        sendPrompt(rawText)
+    }
+
+    private func sendGeminiDirectPrompt(_ text: String) {
+        let targetConvId = currentConvId ?? String(UUID().uuidString.prefix(12))
+        guard !coordinator.isRunning(targetConvId) else { return }
+
+        if apiHistory.isEmpty {
+            currentConvTitle = String(text.prefix(44)) + (text.count > 44 ? "…" : "")
+        }
+        currentConvId = targetConvId
+        let convTitle = currentConvTitle
+        let convWorkspace = workspaceURL
+
+        coordinator.ensureSession(
+            id: targetConvId,
+            title: convTitle,
+            workspaceURL: convWorkspace,
+            workspaceBeforeTemp: workspaceBeforeTemp,
+            activeClassId: activeClassId,
+            activeClassSubfolder: activeClassSubfolder
+        )
+
+        let priorHistory: [GeminiCloudClient.ChatMessage] = apiHistory.compactMap { msg in
+            let role = msg.role == "assistant" ? "model" : (msg.role == "user" ? "user" : "")
+            guard !role.isEmpty else { return nil }
+            guard let content = msg.content, !content.isEmpty else { return nil }
+            return GeminiCloudClient.ChatMessage(role: role, text: content)
+        }
+
+        let userMsg = UIMessage(role: .user, text: text, timestamp: Date())
+        var placeholderAssistant = UIMessage(role: .assistant, text: "", timestamp: Date())
+        placeholderAssistant.replyModelLabel = "Gemini · \(GeminiCloudClient.selectedModel)"
+        messages.append(userMsg)
+        messages.append(placeholderAssistant)
+        apiHistory.append(SavedMessage(role: "user", content: text, image_data_urls: nil, timestamp: Date()))
+
+        let assistantIndex = messages.count - 1
+        let startedAt = Date()
+        isRunning = true
+        statusText = "Gemini..."
+
+        _ = coordinator.beginTask(id: targetConvId) { [weak self] in
+            guard let self else { return }
+            self.mutateSession(targetConvId) { s in
+                s.isRunning = true
+                s.statusText = "Gemini..."
+                s.currentTurnStartedAt = startedAt
+                s.messages = self.messages
+                s.apiHistory = self.apiHistory
+            }
+            do {
+                let reply = try await GeminiCloudClient.sendChat(history: priorHistory, userMessage: text)
+                self.mutateSession(targetConvId) { s in
+                    if assistantIndex < s.messages.count {
+                        s.messages[assistantIndex].text = reply
+                        s.messages[assistantIndex].replyModelLabel = "Gemini · \(GeminiCloudClient.selectedModel)"
+                    }
+                    s.apiHistory.append(SavedMessage(role: "assistant", content: reply, image_data_urls: nil, timestamp: Date()))
+                    s.isRunning = false
+                    s.statusText = "Ready"
+                    s.currentTurnStartedAt = nil
+                }
+                if self.currentConvId == targetConvId {
+                    if assistantIndex < self.messages.count {
+                        self.messages[assistantIndex].text = reply
+                        self.messages[assistantIndex].replyModelLabel = "Gemini · \(GeminiCloudClient.selectedModel)"
+                    }
+                    self.apiHistory.append(SavedMessage(role: "assistant", content: reply, image_data_urls: nil, timestamp: Date()))
+                    self.isRunning = false
+                    self.statusText = "Ready"
+                }
+            } catch {
+                let errText = "Error Gemini: \(error.localizedDescription)"
+                self.mutateSession(targetConvId) { s in
+                    if assistantIndex < s.messages.count {
+                        s.messages[assistantIndex].text = errText
+                    }
+                    s.isRunning = false
+                    s.statusText = "Error"
+                    s.currentTurnStartedAt = nil
+                }
+                if self.currentConvId == targetConvId {
+                    if assistantIndex < self.messages.count {
+                        self.messages[assistantIndex].text = errText
+                    }
+                    self.isRunning = false
+                    self.statusText = "Error"
+                }
+            }
+        }
+    }
+
+    func sendPrompt(_ rawText: String) {
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !attachedFiles.isEmpty else { return }
+
+        if ChatProviderMode.current == .geminiDirect && attachedFiles.isEmpty {
+            sendGeminiDirectPrompt(text)
+            return
+        }
+        print("[HybridDebug] mode=\(ChatProviderMode.current) attachedFiles=\(attachedFiles.count) hasAPIKey=\(GeminiCloudClient.hasAPIKey)")
+        if ChatProviderMode.current == .hybrid && attachedFiles.isEmpty {
+            sendHybridPrompt(text)
+            return
+        }
+        
+        let targetConvId = currentConvId ?? String(UUID().uuidString.prefix(12))
+        // Prevent duplicate generation tasks for the same conversation while allowing other chats to run/queue.
+        guard !coordinator.isRunning(targetConvId) else { return }
+
+        let attachments = attachedFiles
+        let pendingTasks = attachments.reduce(into: [UUID: Task<ChatAttachment?, Never>]()) { acc, att in
+            if att.isProcessing, let task = attachmentTasks[att.id] {
+                acc[att.id] = task
+            }
+        }
+        for id in pendingTasks.keys {
+            attachmentTasks.removeValue(forKey: id)
+        }
+        attachedFiles = []
+
+        if apiHistory.isEmpty {
+            let titleSrc = text.isEmpty ? (attachments.first?.name ?? "Chat") : text
+            currentConvTitle = String(titleSrc.prefix(44)) + (titleSrc.count > 44 ? "…" : "")
+        }
+        currentConvId = targetConvId
+        let convTitle = currentConvTitle
+        let convWorkspace = workspaceURL
+        let convBeforeTemp = workspaceBeforeTemp
+        let convClassId = activeClassId
+        let convClassSub = activeClassSubfolder
+
+        coordinator.ensureSession(
+            id: targetConvId,
+            title: convTitle,
+            workspaceURL: convWorkspace,
+            workspaceBeforeTemp: convBeforeTemp,
+            activeClassId: convClassId,
+            activeClassSubfolder: convClassSub
+        )
+
+        let willUseVision = selectedPreset.enablesVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision != false)
+        let userMsgIndex: Int
+        let userDisplay: UIMessage
+        var newSavedUser: SavedMessage? = nil
+        if pendingTasks.isEmpty {
+            let bundle = Self.buildPromptBundle(text: text, attachments: attachments, visionEnabled: willUseVision)
+            newSavedUser = SavedMessage(
+                role: "user",
+                content: bundle.modelPrompt,
+                image_data_urls: bundle.imageDataURLs.isEmpty ? nil : bundle.imageDataURLs,
+                timestamp: Date()
+            )
+            userMsgIndex = messages.count
+            userDisplay = UIMessage(
+                role: .user,
+                text: bundle.displayPrompt,
+                imageThumbnails: bundle.imageThumbs
+            )
+        } else {
+            let bundle = Self.buildPromptBundle(text: text, attachments: attachments, visionEnabled: willUseVision)
+            userMsgIndex = messages.count
+            userDisplay = UIMessage(role: .user, text: bundle.displayPrompt)
+        }
+
+        let currentSaved = apiHistory
+        let currentUIMsgs = messages
+        coordinator.updateSession(targetConvId) { s in
+            s.title = convTitle
+            s.workspaceURL = convWorkspace
+            s.workspaceBeforeTemp = convBeforeTemp
+            s.activeClassId = convClassId
+            s.activeClassSubfolder = convClassSub
+            s.apiHistory = currentSaved + (newSavedUser.map { [$0] } ?? [])
+            s.messages = currentUIMsgs + [userDisplay]
+            s.planSteps = []
+            s.modelAlert = nil
+            s.lastModelActivityAt = Date()
+            s.statusText = pendingTasks.isEmpty ? "Connecting to Splash…" : L10n.t("Preparing attachment…", "Preparando adjunto…")
+        }
+        if let updated = coordinator.session(for: targetConvId) {
+            applySessionToView(updated)
+            if newSavedUser != nil {
+                // Persist immediately so switching chats mid-turn never loses this conversation!
+                saveConversationSnapshot(id: updated.id, title: updated.title, workspacePath: updated.workspaceURL.path, messages: updated.apiHistory)
+            }
+        }
+
+        _ = coordinator.beginTask(id: targetConvId) { [weak self] in
+            await self?.runAgentLoop(
+                convID: targetConvId,
+                pendingAttachments: attachments,
+                pendingTasks: pendingTasks,
+                userMsgIndex: pendingTasks.isEmpty ? nil : userMsgIndex,
+                rawUserText: text
+            )
+        }
+        if let updated = coordinator.session(for: targetConvId), currentConvId == targetConvId {
+            applySessionToView(updated)
+        }
+    }
+
+    private func systemPrompt(
+        workspaceOverride: URL? = nil,
+        activeClassOverride: ClassFolder? = nil,
+        activeSubfolderOverride: String? = nil
+    ) -> String {
+        let effectiveWorkspace = workspaceOverride ?? workspaceURL
+        let effectiveClass = activeClassOverride ?? activeClass
+        let effectiveSub = activeSubfolderOverride ?? activeClassSubfolder
+        var caps: [String] = []
+        if enableFiles {
+            caps.append(permissionMode == .readonly ? "inspect/search workspace files (read-only)" : "create, read, edit, search, and delete workspace files")
+        }
+        if enableShell && permissionMode != .readonly {
+            caps.append("run zsh commands inside the workspace")
+        }
+        if enableWeb {
+            caps.append("search the live internet (web_search) and fetch pages (fetch_url)")
+        }
+        let capText = caps.isEmpty ? "chat only" : caps.joined(separator: "; ")
+        var classBlock = ""
+        if let cls = effectiveClass {
+            let scopedSub = effectiveSub.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let relevantMaterials: [ClassMaterial]
+            if scopedSub.isEmpty {
+                relevantMaterials = cls.materials
+            } else {
+                let prefix = scopedSub + "/"
+                relevantMaterials = cls.materials.filter { $0.subfolder == scopedSub || $0.subfolder.hasPrefix(prefix) }
+            }
+            let listing = relevantMaterials.isEmpty
+                ? "(no documents uploaded yet in this scope)"
+                : relevantMaterials.map { "- \($0.displayPath) (\($0.kind.uppercased()), \($0.unitCount) \($0.kind == "pptx" ? "slides" : ($0.kind == "pdf" ? "pages" : "lines")))" }.joined(separator: "\n")
+            let scopeLine = scopedSub.isEmpty
+                ? "Scope: Entire '\(cls.name)' folder"
+                : "Pinned Subfolder Skill: Focus directly on '\(cls.name)/\(scopedSub)' (only pull from other subfolders if explicitly asked)."
+            classBlock = """
+
+            Active Class Context: \(cls.name)\(cls.code.isEmpty ? "" : " (\(cls.code))")
+            \(scopeLine)
+            Dedicated folder: \(cls.folderPath)
+            Uploaded materials in scope:
+            \(listing)
+            When answering questions about this class/folder, ALWAYS call search_class_materials or read_class_material first and cite exact filenames and page/slide numbers.
+            """
+        }
+
+        // Keep systemPrompt() byte-stable across turns to preserve Splash KV prefix caching!
+        // Inline full instructions only when explicitly pinned; otherwise list skill names compactly.
+        let pinnedSkills = skillManager.skills
+            .filter { pinnedSkillIds.contains($0.id) }
+            .sorted { $0.id < $1.id }
+        var skillBlock = ""
+        if !pinnedSkills.isEmpty {
+            let entries = pinnedSkills.map { sk in
+                let trimmedBody = String(sk.body.prefix(1500))
+                let dirHint = sk.directoryPath.isEmpty ? "" : "\nSkill dir: \(sk.directoryPath)"
+                return "### Pinned Skill: \(sk.name)\(dirHint)\n\(trimmedBody)"
+            }.joined(separator: "\n\n")
+            skillBlock = "\n\n\(entries)\n"
+        } else if !skillManager.skills.isEmpty {
+            let names = skillManager.skills.map(\.name).sorted().joined(separator: ", ")
+            skillBlock = "\nAvailable skills: \(names) (call read_skill when needed)."
+        }
+
+        return """
+        You are DarkMatter, a local macOS agentic coding, design & research assistant.
+        OS: macOS | Workspace: \(effectiveWorkspace.path) | Mode: \(permissionMode.rawValue) | Tools: \(capText)
+        \(classBlock)\(skillBlock)
+
+        Rules:
+        - When an image is attached, inspect it directly with vision (do NOT call `inspect_image` unless you need extra OCR text).
+        - For 3+ step tasks (apps, emulators, reports, multi-file edits), your VERY FIRST tool call MUST be `update_plan`, and update it after EACH step (mark finished steps `done` and only the current step `in_progress`).
+        - Use `create_swift_project` for Xcode/SwiftUI apps, `create_pdf` (1 call) for PDFs, `save_artifact` for reports, `read_skill` for skills.
+        - Read before editing; verify code with `run_command`; cite URLs for `web_search`/`fetch_url`.
+        - Keep replies concise and structured.
+        """
+    }
+
+    /// Ensures at most one step is `in_progress` at a time and promotes the first `pending` step
+    /// whenever none is active yet so the animated indicator tracks the real current task.
+    nonisolated static func normalizePlanSteps(_ raw: [PlanStep]) -> [PlanStep] {
+        var steps = raw
+        var activeFound = false
+        for i in steps.indices where steps[i].status == "in_progress" {
+            if !activeFound {
+                activeFound = true
+            } else {
+                steps[i].status = "pending"
+            }
+        }
+        if !activeFound, let firstPending = steps.firstIndex(where: { $0.status == "pending" }) {
+            steps[firstPending].status = "in_progress"
+        }
+        return steps
+    }
+
+    private func startStallWatchdog(turnConvId: String) {
+        let task = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard let self,
+                      let session = self.coordinator.session(for: turnConvId),
+                      session.isRunning else { return }
+                if session.isQueued || session.pendingApproval != nil || session.isGeneratingImage {
+                    self.mutateSession(turnConvId) { s in s.lastModelActivityAt = Date() }
+                    continue
+                }
+                if self.engine.memoryPressure.lowercased() == "critical" {
+                    self.mutateSession(turnConvId) { s in
+                        s.modelAlert = ModelAlert(
+                            id: "mem-critical",
+                            severity: .critical,
+                            title: L10n.t("Critical memory pressure", "Presión de memoria crítica"),
+                            message: L10n.t("Close heavy apps or lower the context window to avoid stalling.", "Cierra apps pesadas o baja la ventana de contexto para evitar bloqueos."),
+                            action: .stop
+                        )
+                    }
+                    continue
+                }
+                let silentSecs = Int(Date().timeIntervalSince(session.lastModelActivityAt))
+                if let evaluated = Self.evaluateStallAlert(silentSeconds: silentSecs) {
+                    if evaluated.id == "stall-crit" && self.stallRecoveryState == .generating {
+                        self.stallCountForCurrentTask += 1
+                        if self.stallCountForCurrentTask == 1 {
+                            self.stallRecoveryState = .diagnosing
+                            self.mutateSession(turnConvId) { s in
+                                s.modelAlert = ModelAlert(
+                                    id: "stall-crit",
+                                    severity: .warning,
+                                    title: L10n.t("Stall detected — diagnosing & recovering", "Bloqueo detectado — diagnosticando"),
+                                    message: L10n.t(
+                                        "No output for \(silentSecs)s. Attempting local recovery without losing context.",
+                                        "Sin salida por \(silentSecs)s. Intentando recuperación local sin perder contexto."
+                                    ),
+                                    action: .stop
+                                )
+                            }
+                            self.stallRecoveryState = .recovering
+                        } else {
+                            self.stallRecoveryState = .gemini_emergency_handoff
+                            self.mutateSession(turnConvId) { s in
+                                s.modelAlert = ModelAlert(
+                                    id: "stall-crit",
+                                    severity: .critical,
+                                    title: L10n.t("Second stall — escalating to Gemini", "Segundo bloqueo — escalando a Gemini"),
+                                    message: L10n.t(
+                                        "Local recovery stalled twice (\(silentSecs)s). Emergency escalation bypasses the normal handoff limit.",
+                                        "La recuperación local se detuvo dos veces (\(silentSecs)s). La escalación omite el límite normal."
+                                    ),
+                                    action: .stop
+                                )
+                            }
+                        }
+                    } else {
+                        self.mutateSession(turnConvId) { s in s.modelAlert = evaluated }
+                    }
+                } else if session.modelAlert?.id == "stall-warn" || session.modelAlert?.id == "stall-crit" {
+                    self.stallRecoveryState = .generating
+                    self.mutateSession(turnConvId) { s in s.modelAlert = nil }
+                }
+            }
+        }
+        coordinator.updateSession(turnConvId) { s in
+            s.watchdogTask?.cancel()
+            s.watchdogTask = task
+        }
+    }
+
+    nonisolated static func evaluateStallAlert(silentSeconds: Int) -> ModelAlert? {
+        if silentSeconds >= 90 {
+            return ModelAlert(
+                id: "stall-crit",
+                severity: .critical,
+                title: L10n.t("Model appears stuck", "El modelo parece trabado"),
+                message: L10n.t(
+                    "No output for \(silentSeconds)s. Stop and retry with a lower thinking level or shorter prompt.",
+                    "Sin respuesta por \(silentSeconds)s. Detén y reintenta con menos pensamiento o un prompt más corto."
+                ),
+                action: .stop
+            )
+        }
+        if silentSeconds >= 45 {
+            return ModelAlert(
+                id: "stall-warn",
+                severity: .warning,
+                title: L10n.t("Model is taking longer than usual", "El modelo tarda más de lo normal"),
+                message: L10n.t(
+                    "Waiting \(silentSeconds)s without new tokens or tool output.",
+                    "Esperando \(silentSeconds)s sin tokens nuevos ni actividad."
+                ),
+                action: .stop
+            )
+        }
+        return nil
+    }
+
+    private func runAgentLoop(
+        convID turnConvId: String,
+        pendingAttachments: [ChatAttachment] = [],
+        pendingTasks: [UUID: Task<ChatAttachment?, Never>] = [:],
+        userMsgIndex: Int? = nil,
+        rawUserText: String = ""
+    ) async {
+        guard let initialSession = coordinator.session(for: turnConvId) else { return }
+        let turnTitle = initialSession.title
+        let turnWorkspaceURL = initialSession.workspaceURL
+        let turnWorkspacePath = turnWorkspaceURL.path
+        let turnActiveClass = initialSession.activeClassId.flatMap { cid in classes.first { $0.id == cid } }
+        let turnActiveSubfolder = initialSession.activeClassSubfolder
+        var turnToolCallsCount = 0
+        var turnHadError = false
+        var lastFailedToolName = ""
+        var consecutiveToolFailures = 0
+        var finishedWithMaxSteps = false
+
+        defer {
+            coordinator.releaseInferenceSlot(for: turnConvId)
+            mutateSession(turnConvId) { s in
+                s.watchdogTask?.cancel()
+                s.watchdogTask = nil
+                s.isRunning = false
+                s.isQueued = false
+                s.isGeneratingImage = false
+                s.currentTurnStartedAt = nil
+                s.pendingApproval = nil
+                s.planSteps = []
+                if let last = s.messages.indices.last, s.messages[last].isStreaming {
+                    s.messages[last].isStreaming = false
+                    s.messages[last].endedAt = Date()
+                }
+            }
+            if autoThinking {
+                let ongoing = turnActiveClass != nil || (coordinator.session(for: turnConvId)?.messages.count ?? 0) >= 6
+                let cool = Self.cooldownThinkingLevel(
+                    hadError: turnHadError,
+                    totalToolCalls: turnToolCallsCount,
+                    hasOngoingContext: ongoing
+                )
+                if reasoningLevel.stepIndex > cool.level.stepIndex {
+                    reasoningLevel = cool.level
+                    enableThinking = (cool.level != .off)
+                    lastAutoReason = cool.reason
+                    saveConfig()
+                }
+            }
+            if let finalSession = coordinator.session(for: turnConvId) {
+                saveConversationSnapshot(
+                    id: turnConvId,
+                    title: turnTitle,
+                    workspacePath: turnWorkspacePath,
+                    messages: finalSession.apiHistory
+                )
+            }
+        }
+
+        // Resolve any pending drag-and-drop OCR/extraction tasks first so queued turns start instantly.
+        if !pendingTasks.isEmpty {
+            mutateSession(turnConvId) { s in
+                s.statusText = L10n.t("Preparing attachment…", "Preparando adjunto…")
+            }
+            var resolved: [ChatAttachment] = []
+            for att in pendingAttachments {
+                if let task = pendingTasks[att.id] {
+                    if let finished = await task.value {
+                        resolved.append(finished)
+                    }
+                } else {
+                    resolved.append(att)
+                }
+            }
+            if Task.isCancelled { return }
+            let willUseVision = selectedPreset.enablesVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision != false)
+            let bundle = Self.buildPromptBundle(text: rawUserText, attachments: resolved, visionEnabled: willUseVision)
+            mutateSession(turnConvId) { s in
+                if let uIdx = userMsgIndex, s.messages.indices.contains(uIdx) {
+                    s.messages[uIdx].text = bundle.displayPrompt
+                    s.messages[uIdx].imageThumbnails = bundle.imageThumbs
+                }
+                s.apiHistory.append(SavedMessage(
+                    role: "user",
+                    content: bundle.modelPrompt,
+                    image_data_urls: bundle.imageDataURLs.isEmpty ? nil : bundle.imageDataURLs,
+                    timestamp: Date()
+                ))
+                s.statusText = "Connecting to Splash…"
+            }
+            if let updated = coordinator.session(for: turnConvId) {
+                saveConversationSnapshot(id: turnConvId, title: turnTitle, workspacePath: turnWorkspacePath, messages: updated.apiHistory)
+            }
+        }
+
+        // Safely serialize inference against Splash (--max-concurrent-requests 1) so switching chats
+        // never cancels background generation and competing turns queue cleanly in FIFO order.
+        let acquired = await coordinator.acquireInferenceSlot(for: turnConvId)
+        guard acquired, !Task.isCancelled else { return }
+        if let s = coordinator.session(for: turnConvId), currentConvId == turnConvId {
+            applySessionToView(s)
+        }
+        mutateSession(turnConvId) { s in
+            s.lastModelActivityAt = Date()
+            s.statusText = "Connecting to Splash…"
+        }
+        startStallWatchdog(turnConvId: turnConvId)
+
+        // Dynamically choose optimal Thinking Level for this turn when Auto is enabled.
+        if autoThinking {
+            let historyCount = coordinator.session(for: turnConvId)?.apiHistory.count ?? 0
+            let hasImgs = pendingAttachments.contains(where: \.isImage) || (coordinator.session(for: turnConvId)?.apiHistory.last?.image_data_urls?.isEmpty == false)
+            let hasDocs = pendingAttachments.contains(where: { !$0.isImage })
+            let rec = Self.recommendThinkingLevel(
+                prompt: rawUserText,
+                hasImages: hasImgs,
+                hasAttachments: hasDocs,
+                hasActiveClass: turnActiveClass != nil,
+                historyCount: historyCount,
+                recentToolCalls: 0,
+                hasToolError: false
+            )
+            reasoningLevel = rec.level
+            enableThinking = (rec.level != .off)
+            lastAutoReason = rec.reason
+            saveConfig()
+        }
+
+        let base = engine.splashURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let endpoint = URL(string: "\(base)/v1/chat/completions") else {
+            appendError("Invalid Splash URL: \(engine.splashURL)", to: turnConvId)
+            return
+        }
+
+        // Auto-select Qwen (or first ready model) and auto-start Splash if offline on send
+        await engine.probe()
+        if selectedModel.isEmpty {
+            let pick = Self.preferredDefaultModel(shared: engine.sharedModels, live: engine.liveModels)
+            if !pick.isEmpty {
+                selectedModel = pick
+                saveConfig()
+            }
+        }
+        if !engine.isConnected {
+            engine.refreshSharedModels()
+            let targetModel = selectedModel.isEmpty
+                ? Self.preferredDefaultModel(shared: engine.sharedModels, live: engine.liveModels)
+                : selectedModel
+            if !targetModel.isEmpty && engine.runtimeAvailable {
+                selectedModel = targetModel
+                saveConfig()
+                let shortName = L10n.compactModelName(targetModel)
+                if !engine.managedRunning {
+                    mutateSession(turnConvId) { s in
+                        s.statusText = L10n.t("Starting \(shortName)…", "Iniciando \(shortName)…")
+                    }
+                    let ctxOverride: String?
+                    if selectedPreset == .m4Fast {
+                        ctxOverride = nil
+                    } else if autoThinking && reasoningLevel.serverContextTokens < 49152 {
+                        ctxOverride = "48K"
+                    } else {
+                        ctxOverride = reasoningLevel.serverContextLabel
+                    }
+                    engine.startEngine(modelId: targetModel, preset: selectedPreset, contextOverride: ctxOverride)
+                } else {
+                    mutateSession(turnConvId) { s in
+                        s.statusText = L10n.t("Waiting for \(shortName)…", "Esperando a \(shortName)…")
+                    }
+                }
+                let deadline = Date().addingTimeInterval(90)
+                while !engine.isConnected && Date() < deadline && !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    await engine.probe()
+                }
+            }
+        }
+        if Task.isCancelled { return }
+        if !engine.isConnected {
+            appendError(L10n.t(
+                "Could not connect to Splash at \(engine.splashURL). Install Splash.app or start a model from Settings.",
+                "No se pudo conectar con Splash en \(engine.splashURL). Instala Splash.app o inicia un modelo desde Ajustes."
+            ), to: turnConvId)
+            mutateSession(turnConvId) { s in s.statusText = "Offline" }
+            return
+        }
+        if let firstLive = engine.liveModels.first,
+           selectedModel.isEmpty || !engine.liveModels.contains(where: { $0.id == selectedModel }) {
+            selectedModel = firstLive.id
+        }
+
+        let tools = ToolEngine.toolSchemas(
+            enableFiles: enableFiles,
+            enableShell: enableShell,
+            enableWeb: enableWeb,
+            mode: permissionMode,
+            hasActiveClass: turnActiveClass != nil,
+            includeImageGen: enableImageGen && Self.promptRequestsImageGen(rawUserText)
+        )
+
+        let modelHasVision = engine.liveModels.first(where: { $0.id == selectedModel })?.vision ?? false
+        let activeModelSupportsVision = modelHasVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision == true)
+        var working: [[String: Any]] = [[
+            "role": "system",
+            "content": systemPrompt(
+                workspaceOverride: turnWorkspaceURL,
+                activeClassOverride: turnActiveClass,
+                activeSubfolderOverride: turnActiveSubfolder
+            )
+        ]]
+        let seedHistory = coordinator.session(for: turnConvId)?.apiHistory ?? []
+        for m in seedHistory {
+            var dict: [String: Any] = ["role": m.role]
+            if m.role == "user", let imgs = m.image_data_urls, !imgs.isEmpty, activeModelSupportsVision {
+                var parts: [[String: Any]] = [["type": "text", "text": m.content ?? ""]]
+                for url in imgs {
+                    parts.append(["type": "image_url", "image_url": ["url": url]])
+                }
+                dict["content"] = parts
+            } else {
+                dict["content"] = m.content ?? ""
+            }
+            if let rc = m.reasoning_content, !rc.isEmpty { dict["reasoning_content"] = rc }
+            if let tcs = m.tool_calls, !tcs.isEmpty {
+                dict["tool_calls"] = tcs.map {
+                    ["id": $0.id, "type": $0.type, "function": ["name": $0.function.name, "arguments": $0.function.arguments]]
+                }
+            }
+            if let tid = m.tool_call_id { dict["tool_call_id"] = tid }
+            if let nm = m.name { dict["name"] = nm }
+            working.append(dict)
+        }
+
+        // Single UIMessage shared across all steps of this turn in THIS conversation only.
+        let turnStart = Date()
+        var msgIndex = 0
+        mutateSession(turnConvId) { s in
+            msgIndex = s.messages.count
+            var localMsg = UIMessage(role: .assistant, isStreaming: true, startedAt: turnStart)
+            if let orch = self.pendingOrchestratorLabel {
+                localMsg.replyModelLabel = orch
+                self.pendingOrchestratorLabel = nil
+            }
+            s.messages.append(localMsg)
+        }
+        var combinedReasoning = ""
+        var finalVisibleText = ""
+
+        var effectiveMaxSteps = Self.maxAgentSteps
+        var stepGraceGranted = false
+        var step = 0
+        while step < effectiveMaxSteps {
+            step += 1
+            if Task.isCancelled { break }
+            let level = reasoningLevel
+            let liveMaxCtx = engine.liveModels.first(where: { $0.id == selectedModel })?.maxModelLen ?? level.serverContextTokens
+            let softBudget = min(level.softCompactionTokens, Int(Double(liveMaxCtx) * 0.78))
+            let estTokens = Self.estimateTokens(working)
+            let ctxRatio = Double(estTokens) / Double(max(1, liveMaxCtx))
+            if ctxRatio >= 0.80 {
+                let pct = min(99, Int((ctxRatio * 100).rounded()))
+                let usedK = String(format: "%.1f", Double(estTokens) / 1000.0)
+                let maxK = max(1, liveMaxCtx / 1000)
+                mutateSession(turnConvId) { s in
+                    s.modelAlert = ModelAlert(
+                        id: "ctx-near-limit",
+                        severity: ctxRatio >= 0.92 ? .critical : .warning,
+                        title: L10n.t("Context window at \(pct)%", "Ventana de contexto al \(pct)%"),
+                        message: L10n.t(
+                            "\(usedK)K / \(maxK)K tokens — compacting older turns to keep going.",
+                            "\(usedK)K / \(maxK)K tokens — compactando turnos anteriores automáticamente."
+                        )
+                    )
+                }
+            }
+            if step == effectiveMaxSteps && !stepGraceGranted {
+                let extra = max(1, Int((Double(Self.maxAgentSteps) * 0.25).rounded()))
+                effectiveMaxSteps += extra
+                stepGraceGranted = true
+                mutateSession(turnConvId) { s in
+                    s.modelAlert = ModelAlert(
+                        id: "step-limit-grace",
+                        severity: .warning,
+                        title: L10n.t("Step limit extended (+25%: \(effectiveMaxSteps) max)", "Límite extendido (+25%: \(effectiveMaxSteps) máx)"),
+                        message: L10n.t(
+                            "Granting \(extra) extra steps so the model can finish the current step.",
+                            "Otorgando \(extra) pasos extra para terminar el paso actual."
+                        )
+                    )
+                }
+            } else if step >= Self.stepLimitWarning && !stepGraceGranted {
+                mutateSession(turnConvId) { s in
+                    s.modelAlert = ModelAlert(
+                        id: "step-limit-near",
+                        severity: .warning,
+                        title: L10n.t("Approaching step limit (\(step)/\(effectiveMaxSteps))", "Cerca del límite de pasos (\(step)/\(effectiveMaxSteps))"),
+                        message: L10n.t("Long task may pause at step \(Self.maxAgentSteps).", "La tarea larga podría detenerse en el paso \(Self.maxAgentSteps).")
+                    )
+                }
+            }
+            // Actualizar medidor en vivo antes de compactar
+            self.contextUsedTokens = estTokens
+            self.contextMaxTokens = liveMaxCtx
+
+            // Evaluar relevo automático ANTES de que la compactación esconda el crecimiento
+            if step > 1 {
+                let entry = HandoffEntry(
+                    objective: turnTitle,
+                    completed: "Completed step \(step - 1)",
+                    nextStep: "Continue from step \(step)",
+                    decisions: "Auto-handoff check before compaction",
+                    touchedFiles: [],
+                    errors: turnHadError ? "Tool error occurred on previous step" : "None",
+                    tests: "Pending verification in resumed chat"
+                )
+                try? ProjectContext.writeHandoff(in: workspaceURL, entry: entry)
+
+                let decision = HandoffController.evaluate(
+                    usedTokens: estTokens,
+                    maxTokens: liveMaxCtx,
+                    isMidTool: false,
+                    isStoppedByUser: Task.isCancelled,
+                    isDestructiveNext: false,
+                    hasProgressThisStep: self.handoffState.recordAndCheckVerifiableProgress(
+                        changedFilesCount: self.changedPaths.count,
+                        completedPlanSteps: self.planSteps.filter { $0.status == "done" }.count
+                    ),
+                    state: &self.handoffState
+                )
+                switch decision {
+                case .triggerHandoff(let reason):
+                    let prevId = turnConvId
+                    let preservedWorkspace = workspaceURL
+                    let userIsViewingThisChat = (self.currentConvId == prevId)
+                    let resumePrompt = HandoffController.buildResumePrompt(
+                        previousChatId: prevId,
+                        workspaceURL: preservedWorkspace
+                    )
+                    mutateSession(turnConvId) { s in
+                        s.statusText = reason
+                    }
+                    if userIsViewingThisChat {
+                        self.newChat(saveCurrent: true)
+                        self.workspaceURL = preservedWorkspace
+                        self.sendPromptWithForceLocal(resumePrompt)
+                    } else {
+                        let prevViewing = self.currentConvId
+                        self.newChat(saveCurrent: true)
+                        self.workspaceURL = preservedWorkspace
+                        self.sendPromptWithForceLocal(resumePrompt)
+                        if let back = prevViewing {
+                            self.currentConvId = back
+                        }
+                    }
+                    return
+                case .pause(let reason):
+                    mutateSession(turnConvId) { s in
+                        s.modelAlert = ModelAlert(
+                            id: "handoff-paused",
+                            severity: .warning,
+                            title: L10n.t("Auto-handoff paused (agent still working)", "Relevo pausado (el agente sigue trabajando)"),
+                            message: reason + " — " + L10n.t("No more handoffs will be created. Stop cancels the chain.", "No se crearán más relevos. Detener cancela la cadena."),
+                            action: .stop
+                        )
+                    }
+                case .continueNormally:
+                    break
+                }
+            }
+
+            if estTokens > softBudget {
+                mutateSession(turnConvId) { s in
+                    s.statusText = L10n.t("Compacting context…", "Compactando contexto…")
+                }
+                working = Self.compactMessagesForContext(working, targetTokens: softBudget, aggressive: false)
+            }
+
+            mutateSession(turnConvId) { s in
+                let tcCount = s.messages.indices.contains(msgIndex) ? s.messages[msgIndex].toolCalls.count : 0
+                s.statusText = step == 1 ? L10n.thinking : L10n.preparingTools(tcCount)
+                if s.messages.indices.contains(msgIndex) {
+                    s.messages[msgIndex].isStreaming = true
+                }
+            }
+
+            var didCompactRetry = false
+            var tStart = Date()
+            var tFirst: Date? = nil
+            var reasoningBuf = ""
+            var contentBuf = ""
+            var inInlineThink = false
+            var toolChunks: [Int: (id: String, name: String, args: String)] = [:]
+            var completionTokens = 0
+            var approxTokens = 0
+            var reasoningTokensThisStep = 0
+            var stepFinished = false
+
+            while !stepFinished {
+                var payload: [String: Any] = [
+                    "messages": working,
+                    "stream": true,
+                    "stream_options": ["include_usage": true],
+                    "temperature": 0.2,
+                    "max_tokens": level.maxOutputTokens,
+                    "reasoning_effort": enableThinking ? level.apiValue : "none",
+                    "preserve_thinking": enableThinking && level.preserveThinking
+                ]
+                if enableThinking, let budget = level.thinkingBudget, budget > 0 {
+                    payload["thinking_token_budget"] = min(budget, max(256, self.thinkingBudgetLimit))
+                }
+                if !selectedModel.isEmpty { payload["model"] = selectedModel }
+                if !tools.isEmpty {
+                    payload["tools"] = tools
+                    payload["tool_choice"] = "auto"
+                }
+
+                var req = URLRequest(url: endpoint, timeoutInterval: 300)
+                req.httpMethod = "POST"
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                req.setValue("Bearer darkmatter-local", forHTTPHeaderField: "Authorization")
+                req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+                tStart = Date()
+                tFirst = nil
+                reasoningBuf = ""
+                contentBuf = ""
+                inInlineThink = false
+                toolChunks = [:]
+                completionTokens = 0
+                approxTokens = 0
+
+                do {
+                    let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+                    if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
+                        var errBody = ""
+                        for try await line in bytes.lines { errBody += line }
+                        if http.statusCode == 400 && errBody.contains("context_length_exceeded") && !didCompactRetry {
+                            didCompactRetry = true
+                            mutateSession(turnConvId) { s in
+                                s.modelAlert = ModelAlert(
+                                    id: "ctx-compacted",
+                                    severity: .warning,
+                                    title: L10n.t("Context limit hit — auto-compacted", "Límite de contexto — compactado"),
+                                    message: L10n.t("Trimmed earlier tool logs and retrying automatically.", "Se recortaron logs anteriores y se está reintentando.")
+                                )
+                                s.statusText = L10n.t("Context full — compacting & retrying…", "Contexto lleno — compactando y reintentando…")
+                            }
+                            working = Self.compactMessagesForContext(
+                                working,
+                                targetTokens: Int(Double(liveMaxCtx) * 0.55),
+                                aggressive: true
+                            )
+                            continue
+                        }
+                        mutateSession(turnConvId) { s in
+                            if s.messages.indices.contains(msgIndex) {
+                                s.messages[msgIndex].isStreaming = false
+                                s.messages[msgIndex].errorText = "Splash HTTP \(http.statusCode): \(String(errBody.prefix(400)))"
+                                s.messages[msgIndex].endedAt = Date()
+                            }
+                        }
+                        return
+                    }
+
+                    for try await line in bytes.lines {
+                        if Task.isCancelled { break }
+                        let trimmed = line.trimmingCharacters(in: .whitespaces)
+                        guard trimmed.hasPrefix("data:") else { continue }
+                        let dataStr = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                        if dataStr == "[DONE]" { break }
+                        guard let data = dataStr.data(using: .utf8),
+                              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+
+                        if let usage = obj["usage"] as? [String: Any] {
+                            if let ct = usage["completion_tokens"] as? Int {
+                                completionTokens = ct
+                            }
+                            if let pt = usage["prompt_tokens"] as? Int {
+                                self.contextUsedTokens = pt + completionTokens
+                            }
+                        }
+                        guard let choices = obj["choices"] as? [[String: Any]],
+                              let delta = choices.first?["delta"] as? [String: Any] else { continue }
+
+                        if let rc = delta["reasoning_content"] as? String, !rc.isEmpty {
+                            if tFirst == nil { tFirst = Date() }
+                            reasoningBuf += rc
+                            approxTokens += 1
+                            reasoningTokensThisStep += 1
+                            let sep = combinedReasoning.isEmpty ? "" : "\n\n---\n\n"
+                            let updatedReasoning = combinedReasoning + sep + reasoningBuf
+                            let overAlert: ModelAlert? = (reasoningTokensThisStep >= 2200 && contentBuf.isEmpty && toolChunks.isEmpty)
+                                ? ModelAlert(
+                                    id: "overthinking",
+                                    severity: .warning,
+                                    title: L10n.t("Extended thinking (\(reasoningTokensThisStep) tok)", "Pensamiento extendido (\(reasoningTokensThisStep) tok)"),
+                                    message: L10n.t(
+                                        "The model is still thinking without emitting tools yet. Splash will cap it at \(level.budgetLabel) tok or you can Stop.",
+                                        "El modelo sigue pensando sin lanzar herramientas aún. Splash lo limitará a \(level.budgetLabel) tok o puedes detener."
+                                    ),
+                                    action: .stop
+                                )
+                                : nil
+                            mutateSession(turnConvId) { s in
+                                s.lastModelActivityAt = Date()
+                                if s.modelAlert?.id == "stall-warn" || s.modelAlert?.id == "stall-crit" { s.modelAlert = nil }
+                                if let overAlert { s.modelAlert = overAlert }
+                                if s.messages.indices.contains(msgIndex) {
+                                    s.messages[msgIndex].reasoning = updatedReasoning
+                                }
+                            }
+                        }
+
+                        if let txt = delta["content"] as? String, !txt.isEmpty {
+                            if tFirst == nil { tFirst = Date() }
+                            let split = splitInlineThink(txt, inThink: inInlineThink)
+                            inInlineThink = split.inThink
+                            if !split.reasoning.isEmpty {
+                                reasoningBuf += split.reasoning
+                                approxTokens += 1
+                                reasoningTokensThisStep += 1
+                            }
+                            if !split.visible.isEmpty {
+                                contentBuf += split.visible
+                                approxTokens += 1
+                            }
+                            let sep = combinedReasoning.isEmpty ? "" : "\n\n---\n\n"
+                            let updatedReasoning = split.reasoning.isEmpty ? nil : (combinedReasoning + sep + reasoningBuf)
+                            let updatedVisible = split.visible.isEmpty ? nil : (finalVisibleText.isEmpty ? contentBuf : contentBuf)
+                            mutateSession(turnConvId) { s in
+                                s.lastModelActivityAt = Date()
+                                if s.modelAlert?.id == "stall-warn" || s.modelAlert?.id == "stall-crit" { s.modelAlert = nil }
+                                if !split.visible.isEmpty && s.modelAlert?.id == "overthinking" { s.modelAlert = nil }
+                                if s.messages.indices.contains(msgIndex) {
+                                    if let r = updatedReasoning { s.messages[msgIndex].reasoning = r }
+                                    if let v = updatedVisible { s.messages[msgIndex].text = v }
+                                }
+                            }
+                        }
+
+                        if let tcs = delta["tool_calls"] as? [[String: Any]] {
+                            if tFirst == nil { tFirst = Date() }
+                            mutateSession(turnConvId) { s in
+                                s.lastModelActivityAt = Date()
+                                if s.modelAlert?.id == "stall-warn" || s.modelAlert?.id == "stall-crit" || s.modelAlert?.id == "overthinking" {
+                                    s.modelAlert = nil
+                                }
+                            }
+                            for tc in tcs {
+                                let idx = (tc["index"] as? Int) ?? 0
+                                var cur = toolChunks[idx] ?? (id: "", name: "", args: "")
+                                if let id = tc["id"] as? String, !id.isEmpty { cur.id = id }
+                                if let fn = tc["function"] as? [String: Any] {
+                                    if let n = fn["name"] as? String { cur.name += n }
+                                    if let a = fn["arguments"] as? String { cur.args += a; approxTokens += 1 }
+                                }
+                                toolChunks[idx] = cur
+                            }
+                        }
+                    }
+                    stepFinished = true
+                } catch {
+                    if Task.isCancelled { stepFinished = true; break }
+                    mutateSession(turnConvId) { s in
+                        if s.messages.indices.contains(msgIndex) {
+                            s.messages[msgIndex].isStreaming = false
+                            s.messages[msgIndex].errorText = "Cannot reach Splash at \(engine.splashURL). Start Splash.app or launch a model from the Engine tab.\n(\(error.localizedDescription))"
+                            s.messages[msgIndex].endedAt = Date()
+                        }
+                        s.statusText = "Offline"
+                    }
+                    return
+                }
+            }
+
+            let now = Date()
+            if !reasoningBuf.isEmpty {
+                combinedReasoning = combinedReasoning.isEmpty ? reasoningBuf : combinedReasoning + "\n\n---\n\n" + reasoningBuf
+            }
+            if !contentBuf.isEmpty { finalVisibleText = contentBuf }
+            let ttftMs = Int((tFirst ?? now).timeIntervalSince(tStart) * 1000)
+            let decodeSecs = max(0.001, now.timeIntervalSince(tFirst ?? tStart))
+            let tokCount = completionTokens > 0 ? completionTokens : approxTokens
+            let tokS = tokCount > 0 ? (Double(tokCount) / decodeSecs) : 0
+            let metric = String(format: "%.1f tok/s · TTFT %dms · %d tok", tokS, ttftMs, tokCount)
+            mutateSession(turnConvId) { s in
+                if s.messages.indices.contains(msgIndex) {
+                    s.messages[msgIndex].elapsedSeconds = max(1, Int(now.timeIntervalSince(turnStart)))
+                    if !combinedReasoning.isEmpty { s.messages[msgIndex].reasoning = combinedReasoning }
+                    s.messages[msgIndex].metricsText = metric
+                }
+                s.latestMetrics = metric
+            }
+            if tokCount > 0 {
+                let modelUsed = selectedModel.isEmpty ? (engine.liveModels.first?.id ?? "local") : selectedModel
+                recordPerformanceRun(
+                    model: modelUsed,
+                    tokPerSec: tokS,
+                    ttftMs: ttftMs,
+                    tokens: tokCount,
+                    elapsedSecs: max(1, Int(now.timeIntervalSince(turnStart)))
+                )
+            }
+
+            let sortedCalls: [SavedToolCall] = toolChunks.keys.sorted().compactMap { idx in
+                guard let slot = toolChunks[idx], !slot.name.isEmpty else { return nil }
+                let id = slot.id.isEmpty ? "call_\(UUID().uuidString.prefix(10))" : slot.id
+                return SavedToolCall(id: id, type: "function", function: .init(name: slot.name, arguments: slot.args.isEmpty ? "{}" : slot.args))
+            }
+
+            // Record assistant message preserving reasoning_content for Qwen3.8/Qwen4!
+            let savedAssistant = SavedMessage(
+                role: "assistant",
+                content: contentBuf,
+                reasoning_content: reasoningBuf.isEmpty ? nil : reasoningBuf,
+                tool_calls: sortedCalls.isEmpty ? nil : sortedCalls,
+                timestamp: Date(),
+                started_at: turnStart
+            )
+            mutateSession(turnConvId) { s in
+                s.apiHistory.append(savedAssistant)
+            }
+            if let snap = coordinator.session(for: turnConvId) {
+                saveConversationSnapshot(id: turnConvId, title: turnTitle, workspacePath: turnWorkspacePath, messages: snap.apiHistory)
+            }
+
+            var asstDict: [String: Any] = ["role": "assistant", "content": contentBuf]
+            if !reasoningBuf.isEmpty { asstDict["reasoning_content"] = reasoningBuf }
+            if !sortedCalls.isEmpty {
+                asstDict["tool_calls"] = sortedCalls.map {
+                    ["id": $0.id, "type": $0.type, "function": ["name": $0.function.name, "arguments": $0.function.arguments]]
+                }
+            }
+            working.append(asstDict)
+
+            if sortedCalls.isEmpty || Task.isCancelled {
+                mutateSession(turnConvId) { s in
+                    if s.messages.indices.contains(msgIndex) {
+                        s.messages[msgIndex].isStreaming = false
+                        s.messages[msgIndex].endedAt = Date()
+                    }
+                    s.statusText = "Ready"
+                }
+                break
+            }
+            if !contentBuf.isEmpty && sortedCalls.count > 0 {
+                finalVisibleText = ""
+            }
+
+            // Execute tools sequentially inside THIS conversation's workspace/class scope.
+            for call in sortedCalls {
+                if Task.isCancelled { break }
+                var tcIndex = 0
+                mutateSession(turnConvId) { s in
+                    if s.messages.indices.contains(msgIndex) {
+                        tcIndex = s.messages[msgIndex].toolCalls.count
+                        s.messages[msgIndex].toolCalls.append(
+                            ToolCallItem(id: call.id, name: call.function.name, argumentsJSON: call.function.arguments)
+                        )
+                    }
+                }
+
+                guard let argsData = call.function.arguments.data(using: .utf8),
+                      let argsObj = try? JSONSerialization.jsonObject(with: argsData) as? [String: Any] else {
+                    let errJSON = #"{"error":"Invalid JSON arguments"}"#
+                    mutateSession(turnConvId) { s in
+                        if s.messages.indices.contains(msgIndex), s.messages[msgIndex].toolCalls.indices.contains(tcIndex) {
+                            s.messages[msgIndex].toolCalls[tcIndex].ok = false
+                            s.messages[msgIndex].toolCalls[tcIndex].summary = "Invalid JSON arguments"
+                        }
+                    }
+                    appendToolResult(convID: turnConvId, call: call, content: errJSON, working: &working)
+                    continue
+                }
+
+                var approved = true
+                let allowAll = coordinator.session(for: turnConvId)?.allowAllThisTurn ?? false
+                if ToolEngine.needsApproval(call.function.name, mode: permissionMode) && !allowAll {
+                    let approvalItem = PendingApprovalItem(
+                        id: UUID().uuidString,
+                        callId: call.id,
+                        toolName: call.function.name,
+                        argumentsJSON: call.function.arguments
+                    )
+                    let decision = await withCheckedContinuation { cont in
+                        mutateSession(turnConvId) { s in
+                            s.statusText = "Waiting for approval: \(call.function.name)"
+                            s.pendingApproval = approvalItem
+                            s.approvalContinuation = cont
+                        }
+                    }
+                    approved = (decision == .allowOnce)
+                }
+
+                if !approved {
+                    mutateSession(turnConvId) { s in
+                        if s.messages.indices.contains(msgIndex), s.messages[msgIndex].toolCalls.indices.contains(tcIndex) {
+                            s.messages[msgIndex].toolCalls[tcIndex].ok = false
+                            s.messages[msgIndex].toolCalls[tcIndex].summary = "Denied by user"
+                        }
+                    }
+                    appendToolResult(convID: turnConvId, call: call, content: #"{"error":"User denied permission to run this tool."}"#, working: &working)
+                    continue
+                }
+
+                let isImgGenCall = (call.function.name == "generate_image")
+                mutateSession(turnConvId) { s in
+                    s.statusText = "Running \(call.function.name)…"
+                    s.lastModelActivityAt = Date()
+                    if s.modelAlert?.id == "stall-warn" || s.modelAlert?.id == "stall-crit" { s.modelAlert = nil }
+                    if isImgGenCall {
+                        s.isGeneratingImage = true
+                        s.imageGenProgress = 0.0
+                        s.imageGenStage = L10n.t("Preparing…", "Preparando…")
+                        s.imageGenStartedAt = Date()
+                        s.imageGenETASeconds = nil
+                    }
+                }
+                let tTool = Date()
+                let storeRef = self
+                let progressHandler: (@Sendable (ImageGenProgressUpdate) -> Void)?
+                if isImgGenCall {
+                    progressHandler = { update in
+                        Task { @MainActor in
+                            guard storeRef.coordinator.session(for: turnConvId)?.isGeneratingImage == true else { return }
+                            storeRef.mutateSession(turnConvId) { s in
+                                s.imageGenProgress = max(0.0, min(0.99, update.fraction))
+                                s.imageGenStage = update.stage
+                                s.imageGenETASeconds = update.etaSeconds
+                            }
+                        }
+                    }
+                } else {
+                    progressHandler = nil
+                }
+                let res = await ToolEngine.execute(
+                    name: call.function.name,
+                    args: argsObj,
+                    workspace: turnWorkspaceURL,
+                    activeClass: turnActiveClass,
+                    activeSubfolder: turnActiveSubfolder,
+                    skills: skillManager.skills,
+                    splashURL: engine.splashURL,
+                    imageGenConfig: imageGenConfig,
+                    onImageProgress: progressHandler
+                )
+                if isImgGenCall {
+                    mutateSession(turnConvId) { s in
+                        s.isGeneratingImage = false
+                        s.imageGenProgress = 0.0
+                        s.imageGenStage = ""
+                        s.imageGenStartedAt = nil
+                        s.imageGenETASeconds = nil
+                    }
+                }
+                let durMs = Int(Date().timeIntervalSince(tTool) * 1000)
+
+                mutateSession(turnConvId) { s in
+                    if s.messages.indices.contains(msgIndex), s.messages[msgIndex].toolCalls.indices.contains(tcIndex) {
+                        s.messages[msgIndex].toolCalls[tcIndex].ok = res.ok
+                        s.messages[msgIndex].toolCalls[tcIndex].summary = res.summary
+                        s.messages[msgIndex].toolCalls[tcIndex].durationMs = durMs
+                        s.messages[msgIndex].toolCalls[tcIndex].diff = res.diff
+                        s.messages[msgIndex].toolCalls[tcIndex].changedPath = res.changedPath
+                        s.messages[msgIndex].toolCalls[tcIndex].changeKind = res.changeKind
+                        s.messages[msgIndex].toolCalls[tcIndex].sources = res.sources
+                        s.messages[msgIndex].toolCalls[tcIndex].command = res.command
+                        s.messages[msgIndex].toolCalls[tcIndex].stdout = res.stdout
+                        s.messages[msgIndex].toolCalls[tcIndex].stderr = res.stderr
+                        s.messages[msgIndex].toolCalls[tcIndex].exitCode = res.exitCode
+                        s.messages[msgIndex].toolCalls[tcIndex].errorText = res.errorText
+                        s.messages[msgIndex].toolCalls[tcIndex].pdfPath = res.pdfPath
+                        s.messages[msgIndex].toolCalls[tcIndex].imagePath = res.imagePath
+                        if res.diff != nil || !res.sources.isEmpty || res.command != nil || res.pdfPath != nil || res.imagePath != nil {
+                            s.messages[msgIndex].toolCalls[tcIndex].expanded = (res.pdfPath != nil || res.imagePath != nil)
+                        }
+                    }
+                    if let steps = res.planSteps {
+                        s.planSteps = Self.normalizePlanSteps(steps)
+                    }
+                }
+                if let pdf = res.pdfPath, !pdf.isEmpty {
+                    recordDocument(absPath: pdf, kind: "pdf")
+                }
+                if let img = res.imagePath, !img.isEmpty {
+                    recordDocument(absPath: img, kind: "file")
+                }
+                if let path = res.changedPath {
+                    let abs = turnWorkspaceURL.appendingPathComponent(path).path
+                    if currentConvId == turnConvId {
+                        changedPaths.insert(path)
+                        changes.removeAll { $0.path == path }
+                        changes.insert(FileChangeRecord(id: UUID().uuidString, path: path, kind: res.changeKind ?? "modified", diff: res.diff ?? "", updatedAt: Date()), at: 0)
+                        refreshTree()
+                    }
+                    if res.pdfPath == nil && (res.changeKind == "created" || res.changeKind == "modified") {
+                        let isPDF = path.lowercased().hasSuffix(".pdf")
+                        recordDocument(absPath: abs, kind: isPDF ? "pdf" : "file")
+                    }
+                }
+                if let art = res.artifact {
+                    let abs = turnWorkspaceURL.appendingPathComponent(art.path).path
+                    recordDocument(absPath: abs, kind: "artifact", title: art.title)
+                    if currentConvId == turnConvId {
+                        refreshArtifacts()
+                        openFile(relPath: art.path, renderMarkdown: true)
+                    }
+                }
+
+                appendToolResult(convID: turnConvId, call: call, content: res.contentJSON, working: &working)
+                if let sess = coordinator.session(for: turnConvId), sess.messages.indices.contains(msgIndex) {
+                    turnToolCallsCount = sess.messages[msgIndex].toolCalls.count
+                }
+                if !res.ok {
+                    turnHadError = true
+                    if lastFailedToolName == call.function.name {
+                        consecutiveToolFailures += 1
+                    } else {
+                        lastFailedToolName = call.function.name
+                        consecutiveToolFailures = 1
+                    }
+                    if consecutiveToolFailures == 3 {
+                        working.append([
+                            "role": "system",
+                            "content": """
+                            DIAGNOSTIC PAUSE: '\(call.function.name)' failed 3 times in a row.
+                            Do NOT retry the same command or tool call with the same arguments.
+                            1. Read the actual error output, relevant file, or saved log in `.darkmatter/tool_outputs/`.
+                            2. Briefly explain the root cause of why it is failing.
+                            3. Propose and apply a concrete fix before continuing.
+                            """
+                        ])
+                        mutateSession(turnConvId) { s in
+                            s.modelAlert = ModelAlert(
+                                id: "tool-loop",
+                                severity: .warning,
+                                title: L10n.t("Diagnostic pause (3× failures)", "Pausa de diagnóstico (3× fallos)"),
+                                message: L10n.t(
+                                    "'\(call.function.name)' failed 3 times in a row — asking the model to analyze the root cause before continuing.",
+                                    "'\(call.function.name)' falló 3 veces seguidas — pidiendo al modelo analizar la causa raíz antes de continuar."
+                                ),
+                                action: .stop
+                            )
+                        }
+                    } else if consecutiveToolFailures >= 5 {
+                        mutateSession(turnConvId) { s in
+                            s.modelAlert = ModelAlert(
+                                id: "tool-loop-hard-stop",
+                                severity: .critical,
+                                title: L10n.t("Stopped: repeated tool failure (\(consecutiveToolFailures)×)", "Detenido: error repetido (\(consecutiveToolFailures)×)"),
+                                message: L10n.t(
+                                    "'\(call.function.name)' failed \(consecutiveToolFailures) times in a row. Pausing execution for user intervention.",
+                                    "'\(call.function.name)' falló \(consecutiveToolFailures) veces seguidas. Pausando la ejecución para intervención del usuario."
+                                ),
+                                action: .stop
+                            )
+                        }
+                    }
+                } else {
+                    lastFailedToolName = ""
+                    consecutiveToolFailures = 0
+                }
+                mutateSession(turnConvId) { s in s.lastModelActivityAt = Date() }
+                if let snap = coordinator.session(for: turnConvId) {
+                    saveConversationSnapshot(id: turnConvId, title: turnTitle, workspacePath: turnWorkspacePath, messages: snap.apiHistory)
+                }
+                if step == 28 { finishedWithMaxSteps = true }
+            }
+
+            // Mid-turn adaptive escalation if the task turns out deeper than initial prompt.
+            if autoThinking {
+                let histCount = coordinator.session(for: turnConvId)?.apiHistory.count ?? 0
+                let esc = Self.recommendThinkingLevel(
+                    prompt: rawUserText,
+                    hasImages: false,
+                    hasAttachments: false,
+                    hasActiveClass: turnActiveClass != nil,
+                    historyCount: histCount,
+                    recentToolCalls: turnToolCallsCount,
+                    hasToolError: turnHadError
+                )
+                if esc.level.stepIndex > reasoningLevel.stepIndex {
+                    reasoningLevel = esc.level
+                    enableThinking = true
+                    lastAutoReason = esc.reason
+                    mutateSession(turnConvId) { s in s.statusText = "\(esc.reason)…" }
+                }
+            }
+        }
+        mutateSession(turnConvId) { s in
+            if s.messages.indices.contains(msgIndex) {
+                s.messages[msgIndex].isStreaming = false
+                s.messages[msgIndex].elapsedSeconds = max(1, Int(Date().timeIntervalSince(turnStart)))
+                s.messages[msgIndex].endedAt = Date()
+            }
+            if finishedWithMaxSteps {
+                s.modelAlert = ModelAlert(
+                    id: "max-steps",
+                    severity: .critical,
+                    title: L10n.t("Step limit reached (\(Self.maxAgentSteps)/\(Self.maxAgentSteps))", "Límite de pasos alcanzado (\(Self.maxAgentSteps)/\(Self.maxAgentSteps))"),
+                    message: L10n.t(
+                        "The agent stopped before finishing. Reply 'continue' to resume or lower the scope.",
+                        "El agente se detuvo antes de terminar. Escribe 'continúa' para seguir."
+                    )
+                )
+            }
+        }
+    }
+
+    private func appendToolResult(convID: String, call: SavedToolCall, content: String, working: inout [[String: Any]]) {
+        let msg = SavedMessage(role: "tool", content: content, tool_call_id: call.id, name: call.function.name)
+        mutateSession(convID) { s in s.apiHistory.append(msg) }
+        working.append(["role": "tool", "tool_call_id": call.id, "name": call.function.name, "content": content])
+    }
+
+    private func appendError(_ text: String, to convID: String? = nil) {
+        if let id = convID ?? currentConvId {
+            mutateSession(id) { s in
+                s.messages.append(UIMessage(role: .assistant, errorText: text, timestamp: Date()))
+            }
+        } else {
+            messages.append(UIMessage(role: .assistant, errorText: text, timestamp: Date()))
+        }
+    }
+
+    private func splitInlineThink(_ text: String, inThink: Bool) -> (reasoning: String, visible: String, inThink: Bool) {
+        var rOut = ""
+        var vOut = ""
+        var state = inThink
+        var remaining = text[...]
+        while !remaining.isEmpty {
+            if state {
+                if let rng = remaining.range(of: "</think>") {
+                    rOut += remaining[..<rng.lowerBound]
+                    remaining = remaining[rng.upperBound...]
+                    state = false
+                } else {
+                    rOut += remaining
+                    break
+                }
+            } else {
+                if let rng = remaining.range(of: "<think>") {
+                    vOut += remaining[..<rng.lowerBound]
+                    remaining = remaining[rng.upperBound...]
+                    state = true
+                } else {
+                    vOut += remaining
+                    break
+                }
+            }
+        }
+        return (rOut, vOut, state)
+    }
+}
+
+
+enum StallRecoveryState: String, Equatable {
+    case generating
+    case stall_detected
+    case diagnosing
+    case recovering
+    case resuming
+    case second_stall_detected
+    case gemini_emergency_handoff
+    case completed
+    case recovery_failed
+}
+
+struct ProjectRecord: Identifiable, Codable, Equatable {
+    let id: String
+    var name: String
+    var path: String
+    var createdAt: Date
+
+    var url: URL { URL(fileURLWithPath: path) }
+
+    private static let defaultsKey = "dm.projects"
+
+    static func loadAll() -> [ProjectRecord] {
+        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+              let decoded = try? JSONDecoder().decode([ProjectRecord].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    static func saveAll(_ items: [ProjectRecord]) {
+        if let data = try? JSONEncoder().encode(items) {
+            UserDefaults.standard.set(data, forKey: defaultsKey)
+        }
+    }
+}

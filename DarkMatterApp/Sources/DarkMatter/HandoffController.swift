@@ -91,7 +91,7 @@ enum HandoffController {
 
         if state.stallsWithoutProgress >= state.maxStalls {
             state.isPaused = true
-            return .pause(reason: "Paused after \(state.stallsWithoutProgress) handoffs without verifiable progress")
+            return .pause(reason: "Paused after \(state.stallsWithoutProgress) consecutive handoffs without verifiable file/plan progress")
         }
 
         state.handoffCount += 1
@@ -118,5 +118,14 @@ enum HandoffController {
     static func filesForGeminiHybrid(in workspaceURL: URL) -> [String] {
         let ctx = ProjectContext.loadSharedContext(in: workspaceURL)
         return ProjectContext.managedFiles.filter { ctx[$0] != nil }
+    }
+
+    /// Resumes a paused handoff chain with optional extra handoff budget.
+    static func resumeChain(_ state: inout HandoffState, extraHandoffs: Int = 5) {
+        state.isPaused = false
+        state.stallsWithoutProgress = 0
+        if state.handoffCount >= state.maxHandoffs {
+            state.maxHandoffs += max(1, extraHandoffs)
+        }
     }
 }
