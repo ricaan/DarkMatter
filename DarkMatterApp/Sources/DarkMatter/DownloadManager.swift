@@ -37,6 +37,7 @@ final class DownloadManager: ObservableObject {
     @Published var hasUnreadCompletion: Bool = false
 
     private var activeTasks: [String: Task<Void, Never>] = [:]
+    private var restart: [String: () -> Void] = [:]
     var onStateChange: (() -> Void)? = nil
 
     var activeItems: [DownloadTaskItem] {
@@ -93,23 +94,31 @@ final class DownloadManager: ObservableObject {
         let targetModel: LocalImageModel? = id.hasPrefix("model:")
             ? LocalImageModel(rawValue: String(id.dropFirst("model:".count)))
             : nil
-        let stillActiveFolders = activeImageModelFolders
         let noActive = activeItems.isEmpty
         onStateChange?()
-        // Kill subprocess tree off @MainActor, then automatically delete incomplete files.
-        ActiveSubprocessRegistry.terminateAllAsync()
+        // Kill only this download's process tree off @MainActor, then delete its incomplete files.
+        let isSplash = id.hasPrefix("splash:")
+        ActiveSubprocessRegistry.terminateAsync(owner: isSplash ? .other : .download(id))
         Task.detached(priority: .utility) { [weak self] in
             try? await Task.sleep(nanoseconds: 500_000_000)
             if let m = targetModel, !ImageGenerator.isModelDownloaded(m) {
                 ImageGenerator.deleteModel(m)
             }
-            if noActive {
-                ImageGenerator.cleanupIncompleteModels(activeImageModelFolders: stillActiveFolders)
+            if noActive && isSplash {
+                ImageGenerator.cleanupIncompleteModels(cleanImageModels: false)
             }
             await MainActor.run { [weak self] in
                 self?.onStateChange?()
             }
         }
+    }
+
+    func canRetry(_ item: DownloadTaskItem) -> Bool {
+        (item.state == .failed || item.state == .cancelled) && restart[item.id] != nil
+    }
+
+    func retry(_ id: String) {
+        restart[id]?()
     }
 
     func startMfluxInstall() {
@@ -118,6 +127,7 @@ final class DownloadManager: ObservableObject {
             showPopover = true
             return
         }
+        restart[id] = { [weak self] in self?.startMfluxInstall() }
         upsert(DownloadTaskItem(
             id: id,
             title: "mflux (4-bit MLX)",
@@ -147,16 +157,14 @@ final class DownloadManager: ObservableObject {
             showPopover = true
             return
         }
-        let existing = ImageGenerator.modelDiskSize(model)
-        let initPct = model.expectedBytes > 0 ? min(0.99, Double(existing) / Double(model.expectedBytes)) : 0.0
+        restart[id] = { [weak self] in self?.startModelDownload(model, hfToken: hfToken) }
         upsert(DownloadTaskItem(
             id: id,
             title: model.displayName,
             subtitle: "",
-            progress: initPct,
-            downloadedBytes: existing,
+            progress: nil,
             totalBytes: model.expectedBytes,
-            detailLine: "\(EngineManager.humanBytes(existing)) / \(EngineManager.humanBytes(model.expectedBytes))",
+            detailLine: L10n.t("Preparing…", "Preparando…"),
             state: .running
         ))
         showPopover = true
@@ -180,6 +188,7 @@ final class DownloadManager: ObservableObject {
             showPopover = true
             return
         }
+        restart[id] = { [weak self] in self?.startSplashModelDownload(entry) }
         upsert(DownloadTaskItem(
             id: id,
             title: entry.name,
@@ -218,24 +227,8 @@ final class DownloadManager: ObservableObject {
         if ok {
             items[idx].progress = 1.0
             if items[idx].totalBytes > 0 { items[idx].downloadedBytes = items[idx].totalBytes }
-        } else {
-            let targetModel: LocalImageModel? = id.hasPrefix("model:")
-                ? LocalImageModel(rawValue: String(id.dropFirst("model:".count)))
-                : nil
-            let stillActiveFolders = activeImageModelFolders
-            let noActive = activeItems.isEmpty
-            Task.detached(priority: .utility) { [weak self] in
-                if let m = targetModel, !ImageGenerator.isModelDownloaded(m) {
-                    ImageGenerator.deleteModel(m)
-                }
-                if noActive {
-                    ImageGenerator.cleanupIncompleteModels(activeImageModelFolders: stillActiveFolders)
-                }
-                await MainActor.run { [weak self] in
-                    self?.onStateChange?()
-                }
-            }
         }
+        // A failed download keeps its files, so a retry continues instead of starting over.
         items[idx].speedBytesPerSec = 0
         items[idx].detailLine = message
         items[idx].completedAt = Date()
@@ -388,7 +381,49 @@ struct DownloadsToolbarButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .anchorPreference(key: DownloadsButtonAnchorKey.self, value: .bounds) { $0 }
         .help(L10n.t("Downloads", "Descargas"))
+    }
+}
+
+/// Where the visible Downloads button is, so the dropdown always opens right below it.
+struct DownloadsButtonAnchorKey: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
+/// Observes the manager directly: the window's own view does not redraw when only the downloads change.
+struct DownloadsDropdownOverlay: View {
+    @ObservedObject var downloads: DownloadManager
+    let anchor: Anchor<CGRect>?
+    let openImageSettings: () -> Void
+    static let cardWidth: CGFloat = 300
+
+    var body: some View {
+        GeometryReader { geo in
+            if downloads.showPopover {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .ignoresSafeArea()
+                    .onTapGesture { downloads.showPopover = false }
+
+                let origin = Self.origin(button: anchor.map { geo[$0] }, in: geo.size)
+                DownloadsDropdownCard(downloads: downloads, openImageSettings: openImageSettings)
+                    .offset(x: origin.x, y: origin.y)
+            }
+        }
+    }
+
+    /// Right-aligned under the button and kept inside the window; top-right corner when no button is visible.
+    static func origin(button: CGRect?, in size: CGSize) -> CGPoint {
+        let margin: CGFloat = 12
+        let x = (button?.maxX ?? size.width - margin) - cardWidth
+        return CGPoint(
+            x: max(margin, min(size.width - cardWidth - margin, x)),
+            y: button.map { $0.maxY + 6 } ?? 48
+        )
     }
 }
 
@@ -482,7 +517,7 @@ struct DownloadsDropdownCard: View {
             }
         }
         .padding(12)
-        .frame(width: 300)
+        .frame(width: DownloadsDropdownOverlay.cardWidth)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -515,6 +550,12 @@ struct DownloadsDropdownCard: View {
                     .buttonStyle(.plain)
                     .contentShape(Circle())
                     .help(L10n.t("Cancel", "Cancelar"))
+                } else if downloads.canRetry(item) {
+                    Button(L10n.t("Retry", "Reintentar")) { downloads.retry(item.id) }
+                        .font(DMFont.medium(11))
+                        .foregroundStyle(DMTheme.accentBlue)
+                        .buttonStyle(.borderless)
+                        .disabled(downloads.isDownloading(item.id))
                 }
             }
 

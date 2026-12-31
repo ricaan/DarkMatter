@@ -1104,7 +1104,7 @@ final class AgentStore: ObservableObject {
         let wasActiveSlot = coordinator.isActiveSlot(id)
         coordinator.removeSession(id)
         if wasActiveSlot {
-            ActiveSubprocessRegistry.terminateAllAsync()
+            ActiveSubprocessRegistry.terminateAsync(owner: .agent)
         }
         if currentConvId == id {
             newChat(saveCurrent: false)
@@ -1165,7 +1165,7 @@ final class AgentStore: ObservableObject {
     func stopGeneration(for id: String) {
         let wasActiveSlot = coordinator.cancel(id)
         if wasActiveSlot {
-            ActiveSubprocessRegistry.terminateAllAsync()
+            ActiveSubprocessRegistry.terminateAsync(owner: .agent)
         }
         if currentConvId == id, let updated = coordinator.session(for: id) {
             applySessionToView(updated)

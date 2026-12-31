@@ -21,11 +21,18 @@ struct ToolExecutionResult {
 
 enum ActiveSubprocessRegistry {
     private static let lock = NSLock()
-    private static var active: [ObjectIdentifier: Process] = [:]
+    /// Who started a process, so stopping a chat never kills a download and vice versa.
+    enum Owner: Equatable {
+        case agent
+        case download(String)
+        case other
+    }
 
-    static func register(_ proc: Process) {
+    private static var active: [ObjectIdentifier: (proc: Process, owner: Owner)] = [:]
+
+    static func register(_ proc: Process, owner: Owner = .other) {
         lock.lock()
-        active[ObjectIdentifier(proc)] = proc
+        active[ObjectIdentifier(proc)] = (proc, owner)
         lock.unlock()
     }
 
@@ -37,7 +44,7 @@ enum ActiveSubprocessRegistry {
 
     static func terminateAll() {
         lock.lock()
-        let procs = Array(active.values)
+        let procs = active.values.map(\.proc)
         active.removeAll()
         lock.unlock()
         for proc in procs where proc.isRunning {
@@ -45,11 +52,11 @@ enum ActiveSubprocessRegistry {
         }
     }
 
-    /// Terminates active subprocesses off the main thread so cancel buttons never freeze the UI.
-    static func terminateAllAsync() {
+    /// Terminates one owner's subprocesses off the main thread so cancel buttons never freeze the UI.
+    static func terminateAsync(owner: Owner) {
         lock.lock()
-        let procs = Array(active.values)
-        active.removeAll()
+        let procs = active.values.filter { $0.owner == owner }.map(\.proc)
+        for proc in procs { active.removeValue(forKey: ObjectIdentifier(proc)) }
         lock.unlock()
         guard !procs.isEmpty else { return }
         DispatchQueue.global(qos: .userInitiated).async {
@@ -474,7 +481,7 @@ enum ToolEngine {
             p.currentDirectoryURL = projDir
             p.standardOutput = FileHandle.nullDevice
             p.standardError = FileHandle.nullDevice
-            ActiveSubprocessRegistry.register(p)
+            ActiveSubprocessRegistry.register(p, owner: .agent)
             defer { ActiveSubprocessRegistry.unregister(p) }
             try? p.run()
             p.waitUntilExit()
@@ -766,7 +773,7 @@ enum ToolEngine {
                 let start = Date()
                 do {
                     try proc.run()
-                    ActiveSubprocessRegistry.register(proc)
+                    ActiveSubprocessRegistry.register(proc, owner: .agent)
                 } catch {
                     cont.resume(returning: err("Failed to start command: \(error.localizedDescription)"))
                     return
@@ -1173,7 +1180,7 @@ enum ToolEngine {
                 proc.standardError = Pipe()
                 do {
                     try proc.run()
-                    ActiveSubprocessRegistry.register(proc)
+                    ActiveSubprocessRegistry.register(proc, owner: .agent)
                 } catch {
                     try? handle?.close()
                     cont.resume(returning: false)

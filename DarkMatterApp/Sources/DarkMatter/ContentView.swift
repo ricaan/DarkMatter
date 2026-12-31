@@ -108,31 +108,6 @@ struct ContentView: View {
                 .zIndex(30)
             }
 
-            // Simple in-window Downloads popover (pure SwiftUI material, reliable click-outside & X dismiss)
-            if store.downloads.showPopover {
-                Button(action: { store.downloads.showPopover = false }) {
-                    Color.black.opacity(0.001)
-                        .ignoresSafeArea()
-                }
-                .buttonStyle(.plain)
-                .zIndex(40)
-
-                VStack {
-                    HStack {
-                        Spacer()
-                        DownloadsDropdownCard(downloads: store.downloads) {
-                            store.downloads.showPopover = false
-                            store.requestedSettingsCategory = SettingsCategory.imageGen.rawValue
-                            store.showSettings = true
-                        }
-                        .padding(.top, 48)
-                        .padding(.trailing, 14)
-                    }
-                    Spacer()
-                }
-                .zIndex(50)
-            }
-
             // First-boot splash screen summarizing DarkMatter + direct Splash model downloader
             if !completedOnboarding || showOnboarding {
                 FirstBootOnboardingView(
@@ -150,6 +125,14 @@ struct ContentView: View {
                 .zIndex(100)
             }
         }
+        .overlayPreferenceValue(DownloadsButtonAnchorKey.self) { anchor in
+            if completedOnboarding && !showOnboarding {
+                DownloadsDropdownOverlay(downloads: store.downloads, anchor: anchor) {
+                    store.requestedSettingsCategory = SettingsCategory.imageGen.rawValue
+                    store.showSettings = true
+                }
+            }
+        }
         .animation(.easeInOut(duration: 0.16), value: store.showSettings)
         .preferredColorScheme(preferredScheme)
         .frame(minWidth: 920, minHeight: 620)
@@ -162,7 +145,8 @@ struct ContentView: View {
             Task.detached(priority: .utility) {
                 let res = ImageGenerator.cleanupIncompleteModels(
                     activeImageModelFolders: activeFolders,
-                    skipHFCache: skipHF
+                    skipHFCache: skipHF,
+                    keepPartialsNewerThan: 7 * 24 * 3600
                 )
                 if !res.removedPaths.isEmpty {
                     await MainActor.run {

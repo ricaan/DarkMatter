@@ -188,14 +188,29 @@ enum ImageGenerator {
         hfCacheDir: URL = URL(fileURLWithPath: hfCacheDirPath),
         splashModelsDir: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Splash/models"),
         activeImageModelFolders: Set<String> = [],
-        skipHFCache: Bool = false
+        skipHFCache: Bool = false,
+        cleanImageModels: Bool = true,
+        keepPartialsNewerThan keepAge: TimeInterval = 0
     ) -> (removedPaths: [String], reclaimedBytes: Int64) {
         let fm = FileManager.default
         var removed: [String] = []
         var reclaimed: Int64 = 0
 
+        // A recent partial download can still be resumed, so it is not junk yet.
+        func isResumable(_ dir: URL) -> Bool {
+            guard keepAge > 0 else { return false }
+            let limit = Date().addingTimeInterval(-keepAge)
+            let key: Set<URLResourceKey> = [.contentModificationDateKey]
+            if let d = try? dir.resourceValues(forKeys: key).contentModificationDate, d > limit { return true }
+            guard let en = fm.enumerator(at: dir, includingPropertiesForKeys: Array(key)) else { return false }
+            while let f = en.nextObject() as? URL {
+                if let d = try? f.resourceValues(forKeys: key).contentModificationDate, d > limit { return true }
+            }
+            return false
+        }
+
         // 1. Clean incomplete folders in Splash/models/image-gen/
-        if let dirs = try? fm.contentsOfDirectory(at: imageModelsDir, includingPropertiesForKeys: [.isDirectoryKey]) {
+        if cleanImageModels, let dirs = try? fm.contentsOfDirectory(at: imageModelsDir, includingPropertiesForKeys: [.isDirectoryKey]) {
             for dir in dirs {
                 let name = dir.lastPathComponent
                 if name.hasPrefix(".") || activeImageModelFolders.contains(name) { continue }
@@ -203,7 +218,7 @@ enum ImageGenerator {
                 guard fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { continue }
                 let expected = LocalImageModel.allCases.first(where: { $0.folderName == name })?.expectedBytes
                     ?? Int64(500 * 1024 * 1024)
-                if !isModelDirectoryComplete(dir, expectedBytes: expected) {
+                if !isModelDirectoryComplete(dir, expectedBytes: expected), !isResumable(dir) {
                     let sz = directorySize(dir)
                     if (try? fm.removeItem(at: dir)) != nil {
                         removed.append(dir.path)
@@ -257,7 +272,7 @@ enum ImageGenerator {
                     }
 
                     let isEmptyStub = !hasWeights && size < 50 * 1024 * 1024
-                    if hasIncomplete || isEmptyStub {
+                    if (hasIncomplete || isEmptyStub) && !isResumable(repo) {
                         if (try? fm.removeItem(at: repo)) != nil {
                             removed.append(repo.path)
                             reclaimed += size
@@ -343,7 +358,7 @@ enum ImageGenerator {
                 return (false, "Homebrew not found. Install uv manually (`curl -LsSf https://astral.sh/uv/install.sh | sh`).")
             }
             onLog("Installing uv via Homebrew…")
-            let brewRes = await runSubprocess(executable: brew, args: ["install", "uv"], cwd: FileManager.default.homeDirectoryForCurrentUser, timeoutSecs: 180, onLog: onLog)
+            let brewRes = await runSubprocess(executable: brew, args: ["install", "uv"], cwd: FileManager.default.homeDirectoryForCurrentUser, timeoutSecs: 180, owner: .download("mflux-runtime"), onLog: onLog)
             if brewRes.exitCode != 0 {
                 return (false, "Failed to install uv (exit \(brewRes.exitCode)).")
             }
@@ -355,14 +370,14 @@ enum ImageGenerator {
 
         try? FileManager.default.createDirectory(at: customVenvDir.deletingLastPathComponent(), withIntermediateDirectories: true)
         onLog("Creating isolated Python 3.12 environment…")
-        let venvRes = await runSubprocess(executable: uv, args: ["venv", "--python", "3.12", customVenvDir.path], cwd: customVenvDir.deletingLastPathComponent(), timeoutSecs: 120, onLog: onLog)
+        let venvRes = await runSubprocess(executable: uv, args: ["venv", "--python", "3.12", customVenvDir.path], cwd: customVenvDir.deletingLastPathComponent(), timeoutSecs: 120, owner: .download("mflux-runtime"), onLog: onLog)
         if venvRes.exitCode != 0 {
             return (false, "Failed creating venv (exit \(venvRes.exitCode)).")
         }
 
         let pyBin = customVenvDir.appendingPathComponent("bin/python").path
         onLog("Installing mflux + MLX…")
-        let pipRes = await runSubprocess(executable: uv, args: ["pip", "install", "--python", pyBin, "mflux"], cwd: customVenvDir, timeoutSecs: 300, onLog: onLog)
+        let pipRes = await runSubprocess(executable: uv, args: ["pip", "install", "--python", pyBin, "mflux"], cwd: customVenvDir, timeoutSecs: 300, owner: .download("mflux-runtime"), onLog: onLog)
         if pipRes.exitCode == 0 && findMfluxBinary(named: "mflux-generate-flux2") != nil {
             return (true, "mflux installed cleanly (0 MB resident while idle).")
         }
@@ -370,7 +385,7 @@ enum ImageGenerator {
     }
 
     /// Downloads a pre-quantized 4-bit mflux model directly into Splash's default models directory
-    /// via streaming HTTPS (zero Xet buffering, HTTP Range resume on `.part` files, live `DM_PROG` telemetry).
+    /// over 8 parallel HTTPS connections (resumes finished segments, verifies SHA-256, live `DM_PROG` telemetry).
     nonisolated static func downloadLocalModel(
         _ model: LocalImageModel,
         hfToken: String?,
@@ -394,140 +409,15 @@ enum ImageGenerator {
             extraEnv["HUGGING_FACE_HUB_TOKEN"] = tok
         }
 
-        let pyScript = #"""
-import concurrent.futures, os, sys, threading, time, urllib.error, urllib.request
-from huggingface_hub import HfApi
-
-repo = sys.argv[1]
-dest = sys.argv[2]
-fallback_total = int(sys.argv[3])
-token = os.environ.get("HF_TOKEN", "").strip()
-
-info = HfApi(token=token or None).model_info(repo, files_metadata=True)
-files = [(s.rfilename, int(s.size or 0)) for s in (info.siblings or []) if s.rfilename]
-total_bytes = sum(sz for _, sz in files) or fallback_total
-
-lock = threading.Lock()
-done_map = {}
-
-def current_file_bytes(rel):
-    final_p = os.path.join(dest, rel)
-    part_p = final_p + ".part"
-    if os.path.isfile(final_p) and not os.path.islink(final_p):
-        try:
-            return os.path.getsize(final_p)
-        except OSError:
-            return 0
-    if os.path.isfile(part_p):
-        try:
-            return os.path.getsize(part_p)
-        except OSError:
-            return 0
-    return 0
-
-for rel, sz in files:
-    b = current_file_bytes(rel)
-    if sz > 0 and b >= sz:
-        done_map[rel] = sz
-    else:
-        done_map[rel] = b
-
-stop = threading.Event()
-samples = [(time.time(), sum(done_map.values()))]
-
-def reporter():
-    global samples
-    while not stop.wait(0.45):
-        with lock:
-            cur = sum(done_map.values())
-        now = time.time()
-        samples.append((now, cur))
-        samples = [s for s in samples if now - s[0] <= 5.0]
-        ot, ob = samples[0]
-        dt = max(0.25, now - ot)
-        spd = max(0.0, (cur - ob) / dt)
-        pct = min(0.99, cur / total_bytes) if total_bytes > 0 else 0.0
-        print(f"DM_PROG|{cur}|{total_bytes}|{pct:.4f}|{int(spd)}", flush=True)
-
-def download_one(item):
-    rel, expected = item
-    final_p = os.path.join(dest, rel)
-    part_p = final_p + ".part"
-    os.makedirs(os.path.dirname(final_p), exist_ok=True)
-    if os.path.isfile(final_p) and (expected == 0 or os.path.getsize(final_p) == expected):
-        with lock:
-            done_map[rel] = expected or os.path.getsize(final_p)
-        return
-
-    existing = os.path.getsize(part_p) if os.path.isfile(part_p) else 0
-    if expected > 0 and existing == expected:
-        os.replace(part_p, final_p)
-        with lock:
-            done_map[rel] = expected
-        return
-    if expected > 0 and existing > expected:
-        os.remove(part_p)
-        existing = 0
-
-    url = f"https://huggingface.co/{repo}/resolve/main/{rel}"
-    headers = {"User-Agent": "DarkMatter/1.0"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    if existing > 0:
-        headers["Range"] = f"bytes={existing}-"
-
-    req = urllib.request.Request(url, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=45) as resp:
-            status = getattr(resp, "status", 200)
-            mode = "ab" if (existing > 0 and status == 206) else "wb"
-            written = existing if mode == "ab" else 0
-            with lock:
-                done_map[rel] = written
-            with open(part_p, mode) as fh:
-                while True:
-                    chunk = resp.read(262144)
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-                    written += len(chunk)
-                    with lock:
-                        done_map[rel] = written
-    except urllib.error.HTTPError as e:
-        if e.code == 416 and expected > 0 and os.path.isfile(part_p):
-            pass
-        else:
-            raise
-    os.replace(part_p, final_p)
-    if expected == 0:
-        with lock:
-            done_map[rel] = os.path.getsize(final_p)
-
-init_b = sum(done_map.values())
-init_pct = min(0.99, init_b / total_bytes) if total_bytes > 0 else 0.0
-print(f"DM_PROG|{init_b}|{total_bytes}|{init_pct:.4f}|0", flush=True)
-
-th = threading.Thread(target=reporter, daemon=True)
-th.start()
-try:
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
-        list(ex.map(download_one, files))
-finally:
-    stop.set()
-    th.join(timeout=1.0)
-final_b = sum(done_map.values())
-print(f"DM_PROG|{final_b}|{max(final_b, total_bytes)}|1.0000|0", flush=True)
-"""#
-
-        let args = ["-c", pyScript, model.hfRepo, dest.path, "\(model.expectedBytes)"]
-        let res = await runSubprocess(executable: pyBin, args: args, cwd: splashModelsImageDir, timeoutSecs: 3600, extraEnv: extraEnv, onLog: onLog)
+        let args = ["-c", ModelDownloadScript.python, model.hfRepo, dest.path, "\(model.expectedBytes)"]
+        let res = await runSubprocess(executable: pyBin, args: args, cwd: splashModelsImageDir, timeoutSecs: 24 * 3600, extraEnv: extraEnv, owner: .download("model:\(model.rawValue)"), onLog: onLog)
         if res.exitCode == 0 && isModelDownloaded(model) {
             let sz = EngineManager.humanBytes(modelDiskSize(model))
             return (true, "Saved \(model.displayName) (\(sz))")
         }
         let errHint = res.stderr.contains("401") || res.stderr.contains("403") || res.stderr.contains("gated")
             ? "Authentication required. Add an HF token in Settings."
-            : "Download failed (exit \(res.exitCode))."
+            : L10n.t("Interrupted. Retry to continue where it stopped.", "Se interrumpió. Reintenta para continuar donde quedó.")
         return (false, errHint)
     }
 
@@ -939,6 +829,7 @@ print(f"DM_PROG|{final_b}|{max(final_b, total_bytes)}|1.0000|0", flush=True)
         cwd: URL,
         timeoutSecs: Int,
         extraEnv: [String: String] = [:],
+        owner: ActiveSubprocessRegistry.Owner = .agent,
         onLog: (@Sendable (String) -> Void)? = nil
     ) async -> (exitCode: Int, stdout: String, stderr: String) {
         await withCheckedContinuation { cont in
@@ -991,7 +882,7 @@ print(f"DM_PROG|{final_b}|{max(final_b, total_bytes)}|1.0000|0", flush=True)
                     cont.resume(returning: (-1, "", error.localizedDescription))
                     return
                 }
-                ActiveSubprocessRegistry.register(proc)
+                ActiveSubprocessRegistry.register(proc, owner: owner)
 
                 let timer = DispatchSource.makeTimerSource(queue: .global())
                 timer.schedule(deadline: .now() + .seconds(timeoutSecs))
