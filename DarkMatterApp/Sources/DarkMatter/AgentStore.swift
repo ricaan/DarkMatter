@@ -2485,6 +2485,10 @@ final class AgentStore: ObservableObject {
         var effectiveMaxSteps = Self.maxAgentSteps
         var stepGraceGranted = false
         var askedForResults = false
+        var continuations = 0
+        var workKeys: Set<String> = []
+        var workAtLastContinuation = 0
+        var planWrittenThisTurn = false
         var step = 0
         var turnMadeProgress = false
         var failureCounts: [String: Int] = [:]
@@ -2504,7 +2508,12 @@ final class AgentStore: ObservableObject {
             // El relevo debe poder dispararse antes de que la compactación lo oculte
             let softBudget = max(min(level.softCompactionTokens, Int(Double(liveMaxCtx) * 0.78)),
                                  Int(Double(liveMaxCtx) * min(0.92, handoffState.thresholdRatio + 0.03)))
-            if step == effectiveMaxSteps && !stepGraceGranted {
+            if step == effectiveMaxSteps, AutoContinue.isEnabled, continuations < AutoContinue.limit, workKeys.count > workAtLastContinuation {
+                continuations += 1
+                workAtLastContinuation = workKeys.count
+                effectiveMaxSteps += Self.maxAgentSteps
+                showAutoContinue(continuations, in: turnConvId)
+            } else if step == effectiveMaxSteps && !stepGraceGranted {
                 stepGraceGranted = true
                 mutateSession(turnConvId) { s in
                     s.statusText = L10n.t("Step limit: checking progress…", "Límite de pasos: evaluando avance…")
@@ -2680,6 +2689,7 @@ final class AgentStore: ObservableObject {
             var inInlineThink = false
             var toolChunks: [Int: (id: String, name: String, args: String)] = [:]
             var completionTokens = 0
+            var truncated = false
             var approxTokens = 0
             var reasoningTokensThisStep = 0
             var stepFinished = false
@@ -2818,8 +2828,9 @@ final class AgentStore: ObservableObject {
                                 )
                             }
                         }
-                        guard let choices = obj["choices"] as? [[String: Any]],
-                              let delta = choices.first?["delta"] as? [String: Any] else { continue }
+                        let choices = obj["choices"] as? [[String: Any]]
+                        if choices?.first?["finish_reason"] as? String == "length" { truncated = true }
+                        guard let delta = choices?.first?["delta"] as? [String: Any] else { continue }
 
                         if let rc = delta["reasoning_content"] as? String, !rc.isEmpty {
                             if tFirst == nil { tFirst = Date() }
@@ -2949,6 +2960,37 @@ final class AgentStore: ObservableObject {
                 askedForResults = true
                 working.append(["role": "user", "content": "Write the final results now, in the user's language: what you did, how you verified it, and what is left. Do not call tools."])
                 continue
+            }
+
+            if sortedCalls.isEmpty, !Task.isCancelled, step < effectiveMaxSteps {
+                let pending = planWrittenThisTurn
+                    ? (coordinator.session(for: turnConvId)?.planSteps ?? []).filter { !["done", "skipped"].contains($0.status) }.count
+                    : 0
+                let decision = AutoContinue.decide(
+                    enabled: AutoContinue.isEnabled, used: continuations, newWork: workKeys.count > workAtLastContinuation,
+                    truncated: truncated, pendingSteps: pending, text: contentBuf
+                )
+                var goOn = decision == .proceed
+                if decision == .askModel {
+                    mutateSession(turnConvId) { s in s.statusText = L10n.t("Checking what is left…", "Revisando qué falta…") }
+                    let answer = await askModel(
+                        AutoContinue.question, endpoint: endpoint,
+                        messages: ContextBudget.fit(
+                            working, window: liveMaxCtx, maxOutput: 1024, toolTokens: 256,
+                            scale: tokenScale, currentRequest: rawUserText
+                        ).messages
+                    )
+                    goOn = AutoContinue.saysContinue(answer ?? "")
+                }
+                if goOn, !Task.isCancelled {
+                    continuations += 1
+                    workAtLastContinuation = workKeys.count
+                    askedForResults = false
+                    finalVisibleText = AutoContinue.removingOptions(finalVisibleText)
+                    working.append(["role": "user", "content": AutoContinue.instruction])
+                    showAutoContinue(continuations, in: turnConvId)
+                    continue
+                }
             }
 
             if sortedCalls.isEmpty || Task.isCancelled {
@@ -3197,6 +3239,8 @@ final class AgentStore: ObservableObject {
                     saveConversationSnapshot(id: turnConvId, title: turnTitle, workspacePath: turnWorkspacePath, messages: snap.apiHistory)
                 }
                 if step == effectiveMaxSteps { finishedWithMaxSteps = true }
+                if res.ok { workKeys.insert(call.function.name + call.function.arguments) }
+                if res.planSteps != nil { planWrittenThisTurn = true }
                 if res.changedPath != nil || (res.planSteps?.contains { $0.status == "done" } ?? false) {
                     turnMadeProgress = true
                 }
@@ -3299,9 +3343,26 @@ final class AgentStore: ObservableObject {
         try? (old + "\n\n## Auto-handoff \(Date())\n\n\(note)\n").write(to: url, atomically: true, encoding: .utf8)
     }
 
+    private func showAutoContinue(_ count: Int, in convID: String) {
+        mutateSession(convID) { s in
+            s.modelAlert = ModelAlert(
+                id: "auto-continue",
+                severity: .warning,
+                title: L10n.t("Continuing by itself (\(count)/\(AutoContinue.limit))", "Continuando solo (\(count)/\(AutoContinue.limit))"),
+                message: L10n.t("The model stopped with work left. Stop it whenever you want.", "El modelo se detuvo con trabajo pendiente. Puedes detenerlo cuando quieras."),
+                action: .stop
+            )
+        }
+    }
+
     /// Pregunta al modelo local si le falta poco. Ante cualquier error responde que no (pausa).
     private func askIfCloseToDone(endpoint: URL, messages: [[String: Any]]) async -> Bool {
         let question = "You reached the step limit. Are you close to finishing the current step? Reply with exactly one word: CONTINUE if a few more tool calls will finish it, or PAUSE if not."
+        return await askModel(question, endpoint: endpoint, messages: messages)?.uppercased().contains("CONTINUE") ?? false
+    }
+
+    /// A short question to the local model outside the conversation; nil on any error.
+    private func askModel(_ question: String, endpoint: URL, messages: [[String: Any]]) async -> String? {
         var payload: [String: Any] = [
             "messages": messages + [["role": "user", "content": question]],
             "stream": false,
@@ -3319,8 +3380,8 @@ final class AgentStore: ObservableObject {
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = json["choices"] as? [[String: Any]],
               let message = choices.first?["message"] as? [String: Any],
-              let answer = message["content"] as? String else { return false }
-        return answer.uppercased().contains("CONTINUE")
+              let answer = message["content"] as? String else { return nil }
+        return answer
     }
 
     private func appendToolResult(convID: String, call: SavedToolCall, content: String, working: inout [[String: Any]]) {

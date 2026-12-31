@@ -2849,6 +2849,7 @@ private struct SettingsWorkspaceView: View {
     @ObservedObject var engine: EngineManager
     @AppStorage("dm_appearance") private var appearanceRaw: String = AppearancePreference.system.rawValue
     @AppStorage(L10n.languageKey) private var languageRaw: String = AppLanguage.system.rawValue
+    @AppStorage(AutoContinue.key) private var autoContinue: Bool = false
 
     @State private var selected: SettingsCategory = .engine
     @State private var searchQuery: String = ""
@@ -3351,6 +3352,16 @@ private struct SettingsWorkspaceView: View {
             }
 
             settingsSectionHeading(L10n.permissionsHeader)
+
+            settingsRow(
+                title: L10n.t("Auto-continue", "Autocontinuar"),
+                description: L10n.t(
+                    "If the model stops with the task half done, it goes on by itself, up to \(AutoContinue.limit) times per message. It stops if there is no progress or if it needs your answer.",
+                    "Si el modelo se detiene con la tarea a medias, sigue solo, hasta \(AutoContinue.limit) veces por mensaje. Para si no hay avance o si necesita tu respuesta."
+                )
+            ) {
+                Toggle("", isOn: $autoContinue).labelsHidden().toggleStyle(.switch).tint(DMTheme.accentBlue)
+            }
 
             settingsRow(
                 title: L10n.modeLabel(store.permissionMode),
