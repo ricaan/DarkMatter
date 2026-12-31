@@ -495,6 +495,7 @@ struct DocumentHistoryItem: Identifiable, Codable, Equatable {
 }
 
 struct ConversationRecord: Codable {
+    var chainId: String? = nil
     var id: String
     var title: String
     var updatedAt: Date

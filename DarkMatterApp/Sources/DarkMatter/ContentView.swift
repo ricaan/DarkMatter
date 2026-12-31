@@ -345,6 +345,24 @@ private struct ChatSidebarView: View {
                                 )
                             }
                             .buttonStyle(.plain)
+                            if isActiveProj {
+                                ForEach(store.sidebarChats.filter { $0.workspacePath == proj.path }.prefix(6)) { conv in
+                                    Button(action: {
+                                        store.sidebarSection = .chat
+                                        store.loadConversation(conv.id)
+                                    }) {
+                                        Text(conv.title)
+                                            .font(DMFont.regular(11.5))
+                                            .foregroundStyle(DMTheme.textSecondary)
+                                            .lineLimit(1)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.leading, 30)
+                                            .padding(.vertical, 3)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
                         }
                     }
                 } else if classesExpanded {
@@ -459,7 +477,7 @@ private struct ChatSidebarView: View {
             HStack {
                 Text(L10n.recents)
                     .font(DMFont.demi(12))
-                    .foregroundStyle(Color(hex: 0x9A9AA6))
+                    .foregroundStyle(DMTheme.textSecondary)
                 Spacer()
             }
             .padding(.horizontal, 18)
@@ -476,8 +494,8 @@ private struct ChatSidebarView: View {
                             .padding(.vertical, 10)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
-                        ForEach(store.conversations) { conv in
-                            let isActive = store.sidebarSection == .chat && conv.id == store.currentConvId
+                        ForEach(store.sidebarChats) { conv in
+                            let isActive = store.sidebarSection == .chat && store.chainKey(conv.id) == store.chainKey(store.currentConvId ?? "")
                             let isConvRunning = coordinator.isRunning(conv.id)
                             let isConvQueued = coordinator.isQueued(conv.id)
                             let hasConvApproval = coordinator.hasPendingApproval(conv.id)
@@ -632,7 +650,7 @@ private struct SidebarNavRow: View {
                 if let badgeText {
                     Text(badgeText)
                         .font(DMFont.regular(12))
-                        .foregroundStyle(Color(hex: 0x9A9AA6))
+                        .foregroundStyle(DMTheme.textSecondary)
                 }
             }
             .padding(.horizontal, 10)
@@ -734,9 +752,11 @@ private struct ChatMainView: View {
                     } else {
                         LazyVStack(alignment: .leading, spacing: 26) {
                             ForEach($store.messages) { $msg in
-                                MessageRow(msg: $msg)
-                                    .frame(maxWidth: 760, alignment: msg.role == .user ? .trailing : .leading)
-                                    .frame(maxWidth: .infinity)
+                                if !(msg.role == .user && msg.text.hasPrefix("Automatic handoff from previous chat")) {
+                                    MessageRow(msg: $msg)
+                                        .frame(maxWidth: 760, alignment: msg.role == .user ? .trailing : .leading)
+                                        .frame(maxWidth: .infinity)
+                                }
                             }
                             let displaySteps = livePlanSteps()
                             if store.isRunning && !displaySteps.isEmpty {
@@ -1174,8 +1194,8 @@ private struct ChatMainView: View {
                             Button(action: send) {
                                 Image(systemName: "arrow.up")
                                     .font(.system(size: 15, weight: .bold))
-                                    .foregroundStyle(empty ? Color(hex: 0xB4B4C0) : Color(hex: 0x0B0B10))
-                                    .modifier(ComposerControl(fill: empty ? DMTheme.canvas : Color(hex: 0xF2F2F5), circle: true))
+                                    .foregroundStyle(empty ? Color(hex: 0xB4B4C0) : Color(nsColor: .textBackgroundColor))
+                                    .modifier(ComposerControl(fill: empty ? DMTheme.canvas : DMTheme.textPrimary, circle: true))
                             }
                             .buttonStyle(.plain)
                             .disabled(empty)
@@ -1700,7 +1720,7 @@ private struct MinimalWelcomeView: View {
 
                 Text("Reasoning, vision, web, files and PDF, and shell, running on \(activeModelName).")
                     .font(DMFont.regular(13.5))
-                    .foregroundStyle(Color(hex: 0x9A9AA6))
+                    .foregroundStyle(DMTheme.textSecondary)
             }
 
             HStack(spacing: 10) {
@@ -1746,7 +1766,7 @@ private struct MinimalWelcomeView: View {
                         .foregroundStyle(DMTheme.textPrimary)
                     Text(subtitle)
                         .font(DMFont.regular(12))
-                        .foregroundStyle(Color(hex: 0x9A9AA6))
+                        .foregroundStyle(DMTheme.textSecondary)
                         .lineLimit(1)
                 }
             }
@@ -1755,7 +1775,7 @@ private struct MinimalWelcomeView: View {
             .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color(hex: 0x34343F), lineWidth: 1)
+                    .strokeBorder(DMTheme.border.opacity(0.55), lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
@@ -4019,12 +4039,12 @@ private struct SplashUpdatesSettingsBlock: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Splash.app \(updater.installedVersion)")
                         .font(DMFont.medium(13.5))
-                        .foregroundStyle(Color(hex: 0xF2F2F5))
+                        .foregroundStyle(DMTheme.textPrimary)
                     Text(updater.isInstalling
                          ? updater.progressText
                          : (updater.lastError ?? (updater.statusMessage.isEmpty ? "Up to date" : updater.statusMessage)))
                         .font(DMFont.regular(13))
-                        .foregroundStyle(updater.lastError != nil ? Color(hex: 0xFF6B6B) : Color(hex: 0x9A9AA6))
+                        .foregroundStyle(updater.lastError != nil ? Color(hex: 0xFF6B6B) : DMTheme.textSecondary)
                 }
                 Spacer()
                 if updater.isChecking || updater.isInstalling {
@@ -4036,10 +4056,10 @@ private struct SplashUpdatesSettingsBlock: View {
                         }
                         .buttonStyle(.plain)
                         .font(DMFont.demi(12.5))
-                        .foregroundStyle(Color(hex: 0xF2F2F5))
+                        .foregroundStyle(DMTheme.textPrimary)
                         .padding(.horizontal, 14)
                         .frame(height: 32)
-                        .background(Color(hex: 0x2F2F3A), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                         if updater.updateAvailable {
                             Button("Install update") {
@@ -4066,14 +4086,14 @@ private struct SplashUpdatesSettingsBlock: View {
             }
 
             Rectangle()
-                .fill(Color(hex: 0x2A2A33))
+                .fill(DMTheme.border.opacity(0.5))
                 .frame(height: 1)
 
             // Row 2: Auto-check on launch
             HStack(spacing: 16) {
                 Text("Auto-check on launch")
                     .font(DMFont.medium(13.5))
-                    .foregroundStyle(Color(hex: 0xF2F2F5))
+                    .foregroundStyle(DMTheme.textPrimary)
                 Spacer()
                 Toggle("", isOn: $updater.autoCheck)
                     .labelsHidden()
@@ -4085,14 +4105,14 @@ private struct SplashUpdatesSettingsBlock: View {
             .frame(minHeight: 56)
 
             Rectangle()
-                .fill(Color(hex: 0x2A2A33))
+                .fill(DMTheme.border.opacity(0.5))
                 .frame(height: 1)
 
             // Row 3: Auto-install updates
             HStack(spacing: 16) {
                 Text("Auto-install updates")
                     .font(DMFont.medium(13.5))
-                    .foregroundStyle(Color(hex: 0xF2F2F5))
+                    .foregroundStyle(DMTheme.textPrimary)
                 Spacer()
                 Toggle("", isOn: $updater.autoInstall)
                     .labelsHidden()
@@ -4104,7 +4124,7 @@ private struct SplashUpdatesSettingsBlock: View {
             .frame(minHeight: 56)
 
             Rectangle()
-                .fill(Color(hex: 0x2A2A33))
+                .fill(DMTheme.border.opacity(0.5))
                 .frame(height: 1)
 
             // Row 4: Thinking budget limit (default 2048)
@@ -4112,10 +4132,10 @@ private struct SplashUpdatesSettingsBlock: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Thinking budget limit")
                         .font(DMFont.medium(13.5))
-                        .foregroundStyle(Color(hex: 0xF2F2F5))
+                        .foregroundStyle(DMTheme.textPrimary)
                     Text("Max reasoning tokens sent per step (default 2048)")
                         .font(DMFont.regular(13))
-                        .foregroundStyle(Color(hex: 0x9A9AA6))
+                        .foregroundStyle(DMTheme.textSecondary)
                 }
                 Spacer()
                 Picker("", selection: Binding(
@@ -4153,14 +4173,14 @@ private struct GeminiCloudSettingsCard: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Gemini and hybrid mode")
                 .font(DMFont.demi(15))
-                .foregroundStyle(Color(hex: 0xF2F2F5))
+                .foregroundStyle(DMTheme.textPrimary)
 
             VStack(spacing: 0) {
                 // Row 1: Chat mode
                 HStack(spacing: 16) {
                     Text("Chat mode")
                         .font(DMFont.medium(13.5))
-                        .foregroundStyle(Color(hex: 0xF2F2F5))
+                        .foregroundStyle(DMTheme.textPrimary)
                     Spacer()
                     Picker("", selection: $modeRaw) {
                         ForEach(ChatProviderMode.allCases) { mode in
@@ -4175,14 +4195,14 @@ private struct GeminiCloudSettingsCard: View {
                 .frame(minHeight: 56)
 
                 Rectangle()
-                    .fill(Color(hex: 0x2A2A33))
+                    .fill(DMTheme.border.opacity(0.5))
                     .frame(height: 1)
 
                 // Row 2: Gemini model
                 HStack(spacing: 16) {
                     Text("Gemini model")
                         .font(DMFont.medium(13.5))
-                        .foregroundStyle(Color(hex: 0xF2F2F5))
+                        .foregroundStyle(DMTheme.textPrimary)
                     Spacer()
                     Picker("", selection: $modelName) {
                         ForEach(GeminiCloudClient.availableModels, id: \.self) { model in
@@ -4203,7 +4223,7 @@ private struct GeminiCloudSettingsCard: View {
                 .frame(minHeight: 56)
 
                 Rectangle()
-                    .fill(Color(hex: 0x2A2A33))
+                    .fill(DMTheme.border.opacity(0.5))
                     .frame(height: 1)
 
                 // Row 3: API key
@@ -4211,7 +4231,7 @@ private struct GeminiCloudSettingsCard: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("API key")
                             .font(DMFont.medium(13.5))
-                            .foregroundStyle(Color(hex: 0xF2F2F5))
+                            .foregroundStyle(DMTheme.textPrimary)
                         if hasKey {
                             Text("✓ Saved in Keychain")
                                 .font(DMFont.regular(12.5))
@@ -4228,13 +4248,13 @@ private struct GeminiCloudSettingsCard: View {
                         )
                         .textFieldStyle(.plain)
                         .font(DMFont.regular(13))
-                        .foregroundStyle(Color(hex: 0xF2F2F5))
+                        .foregroundStyle(DMTheme.textPrimary)
                         .padding(.horizontal, 10)
                         .frame(width: 260, height: 32)
-                        .background(Color(hex: 0x0B0B10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(Color(hex: 0x34343F), lineWidth: 1)
+                                .strokeBorder(DMTheme.border.opacity(0.55), lineWidth: 1)
                         )
 
                         Button("Save") {
@@ -4245,12 +4265,12 @@ private struct GeminiCloudSettingsCard: View {
                         }
                         .buttonStyle(.plain)
                         .font(DMFont.demi(12.5))
-                        .foregroundStyle(Color(hex: 0xF2F2F5))
+                        .foregroundStyle(DMTheme.textPrimary)
                         .padding(.horizontal, 14)
                         .frame(height: 32)
                         .lineLimit(1)
                         .fixedSize()
-                        .background(Color(hex: 0x2F2F3A), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .disabled(apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                         if hasKey {
@@ -4264,7 +4284,7 @@ private struct GeminiCloudSettingsCard: View {
                             .fixedSize()
                             .padding(.horizontal, 12)
                             .frame(height: 32)
-                            .background(Color(hex: 0x2F2F3A), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .confirmationDialog(
                                 "Remove Gemini API key?",
                                 isPresented: $showRemoveConfirm,
@@ -4285,10 +4305,10 @@ private struct GeminiCloudSettingsCard: View {
                 .padding(.horizontal, 16)
                 .frame(minHeight: 62)
             }
-            .background(Color(hex: 0x18181F), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color(hex: 0x34343F), lineWidth: 1)
+                    .strokeBorder(DMTheme.border.opacity(0.55), lineWidth: 1)
             )
         }
     }

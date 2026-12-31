@@ -72,6 +72,8 @@ final class AgentStore: ObservableObject {
     static let stepLimitWarning = 36
     var handoffState = HandoffState()
     private var isResumingHandoff = false
+    private var chainByConv: [String: String] = [:]
+    private var chainGoal: [String: String] = [:]
     var stallRecoveryState: StallRecoveryState = .generating
     var stallCountForCurrentTask: Int = 0
     @Published var lastAutoReason: String = ""
@@ -808,6 +810,7 @@ final class AgentStore: ObservableObject {
         conversations = files.filter { $0.pathExtension == "json" }.compactMap { url in
             guard let data = try? Data(contentsOf: url),
                   let rec = try? decoder.decode(ConversationRecord.self, from: data) else { return nil }
+            if let chain = rec.chainId { chainByConv[rec.id] = chain }
             return ConversationSummary(
                 id: rec.id, title: rec.title, updatedAt: rec.updatedAt,
                 workspacePath: rec.workspacePath, messageCount: rec.messages.count
@@ -880,6 +883,7 @@ final class AgentStore: ObservableObject {
             effectiveDate = existingRec.updatedAt
         }
         let rec = ConversationRecord(
+            chainId: chainByConv[id],
             id: id,
             title: title,
             updatedAt: effectiveDate,
@@ -892,6 +896,7 @@ final class AgentStore: ObservableObject {
         if let data = try? encoder.encode(rec) {
             try? data.write(to: Self.convsDir.appendingPathComponent("\(id).json"), options: .atomic)
         }
+        exportTranscript(rec)
         refreshConversations()
     }
 
@@ -1023,7 +1028,7 @@ final class AgentStore: ObservableObject {
         let tempBefore: URL? = (recWorkspace.resolvingSymlinksInPath().path != baseWorkspace.resolvingSymlinksInPath().path)
             ? baseWorkspace
             : nil
-        let grouped = parseMessages(from: rec.messages)
+        let grouped = earlierMessages(before: rec) + parseMessages(from: rec.messages)
         let state = coordinator.ensureSession(
             id: rec.id,
             title: rec.title,
@@ -1049,6 +1054,12 @@ final class AgentStore: ObservableObject {
     }
 
     func deleteConversation(_ id: String) {
+        let key = chainKey(id)
+        let parts = conversations.map(\.id).filter { chainKey($0) == key }
+        for part in (parts.isEmpty ? [id] : parts) { deleteConversationPart(part) }
+    }
+
+    private func deleteConversationPart(_ id: String) {
         deletedConvIds.insert(id)
         let wasActiveSlot = coordinator.isActiveSlot(id)
         coordinator.removeSession(id)
@@ -1855,7 +1866,11 @@ final class AgentStore: ObservableObject {
     func sendPrompt(_ rawText: String) {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachedFiles.isEmpty else { return }
-        if !isResumingHandoff { handoffState.resetForNewTask() }
+        if !isResumingHandoff {
+            handoffState.resetForNewTask()
+            stallCountForCurrentTask = 0
+            stallRecoveryState = .generating
+        }
 
         if ChatProviderMode.current == .geminiDirect && attachedFiles.isEmpty {
             sendGeminiDirectPrompt(text)
@@ -2411,12 +2426,18 @@ final class AgentStore: ObservableObject {
         var stepGraceGranted = false
         var step = 0
         var turnMadeProgress = false
+        var failureCounts: [String: Int] = [:]
+        var invalidArgsCount = 0
+        var abortReason: String? = nil
+        var turnChangedFiles: Set<String> = []
         while step < effectiveMaxSteps {
             step += 1
             if Task.isCancelled { break }
             let level = reasoningLevel
             let liveMaxCtx = engine.liveModels.first(where: { $0.id == selectedModel })?.maxModelLen ?? level.serverContextTokens
-            let softBudget = min(level.softCompactionTokens, Int(Double(liveMaxCtx) * 0.78))
+            // El relevo debe poder dispararse antes de que la compactación lo oculte
+            let softBudget = max(min(level.softCompactionTokens, Int(Double(liveMaxCtx) * 0.78)),
+                                 Int(Double(liveMaxCtx) * min(0.92, handoffState.thresholdRatio + 0.03)))
             let estTokens = Self.estimateTokens(working)
             let ctxRatio = Double(estTokens) / Double(max(1, liveMaxCtx))
             if ctxRatio >= 0.80 {
@@ -2476,16 +2497,6 @@ final class AgentStore: ObservableObject {
 
             // Evaluar relevo automático ANTES de que la compactación esconda el crecimiento
             if step > 1 {
-                let entry = HandoffEntry(
-                    objective: turnTitle,
-                    completed: "Completed step \(step - 1)",
-                    nextStep: "Continue from step \(step)",
-                    decisions: "Auto-handoff check before compaction",
-                    touchedFiles: [],
-                    errors: turnHadError ? "Tool error occurred on previous step" : "None",
-                    tests: "Pending verification in resumed chat"
-                )
-                try? ProjectContext.writeHandoff(in: workspaceURL, entry: entry)
 
                 let decision = HandoffController.evaluate(
                     usedTokens: estTokens,
@@ -2499,31 +2510,55 @@ final class AgentStore: ObservableObject {
                 switch decision {
                 case .triggerHandoff(let reason):
                     let prevId = turnConvId
-                    let preservedWorkspace = workspaceURL
+                    let preservedWorkspace = turnWorkspaceURL
                     let userIsViewingThisChat = (self.currentConvId == prevId)
+                    let previous = coordinator.session(for: prevId)
+                    let chain = chainByConv[prevId] ?? prevId
+                    chainByConv[prevId] = chain
+                    let goal = chainGoal[chain] ?? rawUserText
+                    chainGoal[chain] = goal
+                    let steps = previous?.planSteps ?? []
+                    let done = steps.filter { $0.status == "done" }.map { "- " + $0.title }.joined(separator: "\n")
+                    let pending = steps.filter { $0.status != "done" }.map { "- " + $0.title }.joined(separator: "\n")
+                    let summary = "Original request:\n\(goal)\n\nDone:\n\(done)\n\nPending:\n\(pending)\n\nFiles touched: \(turnChangedFiles.sorted().joined(separator: ", "))"
+                    appendHandoffNote(summary, in: preservedWorkspace)
+                    mutateSession(prevId) { s in
+                        if s.messages.indices.contains(msgIndex) {
+                            s.messages[msgIndex].isStreaming = false
+                            s.messages[msgIndex].endedAt = Date()
+                        }
+                    }
+                    if let p = coordinator.session(for: prevId) {
+                        saveConversationSnapshot(id: prevId, title: turnTitle, workspacePath: preservedWorkspace.path, messages: p.apiHistory)
+                    }
                     let resumePrompt = HandoffController.buildResumePrompt(
                         previousChatId: prevId,
                         workspaceURL: preservedWorkspace
-                    )
+                    ) + "\n\n" + summary
                     mutateSession(turnConvId) { s in
                         s.statusText = reason
                     }
-                    if userIsViewingThisChat {
-                        self.newChat(saveCurrent: true)
-                        self.workspaceURL = preservedWorkspace
-                        self.isResumingHandoff = true
-                        self.sendPromptWithForceLocal(resumePrompt)
-                        self.isResumingHandoff = false
-                    } else {
-                        let prevViewing = self.currentConvId
-                        self.newChat(saveCurrent: true)
-                        self.workspaceURL = preservedWorkspace
-                        self.isResumingHandoff = true
-                        self.sendPromptWithForceLocal(resumePrompt)
-                        self.isResumingHandoff = false
-                        if let back = prevViewing {
-                            self.currentConvId = back
+                    let viewing = self.currentConvId
+                    self.newChat(saveCurrent: true)
+                    self.workspaceURL = preservedWorkspace
+                    self.activeClassId = previous?.activeClassId
+                    self.activeClassSubfolder = previous?.activeClassSubfolder ?? ""
+                    self.isResumingHandoff = true
+                    self.sendPromptWithForceLocal(resumePrompt)
+                    self.isResumingHandoff = false
+                    if let newId = self.currentConvId {
+                        self.chainByConv[newId] = chain
+                        self.currentConvTitle = turnTitle
+                        self.mutateSession(newId) { s in
+                            s.title = turnTitle
+                            s.messages = (previous?.messages ?? []) + s.messages
                         }
+                        if let n = self.coordinator.session(for: newId) {
+                            self.saveConversationSnapshot(id: newId, title: turnTitle, workspacePath: preservedWorkspace.path, messages: n.apiHistory)
+                        }
+                    }
+                    if !userIsViewingThisChat, let back = viewing {
+                        self.loadConversation(back)
                     }
                     return
                 case .pause(let reason) where reason != "Handoff chain is paused":
@@ -2574,7 +2609,7 @@ final class AgentStore: ObservableObject {
                     "stream": true,
                     "stream_options": ["include_usage": true],
                     "temperature": 0.2,
-                    "max_tokens": level.maxOutputTokens,
+                    "max_tokens": min(level.maxOutputTokens, max(1024, liveMaxCtx - Self.estimateTokens(working) - 512)),
                     "reasoning_effort": enableThinking ? level.apiValue : "none",
                     "preserve_thinking": enableThinking && level.preserveThinking
                 ]
@@ -2821,6 +2856,8 @@ final class AgentStore: ObservableObject {
                 finalVisibleText = ""
             }
 
+            var pendingDiagnostic: String? = nil
+
             // Execute tools sequentially inside THIS conversation's workspace/class scope.
             for call in sortedCalls {
                 if Task.isCancelled { break }
@@ -2834,9 +2871,22 @@ final class AgentStore: ObservableObject {
                     }
                 }
 
+                if let failed = abortReason {
+                    mutateSession(turnConvId) { s in
+                        if s.messages.indices.contains(msgIndex), s.messages[msgIndex].toolCalls.indices.contains(tcIndex) {
+                            s.messages[msgIndex].toolCalls[tcIndex].ok = false
+                            s.messages[msgIndex].toolCalls[tcIndex].summary = "Skipped"
+                        }
+                    }
+                    appendToolResult(convID: turnConvId, call: call, content: "{\"error\":\"Skipped: stopped after repeated failures of \(failed).\"}", working: &working)
+                    continue
+                }
+
                 guard let argsData = call.function.arguments.data(using: .utf8),
                       let argsObj = try? JSONSerialization.jsonObject(with: argsData) as? [String: Any] else {
                     let errJSON = #"{"error":"Invalid JSON arguments"}"#
+                    invalidArgsCount += 1
+                    if invalidArgsCount >= 4 { abortReason = call.function.name }
                     mutateSession(turnConvId) { s in
                         if s.messages.indices.contains(msgIndex), s.messages[msgIndex].toolCalls.indices.contains(tcIndex) {
                             s.messages[msgIndex].toolCalls[tcIndex].ok = false
@@ -2961,6 +3011,8 @@ final class AgentStore: ObservableObject {
                 }
                 if let path = res.changedPath {
                     let abs = turnWorkspaceURL.appendingPathComponent(path).path
+                    turnChangedFiles.insert(path)
+                    failureCounts.removeAll()
                     if currentConvId == turnConvId {
                         changedPaths.insert(path)
                         changes.removeAll { $0.path == path }
@@ -2993,17 +3045,17 @@ final class AgentStore: ObservableObject {
                         lastFailedToolName = call.function.name
                         consecutiveToolFailures = 1
                     }
-                    if consecutiveToolFailures == 3 {
-                        working.append([
-                            "role": "system",
-                            "content": """
+                    let signature = call.function.name + call.function.arguments
+                    failureCounts[signature, default: 0] += 1
+                    let repeats = max(consecutiveToolFailures, failureCounts[signature] ?? 0)
+                    if repeats == 3 {
+                        pendingDiagnostic = """
                             DIAGNOSTIC PAUSE: '\(call.function.name)' failed 3 times in a row.
                             Do NOT retry the same command or tool call with the same arguments.
                             1. Read the actual error output, relevant file, or saved log in `.darkmatter/tool_outputs/`.
                             2. Briefly explain the root cause of why it is failing.
                             3. Propose and apply a concrete fix before continuing.
                             """
-                        ])
                         mutateSession(turnConvId) { s in
                             s.modelAlert = ModelAlert(
                                 id: "tool-loop",
@@ -3016,7 +3068,8 @@ final class AgentStore: ObservableObject {
                                 action: .stop
                             )
                         }
-                    } else if consecutiveToolFailures >= 5 {
+                    } else if repeats >= 5 {
+                        abortReason = call.function.name
                         mutateSession(turnConvId) { s in
                             s.modelAlert = ModelAlert(
                                 id: "tool-loop-hard-stop",
@@ -3042,6 +3095,21 @@ final class AgentStore: ObservableObject {
                 if res.changedPath != nil || (res.planSteps?.contains { $0.status == "done" } ?? false) {
                     turnMadeProgress = true
                 }
+            }
+
+            if let failed = abortReason {
+                mutateSession(turnConvId) { s in
+                    s.modelAlert = ModelAlert(
+                        id: "tool-loop-hard-stop",
+                        severity: .critical,
+                        title: L10n.t("Stopped: repeated failures", "Detenido: errores repetidos"),
+                        message: L10n.t("'\(failed)' kept failing. Review the error, then reply 'continue'.", "'\(failed)' siguió fallando. Revisa el error y escribe 'continúa'.")
+                    )
+                }
+                break
+            }
+            if let note = pendingDiagnostic {
+                working.append(["role": "user", "content": note])
             }
 
             // Mid-turn adaptive escalation if the task turns out deeper than initial prompt.
@@ -3082,6 +3150,48 @@ final class AgentStore: ObservableObject {
                 )
             }
         }
+    }
+
+    func chainKey(_ id: String) -> String { chainByConv[id] ?? id }
+
+    /// Una entrada por cadena: la parte más reciente.
+    var sidebarChats: [ConversationSummary] {
+        var seen: Set<String> = []
+        return conversations.filter { seen.insert(chainKey($0.id)).inserted }
+    }
+
+    private func earlierMessages(before rec: ConversationRecord) -> [UIMessage] {
+        guard let chain = rec.chainId else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let start = rec.messages.first?.timestamp ?? Date.distantFuture
+        let parts = conversations.filter { chainKey($0.id) == chain && $0.id != rec.id }.compactMap { c -> ConversationRecord? in
+            guard let data = try? Data(contentsOf: Self.convsDir.appendingPathComponent("\(c.id).json")) else { return nil }
+            return try? decoder.decode(ConversationRecord.self, from: data)
+        }
+        return parts
+            .filter { ($0.messages.first?.timestamp ?? Date.distantPast) < start }
+            .sorted { ($0.messages.first?.timestamp ?? Date.distantPast) < ($1.messages.first?.timestamp ?? Date.distantPast) }
+            .flatMap { parseMessages(from: $0.messages) }
+    }
+
+    /// Copia legible de cada parte en <proyecto>/Chats/<cadena>/<id>.md
+    private func exportTranscript(_ rec: ConversationRecord) {
+        guard let project = projects.first(where: { $0.path == rec.workspacePath }) else { return }
+        let dir = project.url.appendingPathComponent("Chats/\(chainKey(rec.id))", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var out = "# \(rec.title)\n"
+        for m in rec.messages where m.role == "user" || m.role == "assistant" {
+            if let text = m.content, !text.isEmpty { out += "\n## \(m.role)\n\n\(text)\n" }
+        }
+        try? out.write(to: dir.appendingPathComponent("\(rec.id).md"), atomically: true, encoding: .utf8)
+    }
+
+    private func appendHandoffNote(_ note: String, in workspace: URL) {
+        ProjectContext.ensureProjectFiles(in: workspace)
+        let url = workspace.appendingPathComponent("HANDOFF.md")
+        let old = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        try? (old + "\n\n## Auto-handoff \(Date())\n\n\(note)\n").write(to: url, atomically: true, encoding: .utf8)
     }
 
     /// Pregunta al modelo local si le falta poco. Ante cualquier error responde que no (pausa).
