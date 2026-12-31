@@ -3587,7 +3587,7 @@ struct MarkdownBlockView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+            ForEach(Array(Self.parse(text).enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .heading(let level, let content):
                     let size: CGFloat = level == 1 ? 21 : (level == 2 ? 17.5 : (level == 3 ? 15.5 : 14.5))
@@ -3686,7 +3686,7 @@ struct MarkdownBlockView: View {
             .tint(DMTheme.accentBlue)
     }
 
-    private enum Block {
+    enum Block: Equatable {
         case heading(Int, String)
         case divider
         case bullet(Int, String)
@@ -3699,7 +3699,7 @@ struct MarkdownBlockView: View {
         case paragraph(String)
     }
 
-    private var blocks: [Block] {
+    static func parse(_ text: String) -> [Block] {
         var result: [Block] = []
         let lines = text.components(separatedBy: "\n")
         var i = 0
@@ -3740,7 +3740,7 @@ struct MarkdownBlockView: View {
             }
 
             // 3. Horizontal rule (---, ***, ___)
-            if trimmed.range(of: #"^([-*_])(?:\s*\1){2,}$"#, options: .regularExpression) != nil {
+            if let c = trimmed.first, "-*_".contains(c), trimmed.range(of: #"^([-*_])(?:\s*\1){2,}$"#, options: .regularExpression) != nil {
                 flushPara()
                 result.append(.divider)
                 i += 1
@@ -3748,7 +3748,7 @@ struct MarkdownBlockView: View {
             }
 
             // 4. ATX Heading (#, ##, ###, ####, #####, ######)
-            if let hashRange = trimmed.range(of: #"^#{1,6}\s+"#, options: .regularExpression) {
+            if trimmed.hasPrefix("#"), let hashRange = trimmed.range(of: #"^#{1,6}\s+"#, options: .regularExpression) {
                 flushPara()
                 let level = trimmed[hashRange].filter { $0 == "#" }.count
                 var headingText = String(trimmed[hashRange.upperBound...]).trimmingCharacters(in: .whitespaces)
@@ -3797,7 +3797,7 @@ struct MarkdownBlockView: View {
             // 7. Bullet list (-, *, •)
             let leadingSpaces = raw.prefix(while: { $0 == " " }).count
             let indent = min(3, leadingSpaces / 2)
-            if let bRange = trimmed.range(of: #"^[-*•]\s+"#, options: .regularExpression) {
+            if let c = trimmed.first, "-*•".contains(c), let bRange = trimmed.range(of: #"^[-*•]\s+"#, options: .regularExpression) {
                 flushPara()
                 let content = String(trimmed[bRange.upperBound...])
                 result.append(.bullet(indent, content))
@@ -3806,7 +3806,7 @@ struct MarkdownBlockView: View {
             }
 
             // 8. Numbered list (1. , 2. )
-            if let nRange = trimmed.range(of: #"^\d+\.\s+"#, options: .regularExpression) {
+            if trimmed.first?.isNumber == true, let nRange = trimmed.range(of: #"^\d+\.\s+"#, options: .regularExpression) {
                 flushPara()
                 let prefix = String(trimmed[nRange])
                 let num = prefix.filter(\.isNumber)
@@ -3824,7 +3824,7 @@ struct MarkdownBlockView: View {
         return result
     }
 
-    private func parseTableRow(_ line: String) -> [String] {
+    private static func parseTableRow(_ line: String) -> [String] {
         var s = line.trimmingCharacters(in: .whitespaces)
         if s.hasPrefix("|") { s.removeFirst() }
         if s.hasSuffix("|") { s.removeLast() }

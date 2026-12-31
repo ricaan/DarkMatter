@@ -735,31 +735,32 @@ final class AgentStore: ObservableObject {
         refreshArtifacts()
     }
 
-    private static func buildTree(at dir: URL, root: URL, depth: Int, maxDepth: Int) -> [FileNode] {
+    nonisolated static func buildTree(at dir: URL, root: URL, prefix: String = "", depth: Int, maxDepth: Int) -> [FileNode] {
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey, .isSymbolicLinkKey]
         guard depth <= maxDepth,
               let kids = try? FileManager.default.contentsOfDirectory(
                 at: dir,
-                includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
+                includingPropertiesForKeys: Array(keys),
                 options: [.skipsHiddenFiles]
               ) else { return [] }
-        let sorted = kids.sorted { a, b in
-            let ad = (try? a.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            let bd = (try? b.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            if ad != bd { return ad }
-            return a.lastPathComponent.lowercased() < b.lastPathComponent.lowercased()
+        // Read each entry's attributes once, before sorting.
+        let entries = kids.compactMap { url -> (url: URL, name: String, sortKey: String, isDir: Bool, isLink: Bool, size: Int64)? in
+            let name = url.lastPathComponent
+            if ToolEngine.skipDirs.contains(name) { return nil }
+            let vals = try? url.resourceValues(forKeys: keys)
+            return (url, name, name.lowercased(), vals?.isDirectory ?? false, vals?.isSymbolicLink ?? false, Int64(vals?.fileSize ?? 0))
+        }.sorted { a, b in
+            a.isDir != b.isDir ? a.isDir : a.sortKey < b.sortKey
         }
-        return sorted.compactMap { url in
-            if ToolEngine.skipDirs.contains(url.lastPathComponent) { return nil }
-            let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
-            let isDir = vals?.isDirectory ?? false
-            let rel = ToolEngine.relativePath(workspace: root, url: url)
-            let children = isDir ? buildTree(at: url, root: root, depth: depth + 1, maxDepth: maxDepth) : nil
+        return entries.map { e in
+            // Only links need resolving; everything else sits directly under its parent.
+            let rel = e.isLink ? ToolEngine.relativePath(workspace: root, url: e.url) : prefix + e.name
             return FileNode(
-                name: url.lastPathComponent,
+                name: e.name,
                 path: rel,
-                isDirectory: isDir,
-                sizeBytes: Int64(vals?.fileSize ?? 0),
-                children: children
+                isDirectory: e.isDir,
+                sizeBytes: e.size,
+                children: e.isDir ? buildTree(at: e.url, root: root, prefix: rel + "/", depth: depth + 1, maxDepth: maxDepth) : nil
             )
         }
     }
@@ -808,25 +809,47 @@ final class AgentStore: ObservableObject {
 
     // MARK: - Conversations
 
+    private struct CachedSummary {
+        let modified: Date
+        let size: Int
+        let chainId: String?
+        let summary: ConversationSummary
+    }
+    /// Only files that changed on disk are decoded again.
+    private var summaryCache: [String: CachedSummary] = [:]
+
     func refreshConversations() {
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: Self.convsDir,
-            includingPropertiesForKeys: [.contentModificationDateKey]
+            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey]
         ) else {
             conversations = []
             return
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        conversations = files.filter { $0.pathExtension == "json" }.compactMap { url in
+        var fresh: [String: CachedSummary] = [:]
+        let updated = files.filter { $0.pathExtension == "json" }.compactMap { url -> ConversationSummary? in
+            let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            let modified = vals?.contentModificationDate ?? .distantPast
+            let size = vals?.fileSize ?? -1
+            if let hit = summaryCache[url.lastPathComponent], hit.modified == modified, hit.size == size {
+                if let chain = hit.chainId { chainByConv[hit.summary.id] = chain }
+                fresh[url.lastPathComponent] = hit
+                return hit.summary
+            }
             guard let data = try? Data(contentsOf: url),
                   let rec = try? decoder.decode(ConversationRecord.self, from: data) else { return nil }
             if let chain = rec.chainId { chainByConv[rec.id] = chain }
-            return ConversationSummary(
+            let summary = ConversationSummary(
                 id: rec.id, title: rec.title, updatedAt: rec.updatedAt,
                 workspacePath: rec.workspacePath, messageCount: rec.messages.count
             )
+            fresh[url.lastPathComponent] = CachedSummary(modified: modified, size: size, chainId: rec.chainId, summary: summary)
+            return summary
         }.sorted { $0.updatedAt > $1.updatedAt }
+        summaryCache = fresh
+        if updated != conversations { conversations = updated }
     }
 
 
@@ -873,7 +896,6 @@ final class AgentStore: ObservableObject {
             workspacePath: workspaceURL.path,
             messages: apiHistory
         )
-        refreshConversations()
     }
 
     private var deletedConvIds: Set<String> = []
@@ -2741,6 +2763,43 @@ final class AgentStore: ObservableObject {
                         return
                     }
 
+                    // Redraw at most ~15 times per second: each redraw lays out the whole answer again.
+                    var lastPublish = Date.distantPast
+                    var unpublished = false
+                    func publishStream(force: Bool = false) {
+                        let now = Date()
+                        guard unpublished, force || now.timeIntervalSince(lastPublish) >= 0.066 else { return }
+                        lastPublish = now
+                        unpublished = false
+                        let sep = combinedReasoning.isEmpty ? "" : "\n\n---\n\n"
+                        let reasoning = reasoningBuf.isEmpty ? nil : combinedReasoning + sep + reasoningBuf
+                        let visible = contentBuf.isEmpty ? nil : Self.joinVisible(finalVisibleText, contentBuf)
+                        let overAlert: ModelAlert? = (reasoningTokensThisStep >= 2200 && contentBuf.isEmpty && toolChunks.isEmpty)
+                            ? ModelAlert(
+                                id: "overthinking",
+                                severity: .warning,
+                                title: L10n.t("Extended thinking (\(reasoningTokensThisStep) tok)", "Pensamiento extendido (\(reasoningTokensThisStep) tok)"),
+                                message: L10n.t(
+                                    "The model is still thinking without emitting tools yet. Splash will cap it at \(level.budgetLabel) tok or you can Stop.",
+                                    "El modelo sigue pensando sin lanzar herramientas aún. Splash lo limitará a \(level.budgetLabel) tok o puedes detener."
+                                ),
+                                action: .stop
+                            )
+                            : nil
+                        mutateSession(turnConvId) { s in
+                            s.lastModelActivityAt = now
+                            if s.modelAlert?.id == "stall-warn" || s.modelAlert?.id == "stall-crit" { s.modelAlert = nil }
+                            if visible != nil && s.modelAlert?.id == "overthinking" { s.modelAlert = nil }
+                            if let overAlert { s.modelAlert = overAlert }
+                            if s.messages.indices.contains(msgIndex) {
+                                if let reasoning { s.messages[msgIndex].reasoning = reasoning }
+                                if let visible { s.messages[msgIndex].text = visible }
+                            }
+                        }
+                    }
+                    // Runs on normal end, cancellation and errors, so no text is ever lost.
+                    defer { publishStream(force: true) }
+
                     for try await line in bytes.lines {
                         if Task.isCancelled { break }
                         let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -2770,28 +2829,8 @@ final class AgentStore: ObservableObject {
                             reasoningBuf += rc
                             approxTokens += 1
                             reasoningTokensThisStep += 1
-                            let sep = combinedReasoning.isEmpty ? "" : "\n\n---\n\n"
-                            let updatedReasoning = combinedReasoning + sep + reasoningBuf
-                            let overAlert: ModelAlert? = (reasoningTokensThisStep >= 2200 && contentBuf.isEmpty && toolChunks.isEmpty)
-                                ? ModelAlert(
-                                    id: "overthinking",
-                                    severity: .warning,
-                                    title: L10n.t("Extended thinking (\(reasoningTokensThisStep) tok)", "Pensamiento extendido (\(reasoningTokensThisStep) tok)"),
-                                    message: L10n.t(
-                                        "The model is still thinking without emitting tools yet. Splash will cap it at \(level.budgetLabel) tok or you can Stop.",
-                                        "El modelo sigue pensando sin lanzar herramientas aún. Splash lo limitará a \(level.budgetLabel) tok o puedes detener."
-                                    ),
-                                    action: .stop
-                                )
-                                : nil
-                            mutateSession(turnConvId) { s in
-                                s.lastModelActivityAt = Date()
-                                if s.modelAlert?.id == "stall-warn" || s.modelAlert?.id == "stall-crit" { s.modelAlert = nil }
-                                if let overAlert { s.modelAlert = overAlert }
-                                if s.messages.indices.contains(msgIndex) {
-                                    s.messages[msgIndex].reasoning = updatedReasoning
-                                }
-                            }
+                            unpublished = true
+                            publishStream()
                         }
 
                         if let txt = delta["content"] as? String, !txt.isEmpty {
@@ -2807,22 +2846,13 @@ final class AgentStore: ObservableObject {
                                 contentBuf += split.visible
                                 approxTokens += 1
                             }
-                            let sep = combinedReasoning.isEmpty ? "" : "\n\n---\n\n"
-                            let updatedReasoning = split.reasoning.isEmpty ? nil : (combinedReasoning + sep + reasoningBuf)
-                            let updatedVisible = split.visible.isEmpty ? nil : Self.joinVisible(finalVisibleText, contentBuf)
-                            mutateSession(turnConvId) { s in
-                                s.lastModelActivityAt = Date()
-                                if s.modelAlert?.id == "stall-warn" || s.modelAlert?.id == "stall-crit" { s.modelAlert = nil }
-                                if !split.visible.isEmpty && s.modelAlert?.id == "overthinking" { s.modelAlert = nil }
-                                if s.messages.indices.contains(msgIndex) {
-                                    if let r = updatedReasoning { s.messages[msgIndex].reasoning = r }
-                                    if let v = updatedVisible { s.messages[msgIndex].text = v }
-                                }
-                            }
+                            unpublished = true
+                            publishStream()
                         }
 
                         if let tcs = delta["tool_calls"] as? [[String: Any]] {
                             if tFirst == nil { tFirst = Date() }
+                            publishStream(force: true)
                             mutateSession(turnConvId) { s in
                                 s.lastModelActivityAt = Date()
                                 if s.modelAlert?.id == "stall-warn" || s.modelAlert?.id == "stall-crit" || s.modelAlert?.id == "overthinking" {
