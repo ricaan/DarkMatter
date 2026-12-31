@@ -1997,7 +1997,7 @@ private struct CompactPlanCard: View {
                     let done = steps.filter { $0.status == "done" }.count
                     HStack(spacing: 8) {
                         if isRunning {
-                            AnimatedFourDotSpinner()
+                            FourDotSpinner()
                                 .frame(width: 14, height: 14)
                         } else {
                             Image(systemName: "checklist")
@@ -2050,7 +2050,7 @@ private struct CompactPlanCard: View {
     private func planStepIcon(_ status: String, rowIndex: Int) -> some View {
         switch status {
         case "in_progress":
-            AnimatedFourDotSpinner()
+            FourDotSpinner()
                 .id("spinner-\(rowIndex)")
         case "done":
             Image(systemName: "checkmark.circle.fill")
@@ -2068,32 +2068,6 @@ private struct CompactPlanCard: View {
             Circle()
                 .strokeBorder(DMTheme.textMuted.opacity(0.75), lineWidth: 1.2)
                 .frame(width: 12.5, height: 12.5)
-        }
-    }
-}
-
-/// Crisp animated 4-dot pulsing grid spinner matching the active step indicator.
-private struct AnimatedFourDotSpinner: View {
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.16)) { ctx in
-            let tick = Int(ctx.date.timeIntervalSinceReferenceDate / 0.16) % 4
-            let opacities: [Double] = [0, 1, 2, 3].map { idx in
-                let order = [0, 1, 3, 2] // clockwise cycle
-                let pos = order[tick]
-                if idx == pos { return 1.0 }
-                if idx == order[(tick + 3) % 4] { return 0.6 }
-                return 0.28
-            }
-            VStack(spacing: 2.5) {
-                HStack(spacing: 2.5) {
-                    Circle().fill(DMTheme.textPrimary.opacity(opacities[0])).frame(width: 4, height: 4)
-                    Circle().fill(DMTheme.textPrimary.opacity(opacities[1])).frame(width: 4, height: 4)
-                }
-                HStack(spacing: 2.5) {
-                    Circle().fill(DMTheme.textPrimary.opacity(opacities[2])).frame(width: 4, height: 4)
-                    Circle().fill(DMTheme.textPrimary.opacity(opacities[3])).frame(width: 4, height: 4)
-                }
-            }
         }
     }
 }

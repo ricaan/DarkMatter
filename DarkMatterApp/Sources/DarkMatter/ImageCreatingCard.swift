@@ -8,7 +8,6 @@ struct ImageCreatingCard: View {
     let startedAt: Date?
     var etaSeconds: Int? = nil
 
-    private let gridCount = 22
     private let cardSize: CGFloat = 290
 
     var body: some View {
@@ -21,42 +20,7 @@ struct ImageCreatingCard: View {
                 .foregroundStyle(DMTheme.textSecondary)
 
             ZStack(alignment: .bottomTrailing) {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { ctx in
-                    let t = ctx.date.timeIntervalSinceReferenceDate
-                    Canvas { gc, size in
-                        let pad: CGFloat = 14
-                        let usableW = max(1, size.width - pad * 2)
-                        let usableH = max(1, size.height - pad * 2)
-                        let stepX = usableW / CGFloat(max(1, gridCount - 1))
-                        let stepY = usableH / CGFloat(max(1, gridCount - 1))
-                        let center = Double(gridCount - 1) * 0.5
-
-                        for row in 0..<gridCount {
-                            for col in 0..<gridCount {
-                                let nx = Double(col)
-                                let ny = Double(row)
-                                // Soft corner falloff matching the rounded dot matrix aesthetic
-                                let dxCorner = max(0, abs(nx - center) - (center - 2.2))
-                                let dyCorner = max(0, abs(ny - center) - (center - 2.2))
-                                let cornerDist = sqrt(dxCorner * dxCorner + dyCorner * dyCorner)
-                                if cornerDist > 2.4 { continue }
-                                let cornerFade = max(0.0, min(1.0, 1.0 - max(0.0, cornerDist - 1.2) / 1.2))
-
-                                // Dual gentle diagonal shimmer waves
-                                let wave1 = sin(nx * 0.38 + ny * 0.32 - t * 2.2)
-                                let wave2 = cos(nx * 0.24 - ny * 0.41 + t * 1.5)
-                                let energy = max(0.0, min(1.0, 0.48 + 0.34 * wave1 + 0.18 * wave2))
-
-                                let radius = 0.85 + energy * 1.15
-                                let alpha = (0.12 + energy * 0.56) * cornerFade
-                                let x = pad + CGFloat(col) * stepX
-                                let y = pad + CGFloat(row) * stepY
-                                let rect = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
-                                gc.fill(Path(ellipseIn: rect), with: .color(DMTheme.textSecondary.opacity(alpha)))
-                            }
-                        }
-                    }
-                }
+                DotWave(side: cardSize)
                 .frame(width: cardSize, height: cardSize)
                 .background(
                     DMTheme.surface.opacity(0.32),
