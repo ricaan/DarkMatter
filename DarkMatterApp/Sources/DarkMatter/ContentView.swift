@@ -179,6 +179,10 @@ struct ContentView: View {
             NewClassSheetView(store: store)
                 .preferredColorScheme(preferredScheme)
         }
+        .sheet(isPresented: $store.showNewProjectSheet) {
+            NewProjectSheetView(store: store)
+                .preferredColorScheme(preferredScheme)
+        }
         .sheet(isPresented: $store.showDriveSetupSheet) {
             DriveSetupSheetView(store: store)
                 .preferredColorScheme(preferredScheme)
@@ -199,6 +203,7 @@ private struct ChatSidebarView: View {
     @Binding var showProfileMenu: Bool
     @State private var workspaceExpanded: Bool = true
     @State private var classesExpanded: Bool = true
+    @State private var sidebarTab: String = "classes" // classes | projects
 
     var body: some View {
         VStack(spacing: 0) {
@@ -264,10 +269,32 @@ private struct ChatSidebarView: View {
                     withAnimation(.easeInOut(duration: 0.14)) { classesExpanded.toggle() }
                 }) {
                     HStack(spacing: 6) {
-                        Text(L10n.classesSection)
-                            .font(DMFont.demi(12))
-                            .foregroundStyle(Color(hex: 0x9A9AA6))
+                        Button(action: { sidebarTab = "classes"; classesExpanded = true }) {
+                            Text(L10n.classesSection)
+                                .font(DMFont.demi(12))
+                                .foregroundStyle(sidebarTab == "classes" ? DMTheme.textPrimary : Color(hex: 0x9A9AA6))
+                        }
+                        .buttonStyle(.plain)
+                        Text("|")
+                            .font(DMFont.regular(11))
+                            .foregroundStyle(DMTheme.textMuted)
+                        Button(action: { sidebarTab = "projects"; classesExpanded = true }) {
+                            Text(L10n.t("Projects", "Proyectos"))
+                                .font(DMFont.demi(12))
+                                .foregroundStyle(sidebarTab == "projects" ? DMTheme.textPrimary : Color(hex: 0x9A9AA6))
+                        }
+                        .buttonStyle(.plain)
                         Spacer()
+                        if sidebarTab == "projects" {
+                            Button(action: { store.showNewProjectSheet = true }) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(DMTheme.textSecondary)
+                                    .frame(width: 18, height: 18)
+                                    .background(DMTheme.overlayTint, in: RoundedRectangle(cornerRadius: 4))
+                            }
+                            .buttonStyle(.plain)
+                        }
                         Image(systemName: classesExpanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(DMTheme.textMuted)
@@ -1346,6 +1373,9 @@ private struct AddContextPopoverView: View {
                 popRow(icon: "folder", title: L10n.ctxFolder, showChevron: true) {
                     panel = "folder"
                 }
+                popRow(icon: "folder.badge.gearshape", title: L10n.t("Project", "Proyecto"), showChevron: true) {
+                    panel = "project"
+                }
                 popRow(icon: "at", title: L10n.ctxMentions, showChevron: true) {
                     panel = "mentions"
                 }
@@ -1386,6 +1416,21 @@ private struct AddContextPopoverView: View {
                 popRow(icon: "plus", title: L10n.newClass) {
                     dismiss()
                     store.showNewClassSheet = true
+                }
+            } else if panel == "project" {
+                backHeader(L10n.t("Project", "Proyecto"))
+                popRow(icon: "plus", title: L10n.t("New project...", "Nuevo proyecto...")) {
+                    dismiss()
+                    store.showNewProjectSheet = true
+                }
+                if !store.projects.isEmpty {
+                    Rectangle().fill(DMTheme.divider).frame(height: 1).padding(.vertical, 3)
+                    ForEach(store.projects) { proj in
+                        popRow(icon: "folder.badge.gearshape", title: proj.name, iconColor: DMTheme.accentBlue) {
+                            store.openProject(proj)
+                            dismiss()
+                        }
+                    }
                 }
             } else if panel == "mentions" {
                 backHeader(L10n.ctxMentions)
@@ -4348,5 +4393,41 @@ private struct LocalOrchestratorSwitch: View {
         .padding(3)
         .background(DMTheme.canvas, in: Capsule())
         .overlay(Capsule().strokeBorder(DMTheme.border, lineWidth: 1))
+    }
+}
+
+private struct NewProjectSheetView: View {
+    @ObservedObject var store: AgentStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L10n.t("New Project", "Nuevo Proyecto"))
+                .font(DMFont.bold(16))
+                .foregroundStyle(DMTheme.textPrimary)
+            Text(L10n.t(
+                "Creates a dedicated folder in ~/Desktop/Coding projects/ with AGENTS.md, PLAN.md, PROGRESS.md and HANDOFF.md.",
+                "Crea una carpeta dedicada en ~/Desktop/Coding projects/ con AGENTS.md, PLAN.md, PROGRESS.md y HANDOFF.md."
+            ))
+            .font(DMFont.regular(12))
+            .foregroundStyle(DMTheme.textSecondary)
+
+            TextField(L10n.t("Project name (e.g. GBA-Emulator)", "Nombre del proyecto"), text: $name)
+                .textFieldStyle(.roundedBorder)
+
+            HStack {
+                Spacer()
+                Button(L10n.t("Cancel", "Cancelar")) { dismiss() }
+                Button(L10n.t("Create", "Crear")) {
+                    _ = store.createProject(name: name)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
     }
 }

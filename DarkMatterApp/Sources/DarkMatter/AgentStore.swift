@@ -30,6 +30,9 @@ final class AgentStore: ObservableObject {
     @Published var activeClassSubfolder: String = ""
     @Published var attachedFiles: [ChatAttachment] = []
     @Published var showNewClassSheet: Bool = false
+    @Published var showNewProjectSheet: Bool = false
+    @Published var projects: [ProjectRecord] = ProjectRecord.loadAll()
+    @Published var activeProjectId: String? = nil
     @Published var showDriveSetupSheet: Bool = false
     @Published var fileTree: [FileNode] = []
     @Published var artifacts: [ArtifactItem] = []
@@ -807,6 +810,40 @@ final class AgentStore: ObservableObject {
                 workspacePath: rec.workspacePath, messageCount: rec.messages.count
             )
         }.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+
+    func createProject(name: String, baseDirectory: URL? = nil) -> ProjectRecord? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let safeFolderName = trimmed
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        let rootDir = baseDirectory ?? FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Desktop/Coding projects", isDirectory: true)
+        let projectURL = rootDir.appendingPathComponent(safeFolderName, isDirectory: true)
+        try? FileManager.default.createDirectory(at: projectURL, withIntermediateDirectories: true)
+        ProjectContext.ensureProjectFiles(in: projectURL)
+
+        let record = ProjectRecord(
+            id: String(UUID().uuidString.prefix(12)),
+            name: trimmed,
+            path: projectURL.path,
+            createdAt: Date()
+        )
+        projects.insert(record, at: 0)
+        ProjectRecord.saveAll(projects)
+        openProject(record)
+        return record
+    }
+
+    func openProject(_ project: ProjectRecord) {
+        ProjectContext.ensureProjectFiles(in: project.url)
+        activeProjectId = project.id
+        workspaceURL = project.url
+        workspaceBeforeTemp = nil
+        refreshTree()
+        refreshArtifacts()
     }
 
     func saveCurrentConversation() {
@@ -3017,5 +3054,30 @@ final class AgentStore: ObservableObject {
             }
         }
         return (rOut, vOut, state)
+    }
+}
+
+struct ProjectRecord: Identifiable, Codable, Equatable {
+    let id: String
+    var name: String
+    var path: String
+    var createdAt: Date
+
+    var url: URL { URL(fileURLWithPath: path) }
+
+    private static let defaultsKey = "dm.projects"
+
+    static func loadAll() -> [ProjectRecord] {
+        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+              let decoded = try? JSONDecoder().decode([ProjectRecord].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    static func saveAll(_ items: [ProjectRecord]) {
+        if let data = try? JSONEncoder().encode(items) {
+            UserDefaults.standard.set(data, forKey: defaultsKey)
+        }
     }
 }
