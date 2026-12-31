@@ -308,7 +308,7 @@ enum ToolEngine {
             case "create_swift_project": return try createSwiftProject(args, workspace: workspace)
             case "list_skills":
                 let rows = skills.map { ["id": $0.id, "name": $0.name, "description": $0.description, "source": $0.source, "dir": $0.directoryPath] }
-                return ToolExecutionResult(ok: true, contentJSON: jsonString(["skills": rows]), summary: "\(rows.count) skill(s) available")
+                return ToolExecutionResult(ok: true, contentJSON: jsonString(["skills": rows]), summary: L10n.t("\(rows.count) skill(s) available", "\(rows.count) skills disponibles"))
             case "read_skill":
                 let target = ((args["name"] as? String) ?? "").lowercased()
                 guard let sk = skills.first(where: { $0.id.lowercased() == target || $0.name.lowercased() == target }) else {
@@ -319,7 +319,7 @@ enum ToolEngine {
                     "directory": sk.directoryPath,
                     "instructions": String(sk.body.prefix(12_000))
                 ]
-                return ToolExecutionResult(ok: true, contentJSON: jsonString(payload), summary: "Loaded skill '\(sk.name)'")
+                return ToolExecutionResult(ok: true, contentJSON: jsonString(payload), summary: L10n.t("Loaded skill '\(sk.name)'", "Skill '\(sk.name)' cargada"))
             case "list_class_materials":
                 guard let cls = activeClass else { return err("No active class attached to this chat.") }
                 return ClassToolRunner.listMaterials(cls, defaultSubfolder: activeSubfolder)
@@ -511,7 +511,7 @@ enum ToolEngine {
         return ToolExecutionResult(
             ok: true,
             contentJSON: jsonString(payload),
-            summary: "Created \(template) project '\(safeName)' (\(createdFiles.count) files)",
+            summary: L10n.t("Created \(template) project '\(safeName)' (\(createdFiles.count) files)", "Proyecto \(template) '\(safeName)' creado (\(createdFiles.count) archivos)"),
             changedPath: createdFiles.first,
             changeKind: "created"
         )
@@ -582,7 +582,7 @@ enum ToolEngine {
         }
         walk(target, depth: 1)
         let rel = relativePath(workspace: workspace, url: target)
-        return ok(["directory": rel, "entries": entries, "truncated": entries.count >= cap], summary: "Listed \(entries.count) items in \(rel)")
+        return ok(["directory": rel, "entries": entries, "truncated": entries.count >= cap], summary: L10n.t("Listed \(entries.count) items in \(rel)", "\(entries.count) elementos en \(rel)"))
     }
 
     private static func readFile(_ args: [String: Any], workspace: URL) throws -> ToolExecutionResult {
@@ -604,7 +604,7 @@ enum ToolEngine {
         let rel = relativePath(workspace: workspace, url: target)
         return ok(
             ["path": rel, "start_line": start, "end_line": end, "total_lines": total, "content": truncate(numbered, 20000, workspaceURL: workspace)],
-            summary: "Read \(rel) (L\(start)–\(end) of \(total))"
+            summary: L10n.t("Read \(rel) (L\(start)–\(end) of \(total))", "\(rel) leído (L\(start)–\(end) de \(total))")
         )
     }
 
@@ -641,7 +641,7 @@ enum ToolEngine {
                 }
             }
         }
-        return ok(["query": query, "matches": matches, "truncated": matches.count >= 80], summary: "Found \(matches.count) matches for '\(query)'")
+        return ok(["query": query, "matches": matches, "truncated": matches.count >= 80], summary: L10n.t("Found \(matches.count) matches for '\(query)'", "\(matches.count) coincidencias de '\(query)'"))
     }
 
     private static func writeFile(_ args: [String: Any], workspace: URL) throws -> ToolExecutionResult {
@@ -664,7 +664,7 @@ enum ToolEngine {
         let lines = content.components(separatedBy: "\n").count
         var res = ok(
             ["path": rel, "created": !existed, "bytes": content.utf8.count, "lines": lines],
-            summary: "\(existed ? "Updated" : "Created") \(rel) (\(lines) lines)"
+            summary: (existed ? L10n.t("Updated", "Actualizado:") : L10n.t("Created", "Creado:")) + " \(rel) (\(lines) " + L10n.t("lines", "líneas") + ")"
         )
         res.diff = diff
         res.changedPath = rel
@@ -693,7 +693,7 @@ enum ToolEngine {
         try newContent.write(to: target, atomically: true, encoding: .utf8)
         let rel = relativePath(workspace: workspace, url: target)
         let diff = makeUnifiedDiff(relPath: rel, oldText: oldContent, newText: newContent)
-        var res = ok(["path": rel, "edited": true], summary: "Edited \(rel)")
+        var res = ok(["path": rel, "edited": true], summary: L10n.t("Edited \(rel)", "\(rel) editado"))
         res.diff = diff
         res.changedPath = rel
         res.changeKind = "modified"
@@ -711,7 +711,7 @@ enum ToolEngine {
         }
         let rel = relativePath(workspace: workspace, url: target)
         try FileManager.default.removeItem(at: target)
-        var res = ok(["path": rel, "deleted": true], summary: "Deleted \(rel)")
+        var res = ok(["path": rel, "deleted": true], summary: L10n.t("Deleted \(rel)", "\(rel) eliminado"))
         res.changedPath = rel
         res.changeKind = "deleted"
         return res
@@ -802,7 +802,7 @@ enum ToolEngine {
                         "stderr": stderr,
                         "duration_ms": ms
                     ]),
-                    summary: "Exit \(code) (\(ms) ms): \(command.prefix(60))"
+                    summary: L10n.t("Exit \(code) (\(ms) ms): \(command.prefix(60))", "Código \(code) (\(ms) ms): \(command.prefix(60))")
                 )
                 res.command = command
                 res.stdout = stdout
@@ -833,7 +833,7 @@ enum ToolEngine {
                 let wiki = (try? await wikipediaFallback(query: query, limit: min(maxResults, 5))) ?? []
                 if !wiki.isEmpty {
                     let payload = wiki.map { ["title": $0.title, "url": $0.url, "snippet": $0.snippet] }
-                    var res = ok(["query": query, "results": payload, "count": wiki.count, "source": "wikipedia_api"], summary: "Searched Wikipedia for '\(query)' (\(wiki.count) results)")
+                    var res = ok(["query": query, "results": payload, "count": wiki.count, "source": "wikipedia_api"], summary: L10n.t("Searched Wikipedia for '\(query)' (\(wiki.count) results)", "Búsqueda en Wikipedia de '\(query)' (\(wiki.count) resultados)"))
                     res.sources = wiki
                     return res
                 }
@@ -844,7 +844,7 @@ enum ToolEngine {
                 sources = (try? await wikipediaFallback(query: query, limit: min(maxResults, 5))) ?? []
             }
             let payload = sources.map { ["title": $0.title, "url": $0.url, "snippet": $0.snippet] }
-            var res = ok(["query": query, "results": payload, "count": sources.count], summary: "Searched '\(query)' (\(sources.count) results)")
+            var res = ok(["query": query, "results": payload, "count": sources.count], summary: L10n.t("Searched '\(query)' (\(sources.count) results)", "Búsqueda de '\(query)' (\(sources.count) resultados)"))
             res.sources = sources
             return res
         } catch {
@@ -867,7 +867,7 @@ enum ToolEngine {
             let body = try await httpGetText(url: url, accept: "text/html,application/json,text/plain;q=0.9,*/*;q=0.5")
             let cleaned = stripHTML(body)
             let out = truncate(cleaned, maxChars)
-            return ok(["url": rawURL, "content": out, "truncated": cleaned.count > maxChars], summary: "Fetched \(host) (\(out.count) chars)")
+            return ok(["url": rawURL, "content": out, "truncated": cleaned.count > maxChars], summary: L10n.t("Fetched \(host) (\(out.count) chars)", "\(host) leído (\(out.count) caracteres)"))
         } catch {
             return err("Failed to fetch URL: \(error.localizedDescription)")
         }
@@ -985,7 +985,7 @@ enum ToolEngine {
             return PlanStep(title: title, status: allowed.contains(st) ? st : "pending")
         }
         let done = steps.filter { $0.status == "done" }.count
-        var res = ok(["completed": done, "total": steps.count], summary: "Updated plan (\(done)/\(steps.count) done)")
+        var res = ok(["completed": done, "total": steps.count], summary: L10n.t("Updated plan (\(done)/\(steps.count) done)", "Plan actualizado (\(done)/\(steps.count))"))
         res.planSteps = steps
         return res
     }
@@ -1000,7 +1000,7 @@ enum ToolEngine {
         let target = try resolveWorkspaceURL(workspace: workspace, rawPath: rel)
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         try content.write(to: target, atomically: true, encoding: .utf8)
-        var res = ok(["title": title, "path": rel, "bytes": content.utf8.count], summary: "Saved artifact: \(title)")
+        var res = ok(["title": title, "path": rel, "bytes": content.utf8.count], summary: L10n.t("Saved artifact: \(title)", "Artefacto guardado: \(title)"))
         res.artifact = ArtifactItem(title: title, path: rel, updatedAt: Date())
         res.changedPath = rel
         res.changeKind = "created"
@@ -1131,7 +1131,7 @@ enum ToolEngine {
                 let rel = relativePath(workspace: workspace, url: target)
                 var res = ok(
                     ["path": rel, "absolute_path": target.path, "title": title, "page_size": pageSize, "bytes": sz, "renderer": URL(fileURLWithPath: browser).lastPathComponent],
-                    summary: "Created PDF \(rel) (\(EngineManager.humanBytes(sz)))"
+                    summary: L10n.t("Created PDF \(rel) (\(EngineManager.humanBytes(sz)))", "PDF creado: \(rel) (\(EngineManager.humanBytes(sz)))")
                 )
                 res.changedPath = rel
                 res.changeKind = "created"
@@ -1152,7 +1152,7 @@ enum ToolEngine {
             let rel = relativePath(workspace: workspace, url: target)
             var res = ok(
                 ["path": rel, "absolute_path": target.path, "title": title, "page_size": pageSize, "bytes": sz, "renderer": "cupsfilter"],
-                summary: "Created PDF \(rel) (\(EngineManager.humanBytes(sz)))"
+                summary: L10n.t("Created PDF \(rel) (\(EngineManager.humanBytes(sz)))", "PDF creado: \(rel) (\(EngineManager.humanBytes(sz)))")
             )
             res.changedPath = rel
             res.changeKind = "created"

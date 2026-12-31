@@ -14,7 +14,7 @@ struct ConversationSessionState {
     var apiHistory: [SavedMessage] = []
     var planSteps: [PlanStep] = []
     var modelAlert: ModelAlert? = nil
-    var statusText: String = "Ready"
+    var statusText: String = L10n.t("Ready", "Listo")
     var latestMetrics: String = "Ready"
 
     var isRunning: Bool = false

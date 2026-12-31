@@ -13,9 +13,9 @@ enum ChatProviderMode: String, CaseIterable, Identifiable {
     var displayName: String {
         switch self {
         case .local: return "Local (Splash)"
-        case .geminiDirect: return "Gemini (Nube)"
+        case .geminiDirect: return L10n.t("Gemini (Cloud)", "Gemini (Nube)")
         case .claudeDirect: return "Claude"
-        case .hybrid: return "Híbrido"
+        case .hybrid: return L10n.t("Hybrid", "Híbrido")
         }
     }
 
@@ -100,7 +100,7 @@ enum GeminiCloudClient {
             throw NSError(
                 domain: "GeminiCloudClient",
                 code: 401,
-                userInfo: [NSLocalizedDescriptionKey: "No hay una API Key de Gemini configurada en Settings."]
+                userInfo: [NSLocalizedDescriptionKey: L10n.t("No Gemini API key in Settings.", "No hay una API Key de Gemini configurada en Ajustes.")]
             )
         }
 
@@ -111,7 +111,7 @@ enum GeminiCloudClient {
             throw NSError(
                 domain: "GeminiCloudClient",
                 code: 400,
-                userInfo: [NSLocalizedDescriptionKey: "URL de Gemini inválida."]
+                userInfo: [NSLocalizedDescriptionKey: L10n.t("Invalid Gemini URL.", "URL de Gemini inválida.")]
             )
         }
 
@@ -144,7 +144,7 @@ enum GeminiCloudClient {
             throw NSError(
                 domain: "GeminiCloudClient",
                 code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "Respuesta inválida del servidor."]
+                userInfo: [NSLocalizedDescriptionKey: L10n.t("Invalid answer from the server.", "Respuesta inválida del servidor.")]
             )
         }
 
@@ -165,12 +165,12 @@ enum GeminiCloudClient {
             throw NSError(
                 domain: "GeminiCloudClient",
                 code: -2,
-                userInfo: [NSLocalizedDescriptionKey: "No se pudo interpretar la respuesta de Gemini."]
+                userInfo: [NSLocalizedDescriptionKey: L10n.t("Could not read Gemini's answer.", "No se pudo interpretar la respuesta de Gemini.")]
             )
         }
 
         let text = parts.compactMap { $0["text"] as? String }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? "(Respuesta vacía de Gemini)" : text
+        return text.isEmpty ? L10n.t("(Empty answer from Gemini)", "(Respuesta vacía de Gemini)") : text
     }
 
     static func planForLocalAgent(

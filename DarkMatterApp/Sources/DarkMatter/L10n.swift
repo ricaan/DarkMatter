@@ -1,10 +1,35 @@
 import Foundation
 
-/// Lightweight automatic localization following macOS system language (`es` / `en`).
+enum AppLanguage: String, CaseIterable, Identifiable {
+    case system, spanish = "es", english = "en"
+    var id: String { rawValue }
+
+    var name: String {
+        switch self {
+        case .system: return L10n.t("Same as macOS", "Igual que macOS")
+        case .spanish: return "Español"
+        case .english: return "English"
+        }
+    }
+}
+
+/// Texts in Spanish and English: the language chosen in Settings, or the one macOS uses.
 enum L10n {
     static var isSpanish: Bool {
-        let preferred = Locale.preferredLanguages.first?.lowercased() ?? "en"
-        return preferred.hasPrefix("es")
+        switch AppLanguage(rawValue: UserDefaults.standard.string(forKey: languageKey) ?? "") {
+        case .spanish: return true
+        case .english: return false
+        default: return systemIsSpanish
+        }
+    }
+
+    static let languageKey = "dm.language"
+    private static let systemIsSpanish = Locale.preferredLanguages.first?.lowercased().hasPrefix("es") ?? false
+    /// For dates and numbers.
+    static var locale: Locale {
+        let system = Locale.autoupdatingCurrent
+        let code = isSpanish ? "es" : "en"
+        return system.language.languageCode?.identifier == code ? system : Locale(identifier: code)
     }
 
     static func t(_ en: String, _ es: String) -> String {
@@ -31,7 +56,7 @@ enum L10n {
 
     // Starters
     static var starterExplore: String { t("Explore files", "Explorar archivos") }
-    static var starterExplorePrompt: String { t("Explore this workspace with list_dir and summarize what is inside.", "Explora este workspace con list_dir y resume qué contiene.") }
+    static var starterExplorePrompt: String { t("Explore this workspace with list_dir and summarize what is inside.", "Explora esta carpeta con list_dir y resume qué contiene.") }
     static var starterWeb: String { t("Search the web", "Buscar en la web") }
     static var starterWebPrompt: String { t("Search the web for the latest incoai/splash GitHub release notes with links.", "Busca en la web las últimas novedades de incoai/splash en GitHub con enlaces.") }
     static var starterFile: String { t("Create a file", "Crear un archivo") }
@@ -41,7 +66,7 @@ enum L10n {
 
     // Model menu
     static var activeModel: String { t("Active", "Activo") }
-    static var installedModels: String { t("Installed models", "Installed models") }
+    static var installedModels: String { t("Installed models", "Modelos instalados") }
     static var downloading: String { t("Downloading…", "Descargando…") }
     static var refreshModels: String { t("Refresh models", "Actualizar modelos") }
     static var engineSettings: String { t("Engine settings…", "Configuración del motor…") }
@@ -86,7 +111,7 @@ enum L10n {
     static var editor: String { t("Editor", "Editor") }
     static var editorEmpty: String { t("Select a file or artifact to view or edit it.", "Selecciona un archivo o artefacto para verlo o editarlo.") }
     static var edit: String { t("Edit", "Editar") }
-    static var preview: String { t("Preview", "Preview") }
+    static var preview: String { t("Preview", "Vista previa") }
     static var save: String { t("Save", "Guardar") }
     static var saved: String { t("Saved ✓", "Guardado ✓") }
     static var changes: String { t("Changes", "Cambios") }
@@ -103,7 +128,7 @@ enum L10n {
     static var freeDisk: String { t("Free disk", "Disco libre") }
     static var splashEndpoint: String { t("Endpoint", "Endpoint") }
     static var connect: String { t("Connect", "Conectar") }
-    static var engineLauncher: String { t("Engine profile", "Engine profile") }
+    static var engineLauncher: String { t("Engine profile", "Perfil del motor") }
     static var stopEngine: String { t("Stop Engine", "Detener motor") }
     static var start: String { t("Start", "Iniciar") }
     static var incomplete: String { t("Incomplete", "Incompleto") }
@@ -130,7 +155,7 @@ enum L10n {
     static var changeBtn: String { t("Change", "Cambiar") }
 
     // Sidebar Workspace, Performance & Documents
-    static var workspaceSection: String { t("Workspace", "Workspace") }
+    static var workspaceSection: String { t("Workspace", "Carpeta de trabajo") }
     static var openFolder: String { t("Open folder…", "Abrir carpeta…") }
     static var revealInFinder: String { t("Reveal in Finder", "Mostrar en Finder") }
     static var removeFromList: String { t("Remove from list", "Quitar de la lista") }
@@ -156,7 +181,7 @@ enum L10n {
     static var newChatHere: String { t("New chat here", "Nuevo chat aquí") }
     static var searchFiles: String { t("Search files…", "Buscar archivos…") }
     static var workspaceEmpty: String { t("This folder is empty.", "Esta carpeta está vacía.") }
-    static var workspaceChats: String { t("Chats in this workspace", "Chats en este workspace") }
+    static var workspaceChats: String { t("Chats in this workspace", "Chats en esta carpeta") }
     static var openInFinder: String { t("Finder", "Finder") }
     static var itemsCount: String { t("items", "elementos") }
 
@@ -193,7 +218,7 @@ enum L10n {
     static var ctxDrive: String { t("Drive", "Drive") }
     static var ctxSetup: String { t("Set up", "Configurar") }
     static var driveLinked: String { t("Linked", "Conectado") }
-    static var splashUpdates: String { t("Splash engine", "Splash engine") }
+    static var splashUpdates: String { t("Splash engine", "Motor Splash") }
     static var checkUpdates: String { t("Check now", "Buscar ahora") }
     static var installUpdate: String { t("Install Update", "Instalar actualización") }
     static var autoCheckUpdates: String { t("Auto-check on launch", "Buscar al iniciar") }
@@ -202,7 +227,7 @@ enum L10n {
 
     static func effortLabel(_ level: ReasoningLevel) -> String {
         switch level {
-        case .off: return t("Off", "Off")
+        case .off: return t("Off", "Apagado")
         case .minimal: return t("Min", "Mín")
         case .low: return t("Low", "Bajo")
         case .medium: return t("Med", "Medio")
@@ -214,7 +239,7 @@ enum L10n {
     // Permission modes
     static func modeLabel(_ mode: PermissionMode) -> String {
         switch mode {
-        case .ask: return t("Ask", "Ask")
+        case .ask: return t("Ask", "Preguntar")
         case .auto: return t("Auto", "Auto")
         case .readonly: return t("Read", "Lectura")
         }

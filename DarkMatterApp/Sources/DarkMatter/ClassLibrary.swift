@@ -190,7 +190,7 @@ enum ClassToolRunner {
             "materials": rows
         ]
         let json = encodeJSON(payload)
-        return ToolExecutionResult(ok: true, contentJSON: json, summary: "Listed \(rows.count) material(s) in \(cls.name)")
+        return ToolExecutionResult(ok: true, contentJSON: json, summary: L10n.t("Listed \(rows.count) material(s) in \(cls.name)", "\(rows.count) materiales en \(cls.name)"))
     }
 
     static func searchMaterials(_ cls: ClassFolder, args: [String: Any], defaultSubfolder: String = "") -> ToolExecutionResult {
@@ -234,7 +234,7 @@ enum ClassToolRunner {
         return ToolExecutionResult(
             ok: true,
             contentJSON: encodeJSON(payload),
-            summary: "\(top.count) match(es) across \(cls.name)"
+            summary: L10n.t("\(top.count) match(es) across \(cls.name)", "\(top.count) coincidencias en \(cls.name)")
         )
     }
 
@@ -283,7 +283,7 @@ enum ClassToolRunner {
         return ToolExecutionResult(
             ok: true,
             contentJSON: encodeJSON(payload),
-            summary: "Read \(mat.filename) (\(body.count) chars)"
+            summary: L10n.t("Read \(mat.filename) (\(body.count) chars)", "\(mat.filename) leído (\(body.count) caracteres)")
         )
     }
 

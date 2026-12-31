@@ -87,9 +87,9 @@ enum LocalImageModel: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var subtitle: String {
         switch self {
-        case .flux2Klein4B: return "Pre-quantized 4-bit · Fast 4-step FLUX 4B, ideal for 16GB M4 (no token needed)"
-        case .zImageTurbo:  return "Pre-quantized 4-bit · Fast distilled model with SSD streaming support"
-        case .schnell:      return "Pre-quantized 4-bit · Classic FLUX.1 schnell (ungated 4-bit weights)"
+        case .flux2Klein4B: return L10n.t("Pre-quantized 4-bit · Fast 4-step FLUX 4B, ideal for 16GB M4 (no token needed)", "4 bits · FLUX 4B rápido en 4 pasos, ideal para M4 de 16 GB (sin token)")
+        case .zImageTurbo:  return L10n.t("Pre-quantized 4-bit · Fast distilled model with SSD streaming support", "4 bits · Modelo destilado rápido que puede leer del SSD")
+        case .schnell:      return L10n.t("Pre-quantized 4-bit · Classic FLUX.1 schnell (ungated 4-bit weights)", "4 bits · FLUX.1 schnell clásico (sin acceso restringido)")
         }
     }
 }
@@ -329,59 +329,59 @@ enum ImageGenerator {
         switch config.provider {
         case .openai:
             let has = KeychainHelper.hasKey(account: keychainOpenAI)
-            return (has, "OpenAI (\(config.openaiModel))", has ? "API key stored in Keychain" : "Add your OpenAI API key in Image Generation settings")
+            return (has, "OpenAI (\(config.openaiModel))", has ? L10n.t("API key stored in Keychain", "API key guardada en el Llavero") : L10n.t("Add your OpenAI API key in Image Generation settings", "Agrega tu API key de OpenAI en Ajustes de imágenes"))
         case .gemini:
             let has = KeychainHelper.hasKey(account: keychainGemini)
-            return (has, "Google Gemini (\(config.geminiModel))", has ? "API key stored in Keychain" : "Add your Gemini API key in Image Generation settings")
+            return (has, "Google Gemini (\(config.geminiModel))", has ? L10n.t("API key stored in Keychain", "API key guardada en el Llavero") : L10n.t("Add your Gemini API key in Image Generation settings", "Agrega tu API key de Gemini en Ajustes de imágenes"))
         case .custom:
             let ok = !config.customBaseURL.trimmingCharacters(in: .whitespaces).isEmpty && KeychainHelper.hasKey(account: keychainCustom)
-            return (ok, "Custom API", ok ? config.customBaseURL : "Configure Base URL & API key in Image Generation settings")
+            return (ok, "Custom API", ok ? config.customBaseURL : L10n.t("Configure Base URL & API key in Image Generation settings", "Configura la URL y la API key en Ajustes de imágenes"))
         case .local:
             if let bin = findMfluxBinary(named: config.localModel.binaryName) {
                 let saved = isModelDownloaded(config.localModel)
-                return (true, "mflux · \(config.localModel.displayName)", saved ? "Model ready in Splash/models/image-gen" : "mflux installed (\(bin)). Download model in Settings → Image Generation.")
+                return (true, "mflux · \(config.localModel.displayName)", saved ? L10n.t("Model ready in Splash/models/image-gen", "Modelo listo en Splash/models/image-gen") : L10n.t("mflux installed (\(bin)). Download model in Settings → Image Generation.", "mflux instalado (\(bin)). Descarga el modelo en Ajustes → Generar imágenes."))
             }
             if await isLocalHTTPListening(port: 7860) {
                 return (true, "Draw Things / SD API", "http://127.0.0.1:7860")
             }
-            return (false, "Not installed", "Open Settings → Image Generation to install mflux & download a model into Splash's models folder.")
+            return (false, L10n.t("Not installed", "No instalado"), L10n.t("Open Settings → Image Generation to install mflux & download a model into Splash's models folder.", "Abre Ajustes → Generar imágenes para instalar mflux y descargar un modelo en la carpeta de Splash."))
         }
     }
 
     /// Installs `uv` (via Homebrew if needed) and `mflux` inside an isolated Python 3.12 venv.
     nonisolated static func installMfluxRuntime(onLog: @escaping @Sendable (String) -> Void) async -> (ok: Bool, message: String) {
-        onLog("Checking uv…")
+        onLog(L10n.t("Checking uv…", "Buscando uv…"))
         var uvPath = findUvBinary()
         if uvPath == nil {
             let brew = FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/brew") ? "/opt/homebrew/bin/brew" : "/usr/local/bin/brew"
             guard FileManager.default.isExecutableFile(atPath: brew) else {
-                return (false, "Homebrew not found. Install uv manually (`curl -LsSf https://astral.sh/uv/install.sh | sh`).")
+                return (false, L10n.t("Homebrew not found. Install uv manually (`curl -LsSf https://astral.sh/uv/install.sh | sh`).", "No se encontró Homebrew. Instala uv a mano (`curl -LsSf https://astral.sh/uv/install.sh | sh`)."))
             }
-            onLog("Installing uv via Homebrew…")
+            onLog(L10n.t("Installing uv via Homebrew…", "Instalando uv con Homebrew…"))
             let brewRes = await runSubprocess(executable: brew, args: ["install", "uv"], cwd: FileManager.default.homeDirectoryForCurrentUser, timeoutSecs: 180, owner: .download("mflux-runtime"), onLog: onLog)
             if brewRes.exitCode != 0 {
-                return (false, "Failed to install uv (exit \(brewRes.exitCode)).")
+                return (false, L10n.t("Failed to install uv (exit \(brewRes.exitCode)).", "No se pudo instalar uv (código \(brewRes.exitCode))."))
             }
             uvPath = findUvBinary()
         }
         guard let uv = uvPath else {
-            return (false, "Could not locate uv after installation.")
+            return (false, L10n.t("Could not locate uv after installation.", "No se encontró uv después de instalarlo."))
         }
 
         try? FileManager.default.createDirectory(at: customVenvDir.deletingLastPathComponent(), withIntermediateDirectories: true)
-        onLog("Creating isolated Python 3.12 environment…")
+        onLog(L10n.t("Creating isolated Python 3.12 environment…", "Creando un entorno aislado de Python 3.12…"))
         let venvRes = await runSubprocess(executable: uv, args: ["venv", "--python", "3.12", customVenvDir.path], cwd: customVenvDir.deletingLastPathComponent(), timeoutSecs: 120, owner: .download("mflux-runtime"), onLog: onLog)
         if venvRes.exitCode != 0 {
-            return (false, "Failed creating venv (exit \(venvRes.exitCode)).")
+            return (false, L10n.t("Failed creating venv (exit \(venvRes.exitCode)).", "No se pudo crear el entorno (código \(venvRes.exitCode))."))
         }
 
         let pyBin = customVenvDir.appendingPathComponent("bin/python").path
-        onLog("Installing mflux + MLX…")
+        onLog(L10n.t("Installing mflux + MLX…", "Instalando mflux y MLX…"))
         let pipRes = await runSubprocess(executable: uv, args: ["pip", "install", "--python", pyBin, "mflux"], cwd: customVenvDir, timeoutSecs: 300, owner: .download("mflux-runtime"), onLog: onLog)
         if pipRes.exitCode == 0 && findMfluxBinary(named: "mflux-generate-flux2") != nil {
-            return (true, "mflux installed cleanly (0 MB resident while idle).")
+            return (true, L10n.t("mflux installed cleanly (0 MB resident while idle).", "mflux instalado (0 MB en reposo)."))
         }
-        return (false, "mflux installation failed (exit \(pipRes.exitCode)).")
+        return (false, L10n.t("mflux installation failed (exit \(pipRes.exitCode)).", "La instalación de mflux falló (código \(pipRes.exitCode))."))
     }
 
     /// Downloads a pre-quantized 4-bit mflux model directly into Splash's default models directory
@@ -393,7 +393,7 @@ enum ImageGenerator {
     ) async -> (ok: Bool, message: String) {
         let pyBin = customVenvDir.appendingPathComponent("bin/python").path
         guard FileManager.default.isExecutableFile(atPath: pyBin) else {
-            return (false, "Install the mflux runtime first.")
+            return (false, L10n.t("Install the mflux runtime first.", "Instala mflux primero."))
         }
         try? FileManager.default.createDirectory(at: splashModelsImageDir, withIntermediateDirectories: true)
         let dest = localModelDir(for: model)
@@ -413,10 +413,10 @@ enum ImageGenerator {
         let res = await runSubprocess(executable: pyBin, args: args, cwd: splashModelsImageDir, timeoutSecs: 24 * 3600, extraEnv: extraEnv, owner: .download("model:\(model.rawValue)"), onLog: onLog)
         if res.exitCode == 0 && isModelDownloaded(model) {
             let sz = EngineManager.humanBytes(modelDiskSize(model))
-            return (true, "Saved \(model.displayName) (\(sz))")
+            return (true, L10n.t("Saved \(model.displayName) (\(sz))", "\(model.displayName) guardado (\(sz))"))
         }
         let errHint = res.stderr.contains("401") || res.stderr.contains("403") || res.stderr.contains("gated")
-            ? "Authentication required. Add an HF token in Settings."
+            ? L10n.t("Authentication required. Add an HF token in Settings.", "Hace falta autenticarse. Agrega un token de HF en Ajustes.")
             : L10n.t("Interrupted. Retry to continue where it stopped.", "Se interrumpió. Reintenta para continuar donde quedó.")
         return (false, errHint)
     }
@@ -504,7 +504,7 @@ enum ImageGenerator {
             guard let key = KeychainHelper.load(account: keychainOpenAI) else {
                 return ToolExecutionResult(ok: false, contentJSON: #"{"error":"OpenAI API key not configured. Add it in Settings → Image Generation."}"#, summary: "Missing OpenAI key", errorText: "OpenAI API key missing")
             }
-            onProgress?(ImageGenProgressUpdate(fraction: 0.12, stage: "Calling OpenAI (\(config.openaiModel))…"))
+            onProgress?(ImageGenProgressUpdate(fraction: 0.12, stage: L10n.t("Calling OpenAI (\(config.openaiModel))…", "Llamando a OpenAI (\(config.openaiModel))…")))
             return await generateOpenAICompatible(
                 prompt: prompt, target: target, rel: rel, width: width, height: height,
                 apiKey: key, baseURL: "https://api.openai.com/v1", model: config.openaiModel, label: "OpenAI"
@@ -515,7 +515,7 @@ enum ImageGenerator {
                 return ToolExecutionResult(ok: false, contentJSON: #"{"error":"Custom API URL or key missing. Configure in Settings → Image Generation."}"#, summary: "Missing Custom API config", errorText: "Custom API not configured")
             }
             let modelName = config.customModel.isEmpty ? "gpt-image-1" : config.customModel
-            onProgress?(ImageGenProgressUpdate(fraction: 0.12, stage: "Calling Custom API (\(modelName))…"))
+            onProgress?(ImageGenProgressUpdate(fraction: 0.12, stage: L10n.t("Calling Custom API (\(modelName))…", "Llamando a Custom API (\(modelName))…")))
             return await generateOpenAICompatible(
                 prompt: prompt, target: target, rel: rel, width: width, height: height,
                 apiKey: key, baseURL: config.customBaseURL, model: modelName, label: "Custom API"
@@ -524,7 +524,7 @@ enum ImageGenerator {
             guard let key = KeychainHelper.load(account: keychainGemini) else {
                 return ToolExecutionResult(ok: false, contentJSON: #"{"error":"Gemini API key not configured. Add it in Settings → Image Generation."}"#, summary: "Missing Gemini key", errorText: "Gemini API key missing")
             }
-            onProgress?(ImageGenProgressUpdate(fraction: 0.12, stage: "Calling Google Gemini (\(config.geminiModel))…"))
+            onProgress?(ImageGenProgressUpdate(fraction: 0.12, stage: L10n.t("Calling Google Gemini (\(config.geminiModel))…", "Llamando a Google Gemini (\(config.geminiModel))…")))
             return await generateGemini(prompt: prompt, target: target, rel: rel, apiKey: key, model: config.geminiModel)
         case .local:
             break
@@ -557,9 +557,9 @@ enum ImageGenerator {
                     errorText: "Download \(selectedModel.displayName) in Settings → Image Generation first."
                 )
             }
-            onProgress?(ImageGenProgressUpdate(fraction: 0.04, stage: "Releasing Splash RAM…"))
+            onProgress?(ImageGenProgressUpdate(fraction: 0.04, stage: L10n.t("Releasing Splash RAM…", "Liberando la RAM de Splash…")))
             await releaseSplashMemory(splashURL: splashURL)
-            onProgress?(ImageGenProgressUpdate(fraction: 0.08, stage: "Loading \(selectedModel.displayName)…"))
+            onProgress?(ImageGenProgressUpdate(fraction: 0.08, stage: L10n.t("Loading \(selectedModel.displayName)…", "Cargando \(selectedModel.displayName)…")))
             let cliArgs = buildMfluxArgs(
                 prompt: prompt,
                 outputPath: target.path,
@@ -787,7 +787,7 @@ enum ImageGenerator {
             let numStr = line[pctRange].replacingOccurrences(of: "%", with: "").trimmingCharacters(in: .whitespaces)
             if let pct = Int(numStr), (0...100).contains(pct) {
                 let mapped = 0.14 + (Double(pct) / 100.0) * 0.76
-                return ImageGenProgressUpdate(fraction: mapped, stage: "Denoising · \(pct)%", etaSeconds: eta)
+                return ImageGenProgressUpdate(fraction: mapped, stage: L10n.t("Denoising", "Generando") + " · \(pct)%", etaSeconds: eta)
             }
         }
         if let stepRange = line.range(of: #"\b(\d+)\s*/\s*(\d+)\b"#, options: .regularExpression) {
@@ -798,13 +798,13 @@ enum ImageGenerator {
             }
         }
         if (low.contains("decoding") || low.contains("vae decod")) && !low.contains("option") {
-            return ImageGenProgressUpdate(fraction: 0.92, stage: "Decoding image…", etaSeconds: 3)
+            return ImageGenProgressUpdate(fraction: 0.92, stage: L10n.t("Decoding image…", "Decodificando imagen…"), etaSeconds: 3)
         }
         if low.contains("saving image") || low.contains("saved to") || low.contains("writing png") {
-            return ImageGenProgressUpdate(fraction: 0.97, stage: "Saving PNG…", etaSeconds: 1)
+            return ImageGenProgressUpdate(fraction: 0.97, stage: L10n.t("Saving PNG…", "Guardando PNG…"), etaSeconds: 1)
         }
         if low.contains("loading model") || low.contains("encoding prompt") {
-            return ImageGenProgressUpdate(fraction: 0.10, stage: "Loading weights…", etaSeconds: nil)
+            return ImageGenProgressUpdate(fraction: 0.10, stage: L10n.t("Loading weights…", "Cargando pesos…"), etaSeconds: nil)
         }
         return nil
     }

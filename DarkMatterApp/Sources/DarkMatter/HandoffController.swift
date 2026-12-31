@@ -56,14 +56,14 @@ enum HandoffController {
     ) -> HandoffDecision {
         if isStoppedByUser {
             state.isPaused = true
-            return .pause(reason: "Stopped by user — handoff chain cancelled")
+            return .pause(reason: L10n.t("Stopped by user — handoff chain cancelled", "Detenido por ti: se canceló el relevo"))
         }
         if state.isPaused {
             return .pause(reason: "Handoff chain is paused")
         }
         if isDestructiveNext {
             state.isPaused = true
-            return .pause(reason: "Confirmation required before destructive action")
+            return .pause(reason: L10n.t("Confirmation required before destructive action", "Hace falta confirmar antes de una acción destructiva"))
         }
         // Never hand off in the middle of a tool execution.
         if isMidTool {
@@ -80,7 +80,7 @@ enum HandoffController {
 
         if state.handoffCount >= state.maxHandoffs {
             state.isPaused = true
-            return .pause(reason: "Reached handoff limit (\(state.maxHandoffs))")
+            return .pause(reason: L10n.t("Reached handoff limit (\(state.maxHandoffs))", "Límite de relevos alcanzado (\(state.maxHandoffs))"))
         }
 
         if hasProgressThisStep {
@@ -91,12 +91,12 @@ enum HandoffController {
 
         if state.stallsWithoutProgress >= state.maxStalls {
             state.isPaused = true
-            return .pause(reason: "Paused after \(state.stallsWithoutProgress) consecutive handoffs without verifiable file/plan progress")
+            return .pause(reason: L10n.t("Paused after \(state.stallsWithoutProgress) consecutive handoffs without verifiable file/plan progress", "En pausa tras \(state.stallsWithoutProgress) relevos sin avance en archivos ni plan"))
         }
 
         state.handoffCount += 1
         let pct = Int((ratio * 100).rounded())
-        return .triggerHandoff(reason: "Context at \(pct)% (\(usedTokens)/\(maxTokens)) — handoff #\(state.handoffCount)")
+        return .triggerHandoff(reason: L10n.t("Context at \(pct)% (\(usedTokens)/\(maxTokens)) — handoff #\(state.handoffCount)", "Contexto al \(pct)% (\(usedTokens)/\(maxTokens)): relevo #\(state.handoffCount)"))
     }
 
     static let resumePrefix = "Automatic handoff from previous chat"

@@ -87,7 +87,7 @@ final class AgentStore: ObservableObject {
     @Published var imageGenStartedAt: Date? = nil
     @Published var imageGenETASeconds: Int? = nil
     @Published var currentTurnStartedAt: Date? = nil
-    @Published var statusText: String = "Ready"
+    @Published var statusText: String = L10n.t("Ready", "Listo")
     private var pendingOrchestratorLabel: String? = nil
     /// Plan de la nube por chat: solo guía, nunca sustituye el mensaje del usuario.
     private var hybridGuides: [String: String] = [:]
@@ -1085,7 +1085,7 @@ final class AgentStore: ObservableObject {
             s.planSteps = []
             s.modelAlert = nil
             s.isRunning = false
-            s.statusText = "Ready"
+            s.statusText = L10n.t("Ready", "Listo")
         }
         if let loaded = coordinator.session(for: rec.id) {
             applySessionToView(loaded)
@@ -1143,7 +1143,7 @@ final class AgentStore: ObservableObject {
         imageGenStartedAt = nil
         imageGenETASeconds = nil
         currentTurnStartedAt = nil
-        statusText = "Ready"
+        statusText = L10n.t("Ready", "Listo")
         latestMetrics = "Ready"
     }
 
@@ -1695,7 +1695,7 @@ final class AgentStore: ObservableObject {
                         }
                         s.apiHistory.append(SavedMessage(role: "assistant", content: reply, image_data_urls: nil, timestamp: Date()))
                         s.isRunning = false
-                        s.statusText = "Ready"
+                        s.statusText = L10n.t("Ready", "Listo")
                         s.currentTurnStartedAt = nil
                     }
                     if self.currentConvId == targetConvId {
@@ -1705,7 +1705,7 @@ final class AgentStore: ObservableObject {
                         }
                         self.apiHistory.append(SavedMessage(role: "assistant", content: reply, image_data_urls: nil, timestamp: Date()))
                         self.isRunning = false
-                        self.statusText = "Ready"
+                        self.statusText = L10n.t("Ready", "Listo")
                     }
                     if let snap = self.coordinator.session(for: targetConvId), !snap.apiHistory.isEmpty {
                         self.saveConversationSnapshot(
@@ -1720,17 +1720,17 @@ final class AgentStore: ObservableObject {
                     let userIdx = assistantIndex - 1
                     self.mutateSession(targetConvId) { s in
                         if assistantIndex < s.messages.count {
-                            s.messages[assistantIndex].text = "Planificando con \(provider.name)…"
+                            s.messages[assistantIndex].text = L10n.t("Planning with \(provider.name)…", "Planificando con \(provider.name)…")
                             s.messages[assistantIndex].replyModelLabel = provider.name
                         }
-                        s.statusText = "Planificando con \(provider.name)…"
+                        s.statusText = L10n.t("Planning with \(provider.name)…", "Planificando con \(provider.name)…")
                     }
                     if self.currentConvId == targetConvId {
                         if assistantIndex < self.messages.count {
-                            self.messages[assistantIndex].text = "Planificando con \(provider.name)…"
+                            self.messages[assistantIndex].text = L10n.t("Planning with \(provider.name)…", "Planificando con \(provider.name)…")
                             self.messages[assistantIndex].replyModelLabel = provider.name
                         }
-                        self.statusText = "Planificando con \(provider.name)…"
+                        self.statusText = L10n.t("Planning with \(provider.name)…", "Planificando con \(provider.name)…")
                     }
                     var guide = HybridOrchestrator.guide(routerNote: instruction, original: text)
                     do {
@@ -1753,7 +1753,7 @@ final class AgentStore: ObservableObject {
                         self.mutateSession(targetConvId) { s in
                             if s.messages.indices.contains(assistantIndex) { s.messages[assistantIndex].text = stopped }
                             s.isRunning = false
-                            s.statusText = "Ready"
+                            s.statusText = L10n.t("Ready", "Listo")
                             s.currentTurnStartedAt = nil
                         }
                         return
@@ -1770,7 +1770,7 @@ final class AgentStore: ObservableObject {
                             s.apiHistory.removeLast()
                         }
                         s.isRunning = false
-                        s.statusText = "Local (Agente)..."
+                        s.statusText = L10n.t("Local (agent)…", "Local (agente)…")
                     }
                     if self.currentConvId == targetConvId {
                         if assistantIndex < self.messages.count {
@@ -1783,7 +1783,7 @@ final class AgentStore: ObservableObject {
                             self.apiHistory.removeLast()
                         }
                         self.isRunning = false
-                        self.statusText = "Local (Agente)..."
+                        self.statusText = L10n.t("Local (agent)…", "Local (agente)…")
                     }
                     // El agente local recibe el pedido completo del usuario; el plan va aparte como guía.
                     self.hybridGuides[targetConvId] = guide
@@ -1879,7 +1879,7 @@ final class AgentStore: ObservableObject {
                     }
                     s.apiHistory.append(SavedMessage(role: "assistant", content: reply, image_data_urls: nil, timestamp: Date()))
                     s.isRunning = false
-                    s.statusText = "Ready"
+                    s.statusText = L10n.t("Ready", "Listo")
                     s.currentTurnStartedAt = nil
                 }
                 if self.currentConvId == targetConvId {
@@ -1889,7 +1889,7 @@ final class AgentStore: ObservableObject {
                     }
                     self.apiHistory.append(SavedMessage(role: "assistant", content: reply, image_data_urls: nil, timestamp: Date()))
                     self.isRunning = false
-                    self.statusText = "Ready"
+                    self.statusText = L10n.t("Ready", "Listo")
                 }
             } catch {
                 let errText = "Error \(provider.name): \(error.localizedDescription)"
@@ -2319,7 +2319,7 @@ final class AgentStore: ObservableObject {
                     image_data_urls: bundle.imageDataURLs.isEmpty ? nil : bundle.imageDataURLs,
                     timestamp: Date()
                 ))
-                s.statusText = "Connecting to Splash…"
+                s.statusText = L10n.t("Connecting to Splash…", "Conectando con Splash…")
             }
             if let updated = coordinator.session(for: turnConvId) {
                 saveConversationSnapshot(id: turnConvId, title: turnTitle, workspacePath: turnWorkspacePath, messages: updated.apiHistory)
@@ -2335,7 +2335,7 @@ final class AgentStore: ObservableObject {
         }
         mutateSession(turnConvId) { s in
             s.lastModelActivityAt = Date()
-            s.statusText = "Connecting to Splash…"
+            s.statusText = L10n.t("Connecting to Splash…", "Conectando con Splash…")
         }
         startStallWatchdog(turnConvId: turnConvId)
 
@@ -2414,7 +2414,7 @@ final class AgentStore: ObservableObject {
                 "Could not connect to Splash at \(engine.splashURL). Start a model from Settings.",
                 "No se pudo conectar con Splash en \(engine.splashURL). Inicia un modelo desde Ajustes."
             ), to: turnConvId)
-            mutateSession(turnConvId) { s in s.statusText = "Offline" }
+            mutateSession(turnConvId) { s in s.statusText = L10n.offline }
             return
         }
         if let firstLive = engine.liveModels.first,
@@ -2874,10 +2874,10 @@ final class AgentStore: ObservableObject {
                     mutateSession(turnConvId) { s in
                         if s.messages.indices.contains(msgIndex) {
                             s.messages[msgIndex].isStreaming = false
-                            s.messages[msgIndex].errorText = "Cannot reach Splash at \(engine.splashURL). Start a model from Settings.\n(\(error.localizedDescription))"
+                            s.messages[msgIndex].errorText = L10n.t("Cannot reach Splash at \(engine.splashURL). Start a model from Settings.", "No se puede conectar con Splash en \(engine.splashURL). Inicia un modelo desde Ajustes.") + "\n(\(error.localizedDescription))"
                             s.messages[msgIndex].endedAt = Date()
                         }
-                        s.statusText = "Offline"
+                        s.statusText = L10n.offline
                     }
                     return
                 }
@@ -2957,7 +2957,7 @@ final class AgentStore: ObservableObject {
                         s.messages[msgIndex].isStreaming = false
                         s.messages[msgIndex].endedAt = Date()
                     }
-                    s.statusText = "Ready"
+                    s.statusText = L10n.t("Ready", "Listo")
                 }
                 break
             }
@@ -2980,7 +2980,7 @@ final class AgentStore: ObservableObject {
                     mutateSession(turnConvId) { s in
                         if s.messages.indices.contains(msgIndex), s.messages[msgIndex].toolCalls.indices.contains(tcIndex) {
                             s.messages[msgIndex].toolCalls[tcIndex].ok = false
-                            s.messages[msgIndex].toolCalls[tcIndex].summary = "Skipped"
+                            s.messages[msgIndex].toolCalls[tcIndex].summary = L10n.t("Skipped", "Omitido")
                         }
                     }
                     appendToolResult(convID: turnConvId, call: call, content: "{\"error\":\"Skipped: stopped after repeated failures of \(failed).\"}", working: &working)
@@ -2995,7 +2995,7 @@ final class AgentStore: ObservableObject {
                     mutateSession(turnConvId) { s in
                         if s.messages.indices.contains(msgIndex), s.messages[msgIndex].toolCalls.indices.contains(tcIndex) {
                             s.messages[msgIndex].toolCalls[tcIndex].ok = false
-                            s.messages[msgIndex].toolCalls[tcIndex].summary = "Invalid JSON arguments"
+                            s.messages[msgIndex].toolCalls[tcIndex].summary = L10n.t("Invalid arguments", "Argumentos no válidos")
                         }
                     }
                     appendToolResult(convID: turnConvId, call: call, content: errJSON, working: &working)
@@ -3013,7 +3013,7 @@ final class AgentStore: ObservableObject {
                     )
                     let decision = await withCheckedContinuation { cont in
                         mutateSession(turnConvId) { s in
-                            s.statusText = "Waiting for approval: \(call.function.name)"
+                            s.statusText = L10n.t("Waiting for approval: \(call.function.name)", "Esperando tu permiso: \(call.function.name)")
                             s.pendingApproval = approvalItem
                             s.approvalContinuation = cont
                         }
@@ -3025,7 +3025,7 @@ final class AgentStore: ObservableObject {
                     mutateSession(turnConvId) { s in
                         if s.messages.indices.contains(msgIndex), s.messages[msgIndex].toolCalls.indices.contains(tcIndex) {
                             s.messages[msgIndex].toolCalls[tcIndex].ok = false
-                            s.messages[msgIndex].toolCalls[tcIndex].summary = "Denied by user"
+                            s.messages[msgIndex].toolCalls[tcIndex].summary = L10n.t("Denied", "Denegado")
                         }
                     }
                     appendToolResult(convID: turnConvId, call: call, content: #"{"error":"User denied permission to run this tool."}"#, working: &working)
@@ -3034,7 +3034,7 @@ final class AgentStore: ObservableObject {
 
                 let isImgGenCall = (call.function.name == "generate_image")
                 mutateSession(turnConvId) { s in
-                    s.statusText = "Running \(call.function.name)…"
+                    s.statusText = L10n.t("Running \(call.function.name)…", "Ejecutando \(call.function.name)…")
                     s.lastModelActivityAt = Date()
                     if s.modelAlert?.id == "stall-warn" || s.modelAlert?.id == "stall-crit" { s.modelAlert = nil }
                     if isImgGenCall {

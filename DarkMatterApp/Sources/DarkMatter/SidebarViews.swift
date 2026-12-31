@@ -98,12 +98,12 @@ struct PerformanceWorkspaceView: View {
                             title: L10n.lastTTFT,
                             value: store.lastTTFTMs > 0 ? "\(store.lastTTFTMs)" : "—",
                             unit: "ms",
-                            footnote: avgTTFTMs > 0 ? "Avg \(avgTTFTMs) ms" : L10n.t("Time to first token", "Tiempo al primer token"),
+                            footnote: avgTTFTMs > 0 ? L10n.t("Avg \(avgTTFTMs) ms", "Promedio: \(avgTTFTMs) ms") : L10n.t("Time to first token", "Tiempo al primer token"),
                             icon: "timer",
                             accent: DMTheme.accentOrange
                         )
                         PerfMetricCard(
-                            title: "Prefix Cache",
+                            title: L10n.t("Prefix Cache", "Caché de prefijos"),
                             value: engine.cacheHitRate.map { String(format: "%.0f%%", $0 * 100) } ?? "—",
                             unit: "",
                             footnote: String(format: "%.1f GiB \(L10n.freeDisk.lowercased())", engine.diskFreeGiB),
@@ -179,7 +179,7 @@ struct PerformanceWorkspaceView: View {
                             // Column headers
                             HStack {
                                 Text(L10n.t("Model", "Modelo")).frame(maxWidth: .infinity, alignment: .leading)
-                                Text("Speed").frame(width: 90, alignment: .trailing)
+                                Text(L10n.t("Speed", "Velocidad")).frame(width: 90, alignment: .trailing)
                                 Text("TTFT").frame(width: 82, alignment: .trailing)
                                 Text("Tokens").frame(width: 68, alignment: .trailing)
                                 Text(L10n.t("Effort", "Esfuerzo")).frame(width: 68, alignment: .trailing)

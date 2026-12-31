@@ -8,22 +8,22 @@ struct CloudSettingsCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Cloud and hybrid mode")
+            Text(L10n.t("Cloud and hybrid mode", "Nube y modo híbrido"))
                 .font(DMFont.demi(15))
                 .foregroundStyle(DMTheme.textPrimary)
 
             VStack(spacing: 0) {
-                pickerRow("Chat mode", selection: $modeRaw) {
+                pickerRow(L10n.t("Chat mode", "Modo del chat"), selection: $modeRaw) {
                     ForEach(ChatProviderMode.allCases) { mode in
-                        Text(mode == .hybrid ? "Hybrid" : mode.displayName).tag(mode.rawValue)
+                        Text(mode.displayName).tag(mode.rawValue)
                     }
                 }
                 divider
-                pickerRow("Hybrid planner", selection: $plannerRaw) {
+                pickerRow(L10n.t("Hybrid planner", "Planificador híbrido"), selection: $plannerRaw) {
                     ForEach(CloudProvider.allCases) { Text($0.name).tag($0.rawValue) }
                 }
                 divider
-                pickerRow("Gemini model", selection: $geminiModel) {
+                pickerRow(L10n.t("Gemini model", "Modelo de Gemini"), selection: $geminiModel) {
                     ForEach(GeminiCloudClient.availableModels, id: \.self) { Text($0).tag($0) }
                     if !GeminiCloudClient.availableModels.contains(geminiModel) {
                         Text(geminiModel).tag(geminiModel)
@@ -33,19 +33,19 @@ struct CloudSettingsCard: View {
                 divider
                 CloudKeyRow(
                     provider: "Gemini",
-                    savedText: "✓ Saved on this Mac",
+                    savedText: L10n.t("✓ Saved on this Mac", "✓ Guardada en esta Mac"),
                     hasKey: { GeminiCloudClient.hasAPIKey },
                     save: { GeminiCloudClient.saveAPIKey($0) },
                     remove: { GeminiCloudClient.deleteAPIKey() }
                 )
                 divider
-                pickerRow("Claude model", selection: $claudeModel) {
+                pickerRow(L10n.t("Claude model", "Modelo de Claude"), selection: $claudeModel) {
                     ForEach(ClaudeCloudClient.availableModels) { Text($0.name).tag($0.id) }
                 }
                 divider
                 CloudKeyRow(
                     provider: "Claude",
-                    savedText: "✓ Saved in Keychain",
+                    savedText: L10n.t("✓ Saved in Keychain", "✓ Guardada en el Llavero"),
                     hasKey: { SecureKeyStore.claude.hasKey },
                     save: { SecureKeyStore.claude.save($0) },
                     remove: { SecureKeyStore.claude.delete() }
@@ -96,11 +96,11 @@ private struct CloudKeyRow: View {
     var body: some View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("\(provider) API key")
+                Text(L10n.t("\(provider) API key", "API key de \(provider)"))
                     .font(DMFont.medium(13.5))
                     .foregroundStyle(DMTheme.textPrimary)
                 if failed {
-                    Text("Could not update the key")
+                    Text(L10n.t("Could not update the key", "No se pudo actualizar la clave"))
                         .font(DMFont.regular(12.5))
                         .foregroundStyle(DMTheme.danger)
                 } else if saved {
@@ -111,7 +111,7 @@ private struct CloudKeyRow: View {
             }
             Spacer()
             HStack(spacing: 8) {
-                SecureField(saved ? "Paste a new key to replace it" : "Paste your \(provider) API key", text: $draft)
+                SecureField(saved ? L10n.t("Paste a new key to replace it", "Pega una clave nueva para reemplazarla") : L10n.t("Paste your \(provider) API key", "Pega tu API key de \(provider)"), text: $draft)
                     .textFieldStyle(.plain)
                     .font(DMFont.regular(13))
                     .foregroundStyle(DMTheme.textPrimary)
@@ -122,24 +122,24 @@ private struct CloudKeyRow: View {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .strokeBorder(DMTheme.border.opacity(0.55), lineWidth: 1)
                     )
-                button("Save", color: DMTheme.textPrimary) {
+                button(L10n.t("Save", "Guardar"), color: DMTheme.textPrimary) {
                     failed = !save(draft)
                     if !failed { draft = "" }
                     saved = hasKey()
                 }
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if saved {
-                    button("Remove", color: DMTheme.danger) { confirmRemove = true }
-                        .confirmationDialog("Remove \(provider) API key?", isPresented: $confirmRemove, titleVisibility: .visible) {
-                            Button("Remove key", role: .destructive) {
+                    button(L10n.t("Remove", "Quitar"), color: DMTheme.danger) { confirmRemove = true }
+                        .confirmationDialog(L10n.t("Remove \(provider) API key?", "¿Quitar la API key de \(provider)?"), isPresented: $confirmRemove, titleVisibility: .visible) {
+                            Button(L10n.t("Remove key", "Quitar clave"), role: .destructive) {
                                 _ = remove()
                                 saved = hasKey()
                                 failed = saved
                                 draft = ""
                             }
-                            Button("Cancel", role: .cancel) {}
+                            Button(L10n.t("Cancel", "Cancelar"), role: .cancel) {}
                         } message: {
-                            Text("This will delete your saved \(provider) API key from this Mac.")
+                            Text(L10n.t("This will delete your saved \(provider) API key from this Mac.", "Se borrará de esta Mac tu API key de \(provider)."))
                         }
                 }
             }

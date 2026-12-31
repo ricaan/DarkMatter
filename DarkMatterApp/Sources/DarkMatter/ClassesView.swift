@@ -491,7 +491,7 @@ private struct ClassMaterialRow: View {
                     .font(DMFont.medium(13))
                     .foregroundStyle(DMTheme.textPrimary)
                     .lineLimit(1)
-                Text("\(unitLabel) · \(EngineManager.humanBytes(mat.sizeBytes)) · \(mat.charCount.formatted()) chars")
+                Text("\(unitLabel) · \(EngineManager.humanBytes(mat.sizeBytes)) · \(mat.charCount.formatted()) \(L10n.t("chars", "caracteres"))")
                     .font(DMFont.mono(10.5))
                     .foregroundStyle(DMTheme.textMuted)
             }
@@ -543,7 +543,7 @@ private struct ExtractedTextSheet: View {
                     Text(material.filename)
                         .font(DMFont.bold(14))
                         .foregroundStyle(DMTheme.textPrimary)
-                    Text("\(material.charCount.formatted()) chars · \(L10n.indexedReady)")
+                    Text("\(material.charCount.formatted()) \(L10n.t("chars", "caracteres")) · \(L10n.indexedReady)")
                         .font(DMFont.regular(11))
                         .foregroundStyle(DMTheme.textMuted)
                 }

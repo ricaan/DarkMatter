@@ -313,11 +313,11 @@ final class DownloadManager: ObservableObject {
 
         let concise: String
         if lower.contains("quantiz") {
-            concise = "Quantizing 4-bit weights…"
+            concise = L10n.t("Quantizing 4-bit weights…", "Cuantizando a 4 bits…")
         } else if lower.contains("saving") {
-            concise = "Saving to Splash/models/image-gen…"
+            concise = L10n.t("Saving to Splash/models/image-gen…", "Guardando en Splash/models/image-gen…")
         } else if lower.contains("fetching") && fraction != nil {
-            concise = "Fetching weights · \(Int(((fraction ?? 0) * 100).rounded()))%"
+            concise = L10n.t("Fetching weights", "Descargando pesos") + " · \(Int(((fraction ?? 0) * 100).rounded()))%"
         } else if cleaned.count > 56 {
             concise = String(cleaned.prefix(54)) + "…"
         } else {

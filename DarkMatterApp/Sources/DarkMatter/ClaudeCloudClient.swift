@@ -71,7 +71,7 @@ enum ClaudeCloudClient {
         guard (200...299).contains(status) else {
             let detail = (json?["error"] as? [String: Any])?["message"] as? String ?? "HTTP \(status)"
             switch status {
-            case 401: throw Failure(message: L10n.t("The Claude API key is not valid. Check it in Settings.", "La API key de Claude no es válida. Revísala en Settings."))
+            case 401: throw Failure(message: L10n.t("The Claude API key is not valid. Check it in Settings.", "La API key de Claude no es válida. Revísala en Ajustes."))
             case 429: throw Failure(message: L10n.t("Claude rate limit reached. Try again shortly.", "Límite de uso de Claude alcanzado. Intenta de nuevo en un momento.") + " (\(detail))")
             default: throw Failure(message: "Claude API (\(status)): \(detail)")
             }

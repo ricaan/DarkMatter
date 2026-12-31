@@ -231,9 +231,9 @@ struct ImageGenSettingsView: View {
                     .onChange(of: store.imageGenConfig.defaultSize) { _, _ in store.saveConfig() }
 
                     Picker("", selection: $store.imageGenConfig.defaultSteps) {
-                        Text("2 steps").tag(2)
-                        Text("4 steps").tag(4)
-                        Text("6 steps").tag(6)
+                        Text(L10n.t("2 steps", "2 pasos")).tag(2)
+                        Text(L10n.t("4 steps", "4 pasos")).tag(4)
+                        Text(L10n.t("6 steps", "6 pasos")).tag(6)
                     }
                     .labelsHidden()
                     .frame(width: 92)

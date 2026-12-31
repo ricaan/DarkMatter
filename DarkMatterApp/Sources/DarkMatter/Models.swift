@@ -9,17 +9,17 @@ enum PermissionMode: String, CaseIterable, Identifiable, Codable {
 
     var label: String {
         switch self {
-        case .ask: return "Ask"
+        case .ask: return L10n.t("Ask", "Preguntar")
         case .auto: return "Auto"
-        case .readonly: return "Read"
+        case .readonly: return L10n.t("Read", "Leer")
         }
     }
 
     var hint: String {
         switch self {
-        case .ask: return "Asks before file writes, deletes & shell commands"
-        case .auto: return "Runs file, web & shell tools autonomously"
-        case .readonly: return "Web search & file inspection only"
+        case .ask: return L10n.t("Asks before file writes, deletes & shell commands", "Pregunta antes de escribir, borrar o ejecutar comandos")
+        case .auto: return L10n.t("Runs file, web & shell tools autonomously", "Usa archivos, web y terminal sin preguntar")
+        case .readonly: return L10n.t("Web search & file inspection only", "Solo busca en la web y lee archivos")
         }
     }
 }
@@ -145,10 +145,10 @@ enum EnginePreset: String, CaseIterable, Identifiable, Codable {
 
     var label: String {
         switch self {
-        case .m4Chat:   return "M4 16GB Smart (Vision + Fast text, 32K)"
-        case .m4Fast:   return "M4 16GB Fast Text (No vision/think, 24K)"
-        case .m4Quiet:  return "M4 16GB Quiet (Vision, 75% GPU, 32K)"
-        case .m4Vision: return "M4 16GB Vision HD (1MP images, 32K)"
+        case .m4Chat:   return L10n.t("M4 16GB Smart (Vision + Fast text, 32K)", "M4 16 GB Equilibrado (visión y texto rápido, 32K)")
+        case .m4Fast:   return L10n.t("M4 16GB Fast Text (No vision/think, 24K)", "M4 16 GB Texto rápido (sin visión ni razonamiento, 24K)")
+        case .m4Quiet:  return L10n.t("M4 16GB Quiet (Vision, 75% GPU, 32K)", "M4 16 GB Silencioso (visión, 75% de GPU, 32K)")
+        case .m4Vision: return L10n.t("M4 16GB Vision HD (1MP images, 32K)", "M4 16 GB Visión HD (imágenes de 1 MP, 32K)")
         }
     }
 
@@ -210,7 +210,7 @@ struct ToolCallItem: Identifiable, Equatable {
     let name: String
     let argumentsJSON: String
     var ok: Bool? = nil
-    var summary: String = "Running…"
+    var summary: String = L10n.t("Running…", "Ejecutando…")
     var durationMs: Int? = nil
     var diff: String? = nil
     var changedPath: String? = nil

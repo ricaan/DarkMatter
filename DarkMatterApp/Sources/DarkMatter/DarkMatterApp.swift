@@ -41,6 +41,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct DarkMatterApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var store = AgentStore()
+    /// Observed so that the menu bar changes language too.
+    @AppStorage(L10n.languageKey) private var languageRaw: String = AppLanguage.system.rawValue
 
     var body: some Scene {
         WindowGroup("DarkMatter") {

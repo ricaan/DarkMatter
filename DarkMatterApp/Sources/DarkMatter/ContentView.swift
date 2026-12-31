@@ -30,6 +30,7 @@ struct ContentView: View {
     @ObservedObject var store: AgentStore
     @AppStorage("dm_appearance") private var appearanceRaw: String = AppearancePreference.system.rawValue
     @AppStorage("dm_completed_onboarding") private var completedOnboarding: Bool = false
+    @AppStorage(L10n.languageKey) private var languageRaw: String = AppLanguage.system.rawValue
     @State private var showOnboarding: Bool = false
     @State private var draft: String = ""
     @State private var showProfileMenu: Bool = false
@@ -125,6 +126,9 @@ struct ContentView: View {
                 .zIndex(100)
             }
         }
+        // Rebuilds every view with the new texts; the draft lives here, outside, so it is kept.
+        .id(languageRaw)
+        .environment(\.locale, L10n.locale)
         .overlayPreferenceValue(DownloadsButtonAnchorKey.self) { anchor in
             if completedOnboarding && !showOnboarding {
                 DownloadsDropdownOverlay(downloads: store.downloads, anchor: anchor) {
@@ -1195,7 +1199,7 @@ private struct ChatMainView: View {
                             }
                             .buttonStyle(.motion)
                             .disabled(empty)
-                            .accessibilityLabel("Send message")
+                            .accessibilityLabel(L10n.t("Send message", "Enviar mensaje"))
                         }
                     }
                 }
@@ -1228,7 +1232,7 @@ private struct ChatMainView: View {
                         Text(L10n.t("Drop files or images to attach", "Suelta archivos o imágenes para adjuntar"))
                             .font(DMFont.demi(15))
                             .foregroundStyle(DMTheme.textPrimary)
-                        Text("Images (OCR & Vision) · PDF · PPTX · DOCX · MD · TXT · Code")
+                        Text(L10n.t("Images (OCR & Vision) · PDF · PPTX · DOCX · MD · TXT · Code", "Imágenes (OCR y visión) · PDF · PPTX · DOCX · MD · TXT · Código"))
                             .font(DMFont.mono(11))
                             .foregroundStyle(DMTheme.textMuted)
                     }
@@ -1716,7 +1720,7 @@ private struct MinimalWelcomeView: View {
                     .font(DMFont.bold(34))
                     .foregroundStyle(DMTheme.textPrimary)
 
-                Text("Reasoning, vision, web, files and PDF, and shell, running on \(activeModelName).")
+                Text(L10n.t("Reasoning, vision, web, files and PDF, and shell, running on \(activeModelName).", "Razonamiento, visión, web, archivos, PDF y terminal, con \(activeModelName)."))
                     .font(DMFont.regular(13.5))
                     .foregroundStyle(DMTheme.textSecondary)
             }
@@ -1725,29 +1729,29 @@ private struct MinimalWelcomeView: View {
                 welcomeCard(
                     icon: "folder",
                     motion: .tilt,
-                    title: "Explore files",
-                    subtitle: "Look through \(activeFolderName)",
+                    title: L10n.t("Explore files", "Explorar archivos"),
+                    subtitle: L10n.t("Look through \(activeFolderName)", "Revisa \(activeFolderName)"),
                     action: { onSelect(L10n.starterExplorePrompt) }
                 )
                 welcomeCard(
                     icon: "globe",
                     motion: .spin,
-                    title: "Search the web",
-                    subtitle: "Find current information",
+                    title: L10n.t("Search the web", "Buscar en la web"),
+                    subtitle: L10n.t("Find current information", "Encuentra datos actuales"),
                     action: { onSelect(L10n.starterWebPrompt) }
                 )
                 welcomeCard(
                     icon: "doc.badge.plus",
                     motion: .grow,
-                    title: "Create a file",
-                    subtitle: "Draft a document or script",
+                    title: L10n.t("Create a file", "Crear un archivo"),
+                    subtitle: L10n.t("Draft a document or script", "Redacta un texto o script"),
                     action: { onSelect(L10n.starterFilePrompt) }
                 )
                 welcomeCard(
                     icon: "list.bullet.rectangle",
                     motion: .tilt,
-                    title: "Plan a project",
-                    subtitle: "Break work into steps",
+                    title: L10n.t("Plan a project", "Planear un proyecto"),
+                    subtitle: L10n.t("Break work into steps", "Divide el trabajo en pasos"),
                     action: { onSelect(L10n.starterPlanPrompt) }
                 )
             }
@@ -2809,7 +2813,7 @@ private enum SettingsCategory: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .engine: return L10n.catEngineTitle
-        case .imageGen: return L10n.t("Image Generation", "Generación de imágenes")
+        case .imageGen: return L10n.t("Image Generation", "Crear imágenes")
         case .storage: return L10n.catStorageTitle
         case .skills: return L10n.t("Skills", "Skills")
         case .general: return L10n.catGeneralTitle
@@ -2844,6 +2848,7 @@ private struct SettingsWorkspaceView: View {
     @ObservedObject var store: AgentStore
     @ObservedObject var engine: EngineManager
     @AppStorage("dm_appearance") private var appearanceRaw: String = AppearancePreference.system.rawValue
+    @AppStorage(L10n.languageKey) private var languageRaw: String = AppLanguage.system.rawValue
 
     @State private var selected: SettingsCategory = .engine
     @State private var searchQuery: String = ""
@@ -3229,21 +3234,21 @@ private struct SettingsWorkspaceView: View {
                 title: L10n.modelsLabel,
                 description: EngineManager.sharedModelsDir.path
             ) {
-                TagPill(text: "ZERO DUPLICATION", color: DMTheme.accentBlue)
+                TagPill(text: L10n.t("ZERO DUPLICATION", "SIN DUPLICADOS"), color: DMTheme.accentBlue)
             }
 
             settingsRow(
-                title: "HF Cache",
+                title: L10n.t("HF Cache", "Caché de HF"),
                 description: EngineManager.hfCacheDir.path
             ) {
-                Text(String(format: "%.1f GiB free", engine.diskFreeGiB))
+                Text(String(format: L10n.t("%.1f GiB free", "%.1f GiB libres"), engine.diskFreeGiB))
                     .font(DMFont.mono(11.5))
                     .foregroundStyle(DMTheme.accentBlue)
             }
 
             if let hit = engine.cacheHitRate {
                 settingsRow(
-                    title: "Prefix Cache",
+                    title: L10n.t("Prefix Cache", "Caché de prefijos"),
                     description: L10n.t("Shareable KV/state cache reused across multi-turn prompts.", "Caché KV reutilizada entre turnos para reducir TTFT.")
                 ) {
                     Text(String(format: "%.0f%%", hit * 100))
@@ -3327,6 +3332,24 @@ private struct SettingsWorkspaceView: View {
                 .frame(width: 140)
             }
 
+            settingsRow(
+                title: L10n.t("Language", "Idioma"),
+                description: L10n.t("Changes the whole app at once. The model answers in the language you write in.", "Cambia toda la app al momento. El modelo responde en el idioma en que le escribes.")
+            ) {
+                Picker("", selection: Binding(
+                    get: { AppLanguage(rawValue: languageRaw) ?? .system },
+                    set: { new in
+                        languageRaw = new.rawValue
+                        // The new language rebuilds Settings: come back to this page.
+                        DispatchQueue.main.async { store.requestedSettingsCategory = SettingsCategory.general.rawValue }
+                    }
+                )) {
+                    ForEach(AppLanguage.allCases) { Text($0.name).tag($0) }
+                }
+                .labelsHidden()
+                .frame(width: 160)
+            }
+
             settingsSectionHeading(L10n.permissionsHeader)
 
             settingsRow(
@@ -3368,7 +3391,7 @@ private struct SettingsWorkspaceView: View {
 
             settingsRow(
                 title: L10n.shellLabel,
-                description: L10n.t("Allows running local shell commands with confirmation in Ask mode.", "Permite ejecutar comandos locales con confirmación en modo Ask.")
+                description: L10n.t("Allows running local shell commands with confirmation in Ask mode.", "Permite ejecutar comandos locales con confirmación en modo Preguntar.")
             ) {
                 Toggle("", isOn: $store.enableShell).labelsHidden().toggleStyle(.switch).tint(DMTheme.accentBlue)
             }
@@ -4000,7 +4023,7 @@ private struct SplashUpdatesSettingsBlock: View {
                     .foregroundStyle(DMTheme.textPrimary)
                 Text(updater.isInstalling
                      ? updater.progressText
-                     : (updater.lastError ?? (updater.statusMessage.isEmpty ? "Up to date" : updater.statusMessage)))
+                     : (updater.lastError ?? (updater.statusMessage.isEmpty ? L10n.t("Up to date", "Actualizado") : updater.statusMessage)))
                     .font(DMFont.regular(13))
                     .foregroundStyle(updater.lastError != nil ? Color(hex: 0xFF6B6B) : DMTheme.textSecondary)
             }
@@ -4009,7 +4032,7 @@ private struct SplashUpdatesSettingsBlock: View {
                 ProgressView().controlSize(.small)
             } else {
                 HStack(spacing: 8) {
-                    Button("Check now") {
+                    Button(L10n.t("Check now", "Buscar ahora")) {
                         Task { await updater.checkForUpdates(silent: false) }
                     }
                     .buttonStyle(.plain)
@@ -4020,7 +4043,7 @@ private struct SplashUpdatesSettingsBlock: View {
                     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                     if updater.updateAvailable {
-                        Button("Install update") {
+                        Button(L10n.t("Install update", "Instalar actualización")) {
                             Task { await updater.installLatestUpdate { engine.stopEngine() } }
                         }
                         .buttonStyle(.plain)
@@ -4049,7 +4072,7 @@ private struct SplashUpdatesSettingsBlock: View {
 
         // Row 2: Auto-check on launch
         HStack(spacing: 16) {
-            Text("Auto-check on launch")
+            Text(L10n.t("Auto-check on launch", "Buscar al abrir"))
                 .font(DMFont.medium(13.5))
                 .foregroundStyle(DMTheme.textPrimary)
             Spacer()
@@ -4057,7 +4080,7 @@ private struct SplashUpdatesSettingsBlock: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .tint(Color(hex: 0x3D63E0))
-                .accessibilityLabel("Auto-check on launch")
+                .accessibilityLabel(L10n.t("Auto-check on launch", "Buscar al abrir"))
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 56)
@@ -4068,7 +4091,7 @@ private struct SplashUpdatesSettingsBlock: View {
 
         // Row 3: Auto-install updates
         HStack(spacing: 16) {
-            Text("Auto-install updates")
+            Text(L10n.t("Auto-install updates", "Instalar actualizaciones automáticamente"))
                 .font(DMFont.medium(13.5))
                 .foregroundStyle(DMTheme.textPrimary)
             Spacer()
@@ -4076,7 +4099,7 @@ private struct SplashUpdatesSettingsBlock: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .tint(Color(hex: 0x3D63E0))
-                .accessibilityLabel("Auto-install updates")
+                .accessibilityLabel(L10n.t("Auto-install updates", "Instalar actualizaciones automáticamente"))
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 56)
@@ -4113,10 +4136,10 @@ private struct SplashUpdatesSettingsBlock: View {
             // Row 4: Thinking budget limit (default 2048)
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Thinking budget limit")
+                    Text(L10n.t("Thinking budget limit", "Límite de razonamiento"))
                         .font(DMFont.medium(13.5))
                         .foregroundStyle(DMTheme.textPrimary)
-                    Text("Max reasoning tokens sent per step (default 2048)")
+                    Text(L10n.t("Max reasoning tokens sent per step (default 2048)", "Máximo de tokens de razonamiento por paso (2048 por defecto)"))
                         .font(DMFont.regular(13))
                         .foregroundStyle(DMTheme.textSecondary)
                 }
@@ -4137,7 +4160,7 @@ private struct SplashUpdatesSettingsBlock: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
                 .frame(minWidth: 160, alignment: .trailing)
-                .accessibilityLabel("Thinking budget limit")
+                .accessibilityLabel(L10n.t("Thinking budget limit", "Límite de razonamiento"))
             }
             .padding(.horizontal, 16)
             .frame(minHeight: 56)
@@ -4188,8 +4211,8 @@ private struct LocalOrchestratorSwitch: View {
                     .background(!isHybrid ? DMTheme.actionBlue : Color.clear, in: Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Local computer mode")
-            .help("Modo Local (Splash)")
+            .accessibilityLabel(L10n.t("Local computer mode", "Modo local"))
+            .help(L10n.t("Local mode (Splash)", "Modo local (Splash)"))
 
             // Modo DarkMatter (Orchestrator / Híbrido)
             Button {
@@ -4208,8 +4231,8 @@ private struct LocalOrchestratorSwitch: View {
                     .background(isHybrid ? DMTheme.actionBlue : Color.clear, in: Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("DarkMatter orchestrator mode")
-            .help("Modo DarkMatter (Orchestrator)")
+            .accessibilityLabel(L10n.t("DarkMatter orchestrator mode", "Modo híbrido de DarkMatter"))
+            .help(L10n.t("Hybrid mode (DarkMatter)", "Modo híbrido (DarkMatter)"))
         }
         .padding(3)
         .background(DMTheme.canvas, in: Capsule())
