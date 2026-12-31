@@ -2886,15 +2886,38 @@ final class AgentStore: ObservableObject {
                         lastFailedToolName = call.function.name
                         consecutiveToolFailures = 1
                     }
-                    if consecutiveToolFailures >= 3 {
+                    if consecutiveToolFailures == 3 {
+                        working.append([
+                            "role": "system",
+                            "content": """
+                            DIAGNOSTIC PAUSE: '\(call.function.name)' failed 3 times in a row.
+                            Do NOT retry the same command or tool call with the same arguments.
+                            1. Read the actual error output, relevant file, or saved log in `.darkmatter/tool_outputs/`.
+                            2. Briefly explain the root cause of why it is failing.
+                            3. Propose and apply a concrete fix before continuing.
+                            """
+                        ])
                         mutateSession(turnConvId) { s in
                             s.modelAlert = ModelAlert(
                                 id: "tool-loop",
-                                severity: .critical,
-                                title: L10n.t("Repeated tool failure (\(consecutiveToolFailures)×)", "Error repetido (\(consecutiveToolFailures)×)"),
+                                severity: .warning,
+                                title: L10n.t("Diagnostic pause (3× failures)", "Pausa de diagnóstico (3× fallos)"),
                                 message: L10n.t(
-                                    "'\(call.function.name)' failed \(consecutiveToolFailures) times in a row — the model may be looping.",
-                                    "'\(call.function.name)' falló \(consecutiveToolFailures) veces seguidas — el modelo podría estar en bucle."
+                                    "'\(call.function.name)' failed 3 times in a row — asking the model to analyze the root cause before continuing.",
+                                    "'\(call.function.name)' falló 3 veces seguidas — pidiendo al modelo analizar la causa raíz antes de continuar."
+                                ),
+                                action: .stop
+                            )
+                        }
+                    } else if consecutiveToolFailures >= 5 {
+                        mutateSession(turnConvId) { s in
+                            s.modelAlert = ModelAlert(
+                                id: "tool-loop-hard-stop",
+                                severity: .critical,
+                                title: L10n.t("Stopped: repeated tool failure (\(consecutiveToolFailures)×)", "Detenido: error repetido (\(consecutiveToolFailures)×)"),
+                                message: L10n.t(
+                                    "'\(call.function.name)' failed \(consecutiveToolFailures) times in a row. Pausing execution for user intervention.",
+                                    "'\(call.function.name)' falló \(consecutiveToolFailures) veces seguidas. Pausando la ejecución para intervención del usuario."
                                 ),
                                 action: .stop
                             )
