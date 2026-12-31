@@ -2,6 +2,10 @@
 
 ## [Unreleased] - 2026-12-31
 ### Fixed
+- Every request now fits the engine's real context window: recent results, tool arguments and old steps are trimmed when compaction is not enough (`ContextBudget.swift`).
+- The context label shows the running engine's window instead of the reasoning level's target (96K vs 64K).
+- Hybrid mode keeps the user's full prompt; Gemini's plan is passed to the local agent as guidance only.
+- Text from each step is kept, so the opening announcement stays visible, and the agent is asked for results if it ends without any.
 - Adapted `Engine & Models` and `Gemini and hybrid mode` surfaces in `ContentView.swift` for Light Mode using `DMTheme` and AppKit system colors (`textBackgroundColor`, `controlBackgroundColor`).
 - Softened borders and subtitles on the welcome help cards (`Explore files`, `Search the web`, `Create a file`, `Plan a project`).
 - Synced the release binary into `build/DarkMatter.app` and `/Applications/DarkMatter.app`, cleared extended attributes (`xattr -cr`), and re-signed ad-hoc.
