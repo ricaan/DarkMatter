@@ -40,7 +40,13 @@ final class ResponseBlocksTests: XCTestCase {
 
     /// Writes PNGs of the real views when DM_RENDER_DIR is set.
     @MainActor
-    func testRenderViews() throws {
+    private func firstBoot(step: Int) -> some View {
+        let store = AgentStore()
+        return FirstBootOnboardingView(store: store, engine: store.engine, downloads: store.downloads, step: step, shown: true, onFinish: {})
+            .frame(width: 800, height: 610)
+    }
+
+    @MainActor func testRenderViews() throws {
         guard let dir = ProcessInfo.processInfo.environment["DM_RENDER_DIR"] else { throw XCTSkip("DM_RENDER_DIR not set") }
         let text = """
         ## Resultados
@@ -73,7 +79,9 @@ final class ResponseBlocksTests: XCTestCase {
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             let views: [(String, AnyView)] = [
                 ("answer", AnyView(MarkdownBlockView(text: text).environment(\.sendFollowUp, { _ in }))),
-                ("settings", AnyView(CloudSettingsCard()))
+                ("settings", AnyView(CloudSettingsCard())),
+                ("firstboot", AnyView(firstBoot(step: 0))),
+                ("firstboot-models", AnyView(firstBoot(step: 1)))
             ]
             for (kind, view) in views {
                 let host = NSHostingView(rootView: view.padding(24).frame(width: 800).background(DMTheme.canvas))

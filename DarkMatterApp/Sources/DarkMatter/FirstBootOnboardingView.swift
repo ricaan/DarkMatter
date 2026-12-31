@@ -9,9 +9,21 @@ struct FirstBootOnboardingView: View {
     @ObservedObject var downloads: DownloadManager
     let onFinish: () -> Void
 
-    @State private var step: Int = 0
+    @State private var step: Int
     @State private var showAllModels: Bool = false
     @State private var catalog: [SplashCatalogEntry] = []
+    @State private var shown: Bool
+    @AppStorage(L10n.languageKey) private var languageRaw: String = AppLanguage.system.rawValue
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(store: AgentStore, engine: EngineManager, downloads: DownloadManager, step: Int = 0, shown: Bool = false, onFinish: @escaping () -> Void) {
+        self.store = store
+        self.engine = engine
+        self.downloads = downloads
+        self.onFinish = onFinish
+        _step = State(initialValue: step)
+        _shown = State(initialValue: shown)
+    }
 
     private var hostGB: Int { SplashCatalog.hostMemoryGB }
 
@@ -30,31 +42,29 @@ struct FirstBootOnboardingView: View {
 
             VStack(spacing: 0) {
                 if step == 0 {
-                    welcomeStep
+                    welcomeStep.transition(.opacity)
                 } else {
-                    modelsStep
+                    modelsStep.transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
-            .frame(width: 720, height: 520)
+            .frame(width: 760, height: 544)
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .background(
-                FrostedBackground(
-                    material: .hudWindow,
-                    blendingMode: .withinWindow,
-                    tintColor: DMTheme.canvas.opacity(0.76)
-                )
-                .allowsHitTesting(false)
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                // The shadow belongs to this still shape: on the whole card it would be blurred again on every frame.
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(DMTheme.canvas)
+                    .shadow(color: .black.opacity(0.38), radius: 32, y: 12)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .strokeBorder(DMTheme.borderStrong, lineWidth: 1)
             )
-            .shadow(color: .black.opacity(0.38), radius: 32, y: 12)
         }
         .onAppear {
             if catalog.isEmpty {
                 catalog = SplashCatalog.loadEntries()
             }
+            shown = true
         }
     }
 
@@ -62,39 +72,57 @@ struct FirstBootOnboardingView: View {
 
     private var welcomeStep: some View {
         VStack(spacing: 0) {
-            Spacer(minLength: 24)
-
-            DarkMatterLogoBadge(size: 62)
-                .shadow(color: DMTheme.accentOrange.opacity(0.35), radius: 22)
-
-            Text(L10n.t("Welcome to DarkMatter", "Bienvenido a DarkMatter"))
-                .font(DMFont.bold(26))
-                .foregroundStyle(DMTheme.textPrimary)
-                .padding(.top, 14)
-
-            Text(L10n.t(
-                "Your native, private agentic workspace on Apple Silicon — powered by Splash.",
-                "Tu espacio agéntico nativo y privado en Apple Silicon, impulsado por Splash."
-            ))
-            .font(DMFont.regular(13.5))
-            .foregroundStyle(DMTheme.textSecondary)
-            .multilineTextAlignment(.center)
-            .padding(.top, 4)
-
-            LazyVGrid(columns: [
-                GridItem(.flexible(), spacing: 12),
-                GridItem(.flexible(), spacing: 12),
-                GridItem(.flexible(), spacing: 12)
-            ], spacing: 12) {
-                featureCard(icon: "eye", color: DMTheme.accentBlue, title: L10n.t("Smart Vision", "Visión inteligente"), body: L10n.t("Reads images, photos & PDFs directly with zero cloud tokens.", "Lee fotos, capturas y PDFs directamente en tu Mac."))
-                featureCard(icon: "brain", color: DMTheme.accentOrange, title: L10n.t("Auto-Thinking", "Thinking automático"), body: L10n.t("6 magnetic haptic tiers that scale up & cool down automatically.", "6 niveles con slider magnético háptico y cooldown."))
-                featureCard(icon: "hammer", color: DMTheme.accentOrangeLight, title: L10n.t("Files, PDFs & SwiftUI", "PDFs y SwiftUI"), body: L10n.t("Builds Xcode/SwiftUI apps, reports, and styled PDFs in 1 call.", "Crea proyectos Xcode/SwiftUI y PDFs en una sola llamada."))
-                featureCard(icon: "globe", color: DMTheme.accentBlue, title: L10n.t("Web & Classes", "Web y Clases"), body: L10n.t("Live web search with citations plus nested class folders.", "Búsqueda web con fuentes y carpetas de clases."))
-                featureCard(icon: "photo.on.rectangle.angled", color: DMTheme.accentOrange, title: L10n.t("Image Generation", "Generar imágenes"), body: L10n.t("On-demand local 4-bit MLX (0 MB idle) or OpenAI/Gemini APIs.", "4-bit MLX local (0 MB en reposo) o APIs OpenAI/Gemini."))
-                featureCard(icon: "lock.shield", color: DMTheme.success, title: L10n.t("Private & Clean", "Privado y limpio"), body: L10n.t("Shares Splash's model folder and closes every task on quit.", "Comparte modelos con Splash y cierra todo al salir."))
+            HStack {
+                Spacer()
+                Picker("", selection: Binding(
+                    get: { AppLanguage(rawValue: languageRaw) ?? .system },
+                    set: { languageRaw = $0.rawValue }
+                )) {
+                    ForEach(AppLanguage.allCases) { Text($0.name).tag($0) }
+                }
+                .labelsHidden()
+                .controlSize(.small)
+                .fixedSize()
+                .accessibilityLabel(L10n.t("Language", "Idioma"))
             }
-            .padding(.horizontal, 36)
-            .padding(.top, 24)
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+
+            DarkMatterLogoBadge(size: 60)
+                .shadow(color: DMTheme.accentOrange.opacity(0.35), radius: 18)
+                .scaleEffect(shown ? 1 : 0.7)
+                .rotationEffect(.degrees(shown ? 0 : -25))
+                .opacity(shown ? 1 : 0)
+                .animation(entrance(0), value: shown)
+
+            Group {
+                Text(L10n.t("Welcome to DarkMatter", "Bienvenido a DarkMatter"))
+                    .font(DMFont.bold(26))
+                    .foregroundStyle(DMTheme.textPrimary)
+                    .padding(.top, 12)
+
+                Text(L10n.t(
+                    "An agent that works on your Mac, with the Splash engine included.",
+                    "Un agente que trabaja en tu Mac, con el motor Splash incluido."
+                ))
+                .font(DMFont.regular(13.5))
+                .foregroundStyle(DMTheme.textSecondary)
+                .padding(.top, 4)
+            }
+            .opacity(shown ? 1 : 0)
+            .offset(y: shown ? 0 : 8)
+            .animation(entrance(1), value: shown)
+
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                ForEach(Array(Self.features.enumerated()), id: \.offset) { i, feature in
+                    FeatureCard(feature: feature)
+                        .opacity(shown ? 1 : 0)
+                        .offset(y: shown ? 0 : 14)
+                        .animation(entrance(2 + i), value: shown)
+                }
+            }
+            .padding(.horizontal, 28)
+            .padding(.top, 20)
 
             Spacer(minLength: 16)
 
@@ -109,26 +137,27 @@ struct FirstBootOnboardingView: View {
                 Button(L10n.t("Skip", "Omitir")) {
                     onFinish()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.motion)
                 .font(DMFont.medium(12.5))
                 .foregroundStyle(DMTheme.textMuted)
                 .padding(.trailing, 10)
 
                 Button(action: {
-                    withAnimation(.easeInOut(duration: 0.2)) { step = 1 }
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { step = 1 }
                 }) {
                     HStack(spacing: 6) {
                         Text(L10n.t("Download Models", "Descargar modelos"))
                             .font(DMFont.demi(13))
                         Image(systemName: "arrow.right")
                             .font(.system(size: 11, weight: .bold))
+                            .hoverMotion(.nudge(x: 3, y: 0))
                     }
-                    .foregroundStyle(.black.opacity(0.9))
+                    .foregroundStyle(.white)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 9)
                     .background(DMTheme.brandGradient, in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.motion)
             }
             .padding(.horizontal, 28)
             .padding(.vertical, 16)
@@ -145,8 +174,8 @@ struct FirstBootOnboardingView: View {
                         .font(DMFont.bold(20))
                         .foregroundStyle(DMTheme.textPrimary)
                     Text(L10n.t(
-                        "Detected \(hostGB) GB unified memory · Stored in Splash's shared folder.",
-                        "\(hostGB) GB de memoria unificada detectados · Se guardan en la carpeta de Splash."
+                        "Detected \(hostGB) GB unified memory · Downloads resume if they are cut off.",
+                        "\(hostGB) GB de memoria unificada detectados · Las descargas continúan si se cortan."
                     ))
                     .font(DMFont.regular(12))
                     .foregroundStyle(DMTheme.textMuted)
@@ -168,8 +197,8 @@ struct FirstBootOnboardingView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(DMTheme.warning)
                     Text(L10n.t(
-                        "Splash.app is not installed in /Applications yet. Install it first to run or download models.",
-                        "Splash.app aún no está en /Applications. Instálalo primero para descargar o correr modelos."
+                        "The Splash engine was not found. Install Splash.app to run or download models.",
+                        "No se encontró el motor Splash. Instala Splash.app para usar o descargar modelos."
                     ))
                     .font(DMFont.regular(11.5))
                     .foregroundStyle(DMTheme.textPrimary)
@@ -205,14 +234,15 @@ struct FirstBootOnboardingView: View {
             Rectangle().fill(DMTheme.divider).frame(height: 1)
 
             HStack {
-                Button(action: { withAnimation(.easeInOut(duration: 0.2)) { step = 0 } }) {
+                Button(action: { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { step = 0 } }) {
                     HStack(spacing: 5) {
                         Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold))
+                            .hoverMotion(.nudge(x: -3, y: 0))
                         Text(L10n.t("Back", "Atrás")).font(DMFont.medium(12.5))
                     }
                     .foregroundStyle(DMTheme.textSecondary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.motion)
 
                 Spacer()
 
@@ -229,12 +259,12 @@ struct FirstBootOnboardingView: View {
                 }) {
                     Text(L10n.t("Start with DarkMatter", "Comenzar con DarkMatter"))
                         .font(DMFont.demi(13))
-                        .foregroundStyle(.black.opacity(0.9))
+                        .foregroundStyle(.white)
                         .padding(.horizontal, 18)
                         .padding(.vertical, 9)
                         .background(DMTheme.brandGradient, in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.motion)
             }
             .padding(.horizontal, 28)
             .padding(.vertical, 16)
@@ -263,7 +293,7 @@ struct FirstBootOnboardingView: View {
                                 in: Capsule()
                             )
                     }
-                    Text("\(entry.about) · \(entry.modelId)")
+                    Text("\(entry.localizedAbout) · \(entry.modelId)")
                         .font(DMFont.regular(11))
                         .foregroundStyle(DMTheme.textMuted)
                         .lineLimit(1)
@@ -320,28 +350,81 @@ struct FirstBootOnboardingView: View {
         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(DMTheme.border))
     }
 
-    private func featureCard(icon: String, color: Color, title: String, body: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(color.opacity(0.14))
-                    .frame(width: 28, height: 28)
-                Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(color)
+    /// Each piece enters once, one after another. Nothing keeps moving afterwards, so it costs nothing at rest.
+    private func entrance(_ order: Int) -> Animation? {
+        reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.78).delay(Double(order) * 0.045)
+    }
+
+    fileprivate struct Feature {
+        let icon: String
+        let motion: HoverMotion
+        let color: Color
+        let title: String
+        let body: String
+    }
+
+    private static var features: [Feature] {
+        [
+            Feature(icon: "hammer", motion: .tilt, color: DMTheme.accentOrange,
+                    title: L10n.t("Works in your project", "Trabaja en tu proyecto"),
+                    body: L10n.t("Reads, writes and runs commands, and creates PDFs and SwiftUI apps.", "Lee, escribe y ejecuta comandos, y crea PDF y apps SwiftUI.")),
+            Feature(icon: "forward.end", motion: .nudge(x: 3, y: 0), color: DMTheme.accentBlue,
+                    title: L10n.t("Goes on by itself", "Sigue solo"),
+                    body: L10n.t("Auto-continue picks up tasks left half done. Turn it on in Settings.", "Autocontinuar retoma tareas a medias. Actívalo en Ajustes.")),
+            Feature(icon: "cloud", motion: .nudge(x: 0, y: -3), color: DMTheme.accentOrangeLight,
+                    title: L10n.t("Hybrid with Claude or Gemini", "Híbrido con Claude o Gemini"),
+                    body: L10n.t("The cloud plans and your Mac does the work. Optional, with your key.", "La nube planea y tu Mac trabaja. Opcional, con tu clave.")),
+            Feature(icon: "tablecells", motion: .grow, color: DMTheme.accentBlue,
+                    title: L10n.t("Clear results", "Resultados claros"),
+                    body: L10n.t("Status tables, options to go on and texts ready to copy.", "Tablas con estados, opciones para seguir y textos para copiar.")),
+            Feature(icon: "eye", motion: .grow, color: DMTheme.accentOrange,
+                    title: L10n.t("Sees and thinks", "Ve y razona"),
+                    body: L10n.t("Understands photos and PDFs, and adjusts how much it thinks.", "Entiende fotos y PDF, y ajusta cuánto piensa.")),
+            Feature(icon: "globe", motion: .spin, color: DMTheme.accentBlue,
+                    title: L10n.t("Web and classes", "Web y clases"),
+                    body: L10n.t("Searches with sources and studies your class materials.", "Busca con fuentes y estudia tus materiales de clase.")),
+            Feature(icon: "photo.on.rectangle.angled", motion: .tilt, color: DMTheme.accentOrangeLight,
+                    title: L10n.t("Creates images", "Crea imágenes"),
+                    body: L10n.t("On your Mac, or with OpenAI or Gemini.", "En tu Mac, o con OpenAI o Gemini.")),
+            Feature(icon: "arrow.down.circle", motion: .nudge(x: 0, y: 3), color: DMTheme.accentBlue,
+                    title: L10n.t("Downloads that resume", "Descargas que continúan"),
+                    body: L10n.t("If the connection drops, they go on from where they were.", "Si se corta la conexión, siguen donde quedaron.")),
+            Feature(icon: "lock.shield", motion: .grow, color: DMTheme.success,
+                    title: L10n.t("Private", "Privado"),
+                    body: L10n.t("In local mode your chats and files stay on this Mac.", "En modo local, tus chats y archivos se quedan en esta Mac."))
+        ]
+    }
+}
+
+private struct FeatureCard: View {
+    let feature: FirstBootOnboardingView.Feature
+    @State private var hovering = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Image(systemName: feature.icon)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(feature.color)
+                    .hoverMotion(feature.motion)
+                    .frame(width: 26, height: 26)
+                    .background(feature.color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Text(feature.title)
+                    .font(DMFont.demi(12.5))
+                    .foregroundStyle(DMTheme.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
-            Text(title)
-                .font(DMFont.demi(12.5))
-                .foregroundStyle(DMTheme.textPrimary)
-            Text(body)
+            Text(feature.body)
                 .font(DMFont.regular(11))
                 .foregroundStyle(DMTheme.textSecondary)
-                .lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(2, reservesSpace: true)
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(11)
+        .frame(maxWidth: .infinity, minHeight: 80, maxHeight: .infinity, alignment: .topLeading)
         .background(DMTheme.surface.opacity(0.56), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
+        .overlay(HoverBorder())
+        .environment(\.isButtonHovered, hovering)
+        .onHover { hovering = $0 }
     }
 }
