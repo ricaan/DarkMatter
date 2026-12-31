@@ -41,7 +41,7 @@ enum L10n {
 
     // Model menu
     static var activeModel: String { t("Active", "Activo") }
-    static var installedModels: String { t("Installed models (shared with Splash)", "Modelos instalados (compartidos con Splash)") }
+    static var installedModels: String { t("Installed models", "Installed models") }
     static var downloading: String { t("Downloading…", "Descargando…") }
     static var refreshModels: String { t("Refresh models", "Actualizar modelos") }
     static var engineSettings: String { t("Engine settings…", "Configuración del motor…") }
@@ -101,9 +101,9 @@ enum L10n {
     static var sharedStorage: String { t("Shared Splash Storage", "Almacenamiento compartido Splash") }
     static var modelsLabel: String { t("Models", "Modelos") }
     static var freeDisk: String { t("Free disk", "Disco libre") }
-    static var splashEndpoint: String { t("Splash Endpoint", "Endpoint de Splash") }
+    static var splashEndpoint: String { t("Endpoint", "Endpoint") }
     static var connect: String { t("Connect", "Conectar") }
-    static var engineLauncher: String { t("M4 16GB Engine Launcher", "Lanzador de motor M4 16GB") }
+    static var engineLauncher: String { t("Engine profile", "Engine profile") }
     static var stopEngine: String { t("Stop Engine", "Detener motor") }
     static var start: String { t("Start", "Iniciar") }
     static var incomplete: String { t("Incomplete", "Incompleto") }
@@ -132,7 +132,7 @@ enum L10n {
     static var changeBtn: String { t("Change", "Cambiar") }
 
     // Sidebar Workspace, Performance & Documents
-    static var workspaceSection: String { t("WORKSPACE", "WORKSPACES") }
+    static var workspaceSection: String { t("Workspace", "Workspace") }
     static var openFolder: String { t("Open folder…", "Abrir carpeta…") }
     static var revealInFinder: String { t("Reveal in Finder", "Mostrar en Finder") }
     static var removeFromList: String { t("Remove from list", "Quitar de la lista") }
@@ -163,7 +163,7 @@ enum L10n {
     static var itemsCount: String { t("items", "elementos") }
 
     // Classes (dedicated class folders + PPT/PDF/Word referencing)
-    static var classesSection: String { t("CLASSES", "CLASES") }
+    static var classesSection: String { t("Classes", "Clases") }
     static var newClass: String { t("New class…", "Nueva clase…") }
     static var createClass: String { t("Create class", "Crear clase") }
     static var classNameLabel: String { t("Class name", "Nombre de la clase") }
@@ -195,7 +195,7 @@ enum L10n {
     static var ctxDrive: String { t("Drive", "Drive") }
     static var ctxSetup: String { t("Set up", "Configurar") }
     static var driveLinked: String { t("Linked", "Conectado") }
-    static var splashUpdates: String { t("Splash Backend Updates", "Actualizaciones de Splash") }
+    static var splashUpdates: String { t("Splash engine", "Splash engine") }
     static var checkUpdates: String { t("Check now", "Buscar ahora") }
     static var installUpdate: String { t("Install Update", "Instalar actualización") }
     static var autoCheckUpdates: String { t("Auto-check on launch", "Buscar al iniciar") }

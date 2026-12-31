@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.2.1] - 2026-12-30
+### Changed
+- **Engine & Models settings**: Reordered sections (Splash engine, Gemini and hybrid mode, Installed models), removed duplicate Endpoint heading, and renamed `M4 16GB Engine Launcher` to `Engine profile`.
+- **Hybrid & Localization**: Displayed `Híbrido` as `Hybrid` in the Chat mode selector without altering the stored raw value.
+- **Controls & Layout**: Standardized `Picker` and API key field widths to `260 pt` and added `.lineLimit(1)` / `.fixedSize()` to `Save` and `Remove` buttons to prevent vertical clipping.
+- **Orchestrator & UI**: Included updates in `AgentStore.swift`, `GeminiCloudClient.swift`, `HybridOrchestrator.swift`, `Theme.swift`, `ThinkingLevelPopover.swift`, and `Resources/`.
+
 ## [v3.2.0] - 2026-12-30
 
 ### Añadido y mejorado

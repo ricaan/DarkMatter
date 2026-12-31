@@ -42,9 +42,7 @@ struct ContentView: View {
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             if store.showSettings {
-                // Full two-column ChatGPT macOS-style Settings (Screenshot 2)
                 SettingsWorkspaceView(store: store, engine: store.engine)
-                    .transition(.opacity)
             } else {
                 HStack(spacing: 0) {
                     ChatSidebarView(
@@ -86,7 +84,6 @@ struct ContentView: View {
                     }
                 }
                 .ignoresSafeArea(.container, edges: .top)
-                .transition(.opacity)
             }
 
             // Floating frosted context card (Screenshot 3) anchored above sidebar footer
@@ -217,6 +214,26 @@ private struct ChatSidebarView: View {
             .padding(.top, 38)
             .padding(.bottom, 12)
 
+            // Botón principal "+ New chat" debajo del logo
+            Button(action: {
+                store.sidebarSection = .chat
+                store.newChat()
+            }) {
+                HStack(spacing: 6) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(L10n.newChat)
+                        .font(DMFont.demi(13))
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 36)
+                .background(DMTheme.actionBlue, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 12)
+
             // Quick navigation rows (Performance & Documents history, matching reference screenshot)
             VStack(spacing: 2) {
                 SidebarNavRow(
@@ -248,9 +265,8 @@ private struct ChatSidebarView: View {
                 }) {
                     HStack(spacing: 6) {
                         Text(L10n.classesSection)
-                            .font(DMFont.demi(10))
-                            .tracking(0.8)
-                            .foregroundStyle(DMTheme.textMuted)
+                            .font(DMFont.demi(12))
+                            .foregroundStyle(Color(hex: 0x9A9AA6))
                         Spacer()
                         Image(systemName: classesExpanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 9, weight: .semibold))
@@ -451,35 +467,13 @@ private struct ChatSidebarView: View {
             .padding(.horizontal, 8)
             .padding(.bottom, 12)
 
-            // New Chat row (clean flat style without box outline)
-            Button(action: {
-                store.sidebarSection = .chat
-                store.newChat()
-            }) {
-                HStack(spacing: 8) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(DMTheme.accentOrangeLight)
-                    Text(L10n.newChat)
-                        .font(DMFont.medium(12.5))
-                        .foregroundStyle(DMTheme.textPrimary)
-                    Spacer()
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6.5)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 8)
-            .padding(.bottom, 12)
+
 
             // Recents header
             HStack {
                 Text(L10n.recents)
-                    .font(DMFont.demi(10))
-                    .textCase(.uppercase)
-                    .tracking(0.8)
-                    .foregroundStyle(DMTheme.textMuted)
+                    .font(DMFont.demi(12))
+                    .foregroundStyle(Color(hex: 0x9A9AA6))
                 Spacer()
             }
             .padding(.horizontal, 18)
@@ -502,7 +496,7 @@ private struct ChatSidebarView: View {
                             let isConvQueued = coordinator.isQueued(conv.id)
                             let hasConvApproval = coordinator.hasPendingApproval(conv.id)
                             HStack(spacing: 8) {
-                                Text(conv.title)
+                                Text(conv.title.replacingOccurrences(of: "**", with: ""))
                                     .font(isActive ? DMFont.medium(12.5) : DMFont.regular(12.5))
                                     .foregroundStyle(isActive ? DMTheme.textPrimary : DMTheme.textSecondary)
                                     .lineLimit(1)
@@ -539,8 +533,10 @@ private struct ChatSidebarView: View {
                                 store.loadConversation(conv.id)
                             }
                             .contextMenu {
-                                Button(L10n.deleteChat, role: .destructive) {
+                                Button(role: .destructive) {
                                     store.deleteConversation(conv.id)
+                                } label: {
+                                    Label(L10n.deleteChat, systemImage: "trash")
                                 }
                             }
                         }
@@ -649,11 +645,8 @@ private struct SidebarNavRow: View {
                 Spacer(minLength: 4)
                 if let badgeText {
                     Text(badgeText)
-                        .font(DMFont.mono(10.5, weight: isActive ? .semibold : .regular))
-                        .foregroundStyle(isActive ? DMTheme.textPrimary : DMTheme.textMuted)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(DMTheme.overlayTint, in: Capsule())
+                        .font(DMFont.regular(12))
+                        .foregroundStyle(Color(hex: 0x9A9AA6))
                 }
             }
             .padding(.horizontal, 10)
@@ -955,6 +948,9 @@ private struct ChatMainView: View {
                         }
                         .help(L10n.addContext)
 
+                        // Switch compacto Local <-> Orchestrator
+                        LocalOrchestratorSwitch()
+
                         // Compact model picker inside the chat bubble
                         Menu {
                             if !engine.liveModels.isEmpty {
@@ -1027,9 +1023,9 @@ private struct ChatMainView: View {
                             showThinkingPopover.toggle()
                         }) {
                             HStack(spacing: 4) {
-                                Image(systemName: store.reasoningLevel.symbol)
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(store.reasoningLevel == .off ? DMTheme.accentBlue : DMTheme.accentOrangeLight)
+                                Image(systemName: "brain")
+                                    .font(.system(size: 18, weight: .regular))
+                                    .foregroundStyle(DMTheme.thinkingOrange)
                                 if store.autoThinking {
                                     Circle()
                                         .fill(DMTheme.accentBlue)
@@ -1178,17 +1174,16 @@ private struct ChatMainView: View {
                             .buttonStyle(.plain)
                         } else {
                             let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.attachedFiles.isEmpty
-                            ChatProviderModePill()
-                    Button(action: send) {
+                            Button(action: send) {
                                 Image(systemName: "arrow.up")
-                                    .font(.system(size: 12.5, weight: .bold))
-                                    .foregroundStyle(Color.black.opacity(0.92))
-                                    .frame(width: 28, height: 28)
-                                    .background(DMTheme.brandGradient, in: Circle())
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundStyle(empty ? Color(hex: 0xB4B4C0) : Color(hex: 0x0B0B10))
+                                    .frame(width: 38, height: 38)
+                                    .background(empty ? Color(hex: 0x2F2F3A) : Color(hex: 0xF2F2F5), in: Circle())
                             }
                             .buttonStyle(.plain)
                             .disabled(empty)
-                            .opacity(empty ? 0.35 : 1)
+                            .accessibilityLabel("Send message")
                         }
                     }
                 }
@@ -1679,54 +1674,76 @@ private struct MinimalWelcomeView: View {
             (L10n.starterPlan, L10n.starterPlanPrompt)
         ]
 
-        VStack(spacing: 16) {
-            DarkMatterLogoBadge(size: 54)
-                .shadow(color: DMTheme.accentOrange.opacity(0.26), radius: 22)
+        let activeFolderName = store.workspaceURL.lastPathComponent
+        let activeModelName = L10n.compactModelName(store.selectedModel)
 
-            Text(L10n.welcomeTitle)
-                .font(DMFont.medium(28))
-                .foregroundStyle(DMTheme.textPrimary)
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(L10n.welcomeTitle)
+                    .font(DMFont.bold(34))
+                    .foregroundStyle(DMTheme.textPrimary)
 
-            // Minimalist dynamic capability icons matching the active/selected model
-            HStack(spacing: 14) {
-                capabilityIcon("brain", label: L10n.t("Reasoning", "Razonamiento"), active: supportsReasoning, color: DMTheme.accentOrange)
-                capabilityIcon("eye", label: L10n.t("Vision", "Visión"), active: supportsVision, color: DMTheme.accentBlue)
-                capabilityIcon("globe", label: L10n.t("Web", "Web"), active: store.enableWeb, color: DMTheme.accentBlue)
-                capabilityIcon("doc.text", label: L10n.t("Files & PDF", "Archivos y PDF"), active: store.enableFiles, color: DMTheme.accentOrangeLight)
-                capabilityIcon("terminal", label: L10n.t("Shell", "Shell"), active: store.enableShell, color: DMTheme.success)
-                if let ctx = contextBadge {
-                    HStack(spacing: 4) {
-                        Image(systemName: "text.alignleft")
-                            .font(.system(size: 10.5))
-                        Text(ctx)
-                            .font(DMFont.mono(10.5, weight: .medium))
-                    }
-                    .foregroundStyle(DMTheme.textMuted)
-                    .help(L10n.t("Context window: \(ctx) tokens", "Ventana de contexto: \(ctx) tokens"))
-                }
+                Text("Reasoning, vision, web, files and PDF, and shell, running on \(activeModelName).")
+                    .font(DMFont.regular(13.5))
+                    .foregroundStyle(Color(hex: 0x9A9AA6))
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
-            .background(DMTheme.surface.opacity(0.7), in: Capsule())
-            .overlay(Capsule().strokeBorder(DMTheme.border))
 
-            HStack(spacing: 8) {
-                ForEach(starters, id: \.0) { item in
-                    Button(action: { onSelect(item.1) }) {
-                        Text(item.0)
-                            .font(DMFont.medium(12.5))
-                            .foregroundStyle(DMTheme.textSecondary)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(DMTheme.surface, in: Capsule())
-                            .overlay(Capsule().strokeBorder(DMTheme.border))
-                    }
-                    .buttonStyle(.plain)
-                }
+            HStack(spacing: 10) {
+                welcomeCard(
+                    icon: "folder",
+                    title: "Explore files",
+                    subtitle: "Look through \(activeFolderName)",
+                    action: { onSelect(L10n.starterExplorePrompt) }
+                )
+                welcomeCard(
+                    icon: "globe",
+                    title: "Search the web",
+                    subtitle: "Find current information",
+                    action: { onSelect(L10n.starterWebPrompt) }
+                )
+                welcomeCard(
+                    icon: "doc.badge.plus",
+                    title: "Create a file",
+                    subtitle: "Draft a document or script",
+                    action: { onSelect(L10n.starterFilePrompt) }
+                )
+                welcomeCard(
+                    icon: "list.bullet.rectangle",
+                    title: "Plan a project",
+                    subtitle: "Break work into steps",
+                    action: { onSelect(L10n.starterPlanPrompt) }
+                )
             }
-            .padding(.top, 4)
         }
+        .frame(maxWidth: 800, alignment: .leading)
         .padding(.horizontal, 24)
+    }
+
+    private func welcomeCard(icon: String, title: String, subtitle: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(DMTheme.iconBlue)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(DMFont.demi(13.5))
+                        .foregroundStyle(DMTheme.textPrimary)
+                    Text(subtitle)
+                        .font(DMFont.regular(12))
+                        .foregroundStyle(Color(hex: 0x9A9AA6))
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color(hex: 0x34343F), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     private func capabilityIcon(_ symbol: String, label: String, active: Bool, color: Color) -> some View {
@@ -1948,7 +1965,7 @@ private struct CompactPlanCard: View {
                     HStack(spacing: 8) {
                         if isRunning {
                             AnimatedFourDotSpinner()
-                                .frame(width: 13, height: 13)
+                                .frame(width: 14, height: 14)
                         } else {
                             Image(systemName: "checklist")
                                 .font(.system(size: 11))
@@ -3073,13 +3090,10 @@ private struct SettingsWorkspaceView: View {
     }
 
     private var engineSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            settingsSectionHeading(L10n.splashUpdates)
-
-            GeminiCloudSettingsCard().padding(.bottom, 16)
+        VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 0) {
+                settingsSectionHeading(L10n.splashUpdates)
                 SplashUpdatesSettingsBlock(updater: store.splashUpdater, engine: engine)
-
-            settingsSectionHeading(L10n.splashEndpoint)
 
             settingsRow(
                 title: L10n.splashEndpoint,
@@ -3112,7 +3126,7 @@ private struct SettingsWorkspaceView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 285)
+                .frame(width: 260)
                 .onChange(of: store.selectedPreset) { _, _ in
                     store.saveConfig()
                 }
@@ -3124,6 +3138,11 @@ private struct SettingsWorkspaceView: View {
                     .foregroundStyle(DMTheme.danger)
                     .padding(.top, 10)
             }
+
+            }
+            .padding(0)
+
+            GeminiCloudSettingsCard()
 
             HStack(spacing: 8) {
                 settingsSectionHeading(L10n.installedModels)
@@ -3979,218 +3998,318 @@ private struct SplashUpdatesSettingsBlock: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // Row 1: Splash.app version & status + Check now
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text("Splash.app")
-                            .font(DMFont.medium(13.5))
-                            .foregroundStyle(DMTheme.textPrimary)
-                        TagPill(text: "v\(updater.installedVersion)", color: updater.updateAvailable ? DMTheme.accentOrange : DMTheme.success)
-                        if updater.updateAvailable, let latest = updater.latestRelease {
-                            TagPill(text: "→ v\(latest.version)", color: DMTheme.accentBlue)
-                        }
-                    }
-                    Text(updater.isInstalling ? updater.progressText : (updater.lastError ?? (updater.statusMessage.isEmpty ? "github.com/incoai/splash" : updater.statusMessage)))
-                        .font(DMFont.regular(12))
-                        .foregroundStyle(updater.lastError != nil ? DMTheme.danger : DMTheme.textMuted)
+                    Text("Splash.app \(updater.installedVersion)")
+                        .font(DMFont.medium(13.5))
+                        .foregroundStyle(Color(hex: 0xF2F2F5))
+                    Text(updater.isInstalling
+                         ? updater.progressText
+                         : (updater.lastError ?? (updater.statusMessage.isEmpty ? "Up to date" : updater.statusMessage)))
+                        .font(DMFont.regular(13))
+                        .foregroundStyle(updater.lastError != nil ? Color(hex: 0xFF6B6B) : Color(hex: 0x9A9AA6))
                 }
                 Spacer()
                 if updater.isChecking || updater.isInstalling {
                     ProgressView().controlSize(.small)
                 } else {
-                    Button(L10n.checkUpdates) {
-                        Task { await updater.checkForUpdates(silent: false) }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-
-                    if updater.updateAvailable {
-                        Button(L10n.installUpdate) {
-                            Task { await updater.installLatestUpdate { engine.stopEngine() } }
+                    HStack(spacing: 8) {
+                        Button("Check now") {
+                            Task { await updater.checkForUpdates(silent: false) }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(DMTheme.accentOrange)
-                        .controlSize(.small)
+                        .buttonStyle(.plain)
+                        .font(DMFont.demi(12.5))
+                        .foregroundStyle(Color(hex: 0xF2F2F5))
+                        .padding(.horizontal, 14)
+                        .frame(height: 32)
+                        .background(Color(hex: 0x2F2F3A), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                        if updater.updateAvailable {
+                            Button("Install update") {
+                                Task { await updater.installLatestUpdate { engine.stopEngine() } }
+                            }
+                            .buttonStyle(.plain)
+                            .font(DMFont.demi(12.5))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .frame(height: 32)
+                            .background(Color(hex: 0x3D63E0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
                     }
                 }
             }
-            .padding(.vertical, 14)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 56)
 
             if updater.isInstalling {
                 ProgressView(value: updater.progressFraction)
-                    .tint(DMTheme.accentOrange)
-                    .padding(.bottom, 10)
+                    .tint(Color(hex: 0x3D63E0))
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
             }
 
-            Rectangle().fill(DMTheme.divider).frame(height: 1)
+            Rectangle()
+                .fill(Color(hex: 0x2A2A33))
+                .frame(height: 1)
 
-            HStack {
-                Text(L10n.autoCheckUpdates)
-                    .font(DMFont.regular(12.5))
-                    .foregroundStyle(DMTheme.textPrimary)
+            // Row 2: Auto-check on launch
+            HStack(spacing: 16) {
+                Text("Auto-check on launch")
+                    .font(DMFont.medium(13.5))
+                    .foregroundStyle(Color(hex: 0xF2F2F5))
                 Spacer()
-                Toggle("", isOn: $updater.autoCheck).labelsHidden().toggleStyle(.switch).tint(DMTheme.accentBlue)
+                Toggle("", isOn: $updater.autoCheck)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(Color(hex: 0x3D63E0))
+                    .accessibilityLabel("Auto-check on launch")
             }
-            .padding(.vertical, 10)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 56)
 
-            Rectangle().fill(DMTheme.divider).frame(height: 1)
+            Rectangle()
+                .fill(Color(hex: 0x2A2A33))
+                .frame(height: 1)
 
-            HStack {
-                Text(L10n.autoInstallUpdates)
-                    .font(DMFont.regular(12.5))
-                    .foregroundStyle(DMTheme.textPrimary)
+            // Row 3: Auto-install updates
+            HStack(spacing: 16) {
+                Text("Auto-install updates")
+                    .font(DMFont.medium(13.5))
+                    .foregroundStyle(Color(hex: 0xF2F2F5))
                 Spacer()
-                Toggle("", isOn: $updater.autoInstall).labelsHidden().toggleStyle(.switch).tint(DMTheme.accentOrange)
+                Toggle("", isOn: $updater.autoInstall)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(Color(hex: 0x3D63E0))
+                    .accessibilityLabel("Auto-install updates")
             }
-            .padding(.vertical, 10)
-
-            Rectangle().fill(DMTheme.divider).frame(height: 1)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 56)
         }
     }
 }
-
 
 private struct GeminiCloudSettingsCard: View {
     @AppStorage(ChatProviderMode.defaultsKey) private var modeRaw: String = ChatProviderMode.local.rawValue
     @State private var apiKeyDraft: String = ""
     @State private var modelName: String = GeminiCloudClient.selectedModel
     @State private var hasKey: Bool = GeminiCloudClient.hasAPIKey
-    @State private var savedBanner: String = ""
-
-    @State private var hasSavedKey: Bool = GeminiCloudClient.hasAPIKey
+    @State private var showRemoveConfirm: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: hasSavedKey ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(hasSavedKey ? .green : .orange)
-                Text(hasSavedKey ? "Clave API de Gemini guardada" : "No hay clave API de Gemini guardada")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(hasSavedKey ? .green : .orange)
-                Spacer()
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill((hasSavedKey ? Color.green : Color.orange).opacity(0.12))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke((hasSavedKey ? Color.green : Color.orange).opacity(0.35), lineWidth: 1)
-            )
+            Text("Gemini and hybrid mode")
+                .font(DMFont.demi(15))
+                .foregroundStyle(Color(hex: 0xF2F2F5))
 
-            HStack {
-                Text("Gemini Cloud & Modo Híbrido")
-                    .font(DMFont.medium(13))
-                    .foregroundStyle(DMTheme.textPrimary)
-                Spacer()
-                Text(hasKey ? "API Key guardada" : "Sin API Key")
-                    .font(DMFont.medium(11))
-                    .foregroundStyle(hasKey ? .green : DMTheme.textMuted)
-            }
-
-            Picker("Modo de chat", selection: $modeRaw) {
-                ForEach(ChatProviderMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode.rawValue)
+            VStack(spacing: 0) {
+                // Row 1: Chat mode
+                HStack(spacing: 16) {
+                    Text("Chat mode")
+                        .font(DMFont.medium(13.5))
+                        .foregroundStyle(Color(hex: 0xF2F2F5))
+                    Spacer()
+                    Picker("", selection: $modeRaw) {
+                        ForEach(ChatProviderMode.allCases) { mode in
+                            Text(mode.displayName == "Híbrido" ? "Hybrid" : mode.displayName).tag(mode.rawValue)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 260, alignment: .trailing)
                 }
-            }
-            .pickerStyle(.menu)
-            .frame(maxWidth: 280, alignment: .leading)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 56)
 
-            HStack(spacing: 8) {
-                SecureField("Pega tu Gemini API Key (se guarda en Keychain)", text: $apiKeyDraft)
-                    .textFieldStyle(.roundedBorder)
-                Button("Guardar") {
-                    if GeminiCloudClient.saveAPIKey(apiKeyDraft) {
-                        hasSavedKey = GeminiCloudClient.hasAPIKey
-                        hasKey = true
-                        apiKeyDraft = ""
-                        savedBanner = "Guardada en Keychain"
+                Rectangle()
+                    .fill(Color(hex: 0x2A2A33))
+                    .frame(height: 1)
+
+                // Row 2: Gemini model
+                HStack(spacing: 16) {
+                    Text("Gemini model")
+                        .font(DMFont.medium(13.5))
+                        .foregroundStyle(Color(hex: 0xF2F2F5))
+                    Spacer()
+                    Picker("", selection: $modelName) {
+                        ForEach(GeminiCloudClient.availableModels, id: \.self) { model in
+                            Text(model).tag(model)
+                        }
+                        if !GeminiCloudClient.availableModels.contains(modelName), !modelName.isEmpty {
+                            Text(modelName).tag(modelName)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 260, alignment: .trailing)
+                    .onChange(of: modelName) { _, newValue in
+                        GeminiCloudClient.selectedModel = newValue
                     }
                 }
-                if hasKey {
-                    Button("Borrar", role: .destructive) {
-                        GeminiCloudClient.deleteAPIKey()
-                    hasSavedKey = GeminiCloudClient.hasAPIKey
-                        hasKey = false
-                        savedBanner = "Eliminada"
+                .padding(.horizontal, 16)
+                .frame(minHeight: 56)
+
+                Rectangle()
+                    .fill(Color(hex: 0x2A2A33))
+                    .frame(height: 1)
+
+                // Row 3: API key
+                HStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("API key")
+                            .font(DMFont.medium(13.5))
+                            .foregroundStyle(Color(hex: 0xF2F2F5))
+                        if hasKey {
+                            Text("✓ Saved in Keychain")
+                                .font(DMFont.regular(12.5))
+                                .foregroundStyle(Color(hex: 0x5FD38A))
+                        }
                     }
-                }
-            }
 
-            HStack(spacing: 8) {
-                Text("Modelo:")
-                    .font(DMFont.regular(12))
-                    .foregroundStyle(DMTheme.textSecondary)
-                Picker("", selection: $modelName) {
-                    ForEach(GeminiCloudClient.availableModels, id: \.self) { model in
-                        Text(model).tag(model)
-                    }
-                    if !GeminiCloudClient.availableModels.contains(modelName), !modelName.isEmpty {
-                        Text(modelName).tag(modelName)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(maxWidth: 240, alignment: .leading)
-                .onChange(of: modelName) { _, newValue in
-                    GeminiCloudClient.selectedModel = newValue
-                }
-                if !savedBanner.isEmpty {
-                    Text(savedBanner)
-                        .font(DMFont.regular(11))
-                        .foregroundStyle(DMTheme.textMuted)
-                }
-            }
-        }
-        .padding(12)
-        .background(DMTheme.overlayTint, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DMTheme.border))
-    }
-}
+                    Spacer()
 
+                    HStack(spacing: 8) {
+                        SecureField(
+                            hasKey ? "Paste a new key to replace it" : "Paste your Gemini API key",
+                            text: $apiKeyDraft
+                        )
+                        .textFieldStyle(.plain)
+                        .font(DMFont.regular(13))
+                        .foregroundStyle(Color(hex: 0xF2F2F5))
+                        .padding(.horizontal, 10)
+                        .frame(width: 260, height: 32)
+                        .background(Color(hex: 0x0B0B10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(Color(hex: 0x34343F), lineWidth: 1)
+                        )
 
-private struct ChatProviderModePill: View {
-    @AppStorage(ChatProviderMode.defaultsKey) private var modeRaw: String = ChatProviderMode.local.rawValue
+                        Button("Save") {
+                            if GeminiCloudClient.saveAPIKey(apiKeyDraft) {
+                                hasKey = GeminiCloudClient.hasAPIKey
+                                apiKeyDraft = ""
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .font(DMFont.demi(12.5))
+                        .foregroundStyle(Color(hex: 0xF2F2F5))
+                        .padding(.horizontal, 14)
+                        .frame(height: 32)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .background(Color(hex: 0x2F2F3A), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .disabled(apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-    var body: some View {
-        HStack(spacing: 6) {
-            Menu {
-                ForEach(ChatProviderMode.allCases) { mode in
-                    Button {
-                        modeRaw = mode.rawValue
-                    } label: {
-                        HStack {
-                            Text(mode.displayName)
-                            if modeRaw == mode.rawValue {
-                                Image(systemName: "checkmark")
+                        if hasKey {
+                            Button("Remove") {
+                                showRemoveConfirm = true
+                            }
+                            .buttonStyle(.plain)
+                            .font(DMFont.demi(12.5))
+                            .foregroundStyle(Color(hex: 0xFF6B6B))
+                            .lineLimit(1)
+                            .fixedSize()
+                            .padding(.horizontal, 12)
+                            .frame(height: 32)
+                            .background(Color(hex: 0x2F2F3A), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .confirmationDialog(
+                                "Remove Gemini API key?",
+                                isPresented: $showRemoveConfirm,
+                                titleVisibility: .visible
+                            ) {
+                                Button("Remove key", role: .destructive) {
+                                    GeminiCloudClient.deleteAPIKey()
+                                    hasKey = GeminiCloudClient.hasAPIKey
+                                    apiKeyDraft = ""
+                                }
+                                Button("Cancel", role: .cancel) {}
+                            } message: {
+                                Text("This will delete your saved Gemini API key from macOS Keychain.")
                             }
                         }
                     }
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: modeRaw == ChatProviderMode.local.rawValue ? "desktopcomputer" : (modeRaw == ChatProviderMode.geminiDirect.rawValue ? "sparkles" : "arrow.triangle.branch"))
-                        .font(.system(size: 10.5))
-                    Text(ChatProviderMode(rawValue: modeRaw)?.displayName ?? "Local (Splash)")
-                        .font(DMFont.medium(11))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8.5, weight: .semibold))
+                .padding(.horizontal, 16)
+                .frame(minHeight: 62)
+            }
+            .background(Color(hex: 0x18181F), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color(hex: 0x34343F), lineWidth: 1)
+            )
+        }
+    }
+}
+
+private enum OrchestratorIcon {
+    static func makeImage(size: CGFloat = 32) -> NSImage {
+        let candidates = [
+            Bundle.main.url(forResource: "dm-icon", withExtension: "png"),
+            URL(fileURLWithPath: NSHomeDirectory())
+                .appendingPathComponent("Desktop/Coding projects/DarkMatter/DarkMatterApp/Sources/DarkMatter/Resources/dm-icon.png"),
+            URL(fileURLWithPath: NSHomeDirectory())
+                .appendingPathComponent("Desktop/Coding projects/DarkMatter/DarkMatterApp/Sources/DarkMatter/Resources/orchestrator_icon.png")
+        ]
+        for url in candidates.compactMap({ $0 }) {
+            if let img = NSImage(contentsOf: url) {
+                img.size = NSSize(width: size, height: size)
+                img.isTemplate = false
+                return img
+            }
+        }
+        return NSImage(systemSymbolName: "sparkles", accessibilityDescription: "DarkMatter") ?? NSImage()
+    }
+}
+
+private struct LocalOrchestratorSwitch: View {
+    @AppStorage(ChatProviderMode.defaultsKey) private var modeRaw: String = ChatProviderMode.local.rawValue
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isHybrid: Bool {
+        modeRaw == ChatProviderMode.hybrid.rawValue
+    }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            // Modo computadora (Local / Splash)
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                    modeRaw = ChatProviderMode.local.rawValue
                 }
-                .foregroundStyle(DMTheme.textSecondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3.5)
-                .background(DMTheme.overlayTint, in: Capsule())
-                .overlay(Capsule().strokeBorder(DMTheme.border, lineWidth: 0.75))
+            } label: {
+                Image(systemName: "display")
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(!isHybrid ? Color.white : DMTheme.textPrimary.opacity(0.45))
+                    .frame(width: 38, height: 38)
+                    .background(!isHybrid ? DMTheme.actionBlue : Color.clear, in: Circle())
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-        }
-        .onChange(of: modeRaw) { _, newValue in
-            if newValue == ChatProviderMode.geminiDirect.rawValue {
-                NotificationCenter.default.post(name: NSNotification.Name("dm.stopLocalAgent"), object: nil)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Local computer mode")
+            .help("Modo Local (Splash)")
+
+            // Modo DarkMatter (Orchestrator / Híbrido)
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                    modeRaw = ChatProviderMode.hybrid.rawValue
+                }
+            } label: {
+                Image(nsImage: OrchestratorIcon.makeImage(size: 32))
+                    .renderingMode(.original)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 32, height: 32)
+                    .opacity(isHybrid ? 1.0 : 0.45)
+                    .frame(width: 38, height: 38)
+                    .background(isHybrid ? DMTheme.actionBlue : Color.clear, in: Circle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("DarkMatter orchestrator mode")
+            .help("Modo DarkMatter (Orchestrator)")
         }
+        .padding(3)
+        .background(DMTheme.canvas, in: Capsule())
+        .overlay(Capsule().strokeBorder(DMTheme.border, lineWidth: 1))
     }
 }

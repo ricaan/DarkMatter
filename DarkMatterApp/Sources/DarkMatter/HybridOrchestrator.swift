@@ -1,0 +1,119 @@
+import Foundation
+
+struct HybridPlan: Codable {
+    let summaryForUser: String
+    let steps: [HybridStep]
+}
+
+struct HybridStep: Codable {
+    let step: Int
+    let objective: String
+    let allowedTools: [String]
+    let contextSummary: String
+    let doneCriteria: String
+}
+
+enum HybridOrchestratorError: Error {
+    case invalidURL
+    case badResponse(Int, String)
+    case emptyPlan
+}
+
+final class HybridOrchestrator {
+    private let model: String
+    private let session: URLSession
+
+    init(model: String = "gemini-2.5-flash-lite", session: URLSession = .shared) {
+        self.model = model
+        self.session = session
+    }
+
+    func plan(
+        userMessage: String,
+        history: String,
+        apiKey: String
+    ) async throws -> HybridPlan {
+        let urlString = "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(apiKey)"
+        guard let url = URL(string: urlString) else {
+            throw HybridOrchestratorError.invalidURL
+        }
+
+        let systemPrompt = """
+        Eres el orquestador en la nube de DarkMatter.
+        Tu trabajo es leer el historial largo y la petición del usuario, y dividirla en pasos mínimos y precisos para un agente local (Qwen 3.5 9B) que tiene contexto limitado.
+        Cada paso debe ser autocontenido (<150 palabras) para que el agente local solo ejecute tool calls o escriba código sin confundirse.
+        """
+
+        let body: [String: Any] = [
+            "system_instruction": [
+                "parts": [["text": systemPrompt]]
+            ],
+            "contents": [
+                [
+                    "role": "user",
+                    "parts": [
+                        ["text": "HISTORIAL RECIENTE:\n\(history)\n\nPETICIÓN ACTUAL:\n\(userMessage)"]
+                    ]
+                ]
+            ],
+            "generationConfig": [
+                "temperature": 0.2,
+                "responseMimeType": "application/json",
+                "responseSchema": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "summaryForUser": ["type": "STRING"],
+                        "steps": [
+                            "type": "ARRAY",
+                            "items": [
+                                "type": "OBJECT",
+                                "properties": [
+                                    "step": ["type": "INTEGER"],
+                                    "objective": ["type": "STRING"],
+                                    "allowedTools": [
+                                        "type": "ARRAY",
+                                        "items": ["type": "STRING"]
+                                    ],
+                                    "contextSummary": ["type": "STRING"],
+                                    "doneCriteria": ["type": "STRING"]
+                                ],
+                                "required": ["step", "objective", "allowedTools", "contextSummary", "doneCriteria"]
+                            ]
+                        ]
+                    ],
+                    "required": ["summaryForUser", "steps"]
+                ]
+            ]
+        ]
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await session.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let msg = String(data: data, encoding: .utf8) ?? "Unknown error"
+            throw HybridOrchestratorError.badResponse(http.statusCode, msg)
+        }
+
+        struct GeminiResponse: Codable {
+            struct Candidate: Codable {
+                struct Content: Codable {
+                    struct Part: Codable { let text: String? }
+                    let parts: [Part]
+                }
+                let content: Content
+            }
+            let candidates: [Candidate]
+        }
+
+        let decoded = try JSONDecoder().decode(GeminiResponse.self, from: data)
+        guard let jsonText = decoded.candidates.first?.content.parts.first?.text,
+              let jsonData = jsonText.data(using: .utf8) else {
+            throw HybridOrchestratorError.emptyPlan
+        }
+
+        return try JSONDecoder().decode(HybridPlan.self, from: jsonData)
+    }
+}

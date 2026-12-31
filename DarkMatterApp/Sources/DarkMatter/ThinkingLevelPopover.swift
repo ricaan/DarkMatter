@@ -1,12 +1,12 @@
 import AppKit
 import SwiftUI
 
-/// Compact magnetic-detent Thinking Level popover with Force Touch trackpad haptic feedback
-/// and live dynamic scaling of reasoning effort, thinking token budget, output cap, and context window.
+/// Popover de Thinking effort rediseñado con valores reales del motor.
 struct ThinkingLevelPopoverView: View {
     @ObservedObject var store: AgentStore
     @ObservedObject var engine: EngineManager
     let dismiss: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var level: ReasoningLevel { store.reasoningLevel }
 
@@ -30,59 +30,52 @@ struct ThinkingLevelPopoverView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            // Header
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 16) {
+            // Encabezado
+            HStack(spacing: 12) {
                 ZStack {
                     Circle()
-                        .fill(accentColor.opacity(0.16))
-                        .frame(width: 26, height: 26)
-                    Image(systemName: level.symbol)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(accentColor)
+                        .fill(DMTheme.thinkingOrangeBg)
+                        .frame(width: 46, height: 46)
+                    Image(systemName: "brain")
+                        .font(.system(size: 24, weight: .regular))
+                        .foregroundStyle(DMTheme.thinkingOrange)
                 }
-                VStack(alignment: .leading, spacing: 1) {
+
+                VStack(alignment: .leading, spacing: 2) {
                     Text(L10n.effortTitle)
-                        .font(DMFont.demi(12.5))
+                        .font(DMFont.bold(18))
                         .foregroundStyle(DMTheme.textPrimary)
                     Text(tierDescription)
-                        .font(DMFont.regular(10.5))
+                        .font(DMFont.regular(13))
                         .foregroundStyle(DMTheme.textMuted)
+                        .lineLimit(1)
                 }
-                Spacer()
+
+                Spacer(minLength: 8)
+
+                // Botón Auto (sólido naranja cuando está activo, sin destello ni degradado)
                 Button(action: {
                     NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-                    store.toggleAutoThinking(!store.autoThinking)
-                }) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 9.5, weight: .semibold))
-                        Text("Auto")
-                            .font(DMFont.demi(10.5))
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                        store.toggleAutoThinking(!store.autoThinking)
                     }
-                    .foregroundStyle(store.autoThinking ? .white : DMTheme.textSecondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(
-                        store.autoThinking ? AnyShapeStyle(DMTheme.brandGradient) : AnyShapeStyle(DMTheme.overlayTint),
-                        in: Capsule()
-                    )
-                    .overlay(
-                        Capsule().strokeBorder(store.autoThinking ? Color.clear : DMTheme.borderStrong, lineWidth: 1)
-                    )
+                }) {
+                    Text("Auto")
+                        .font(DMFont.demi(13))
+                        .foregroundStyle(store.autoThinking ? DMTheme.thinkingInk : DMTheme.textMuted)
+                        .padding(.horizontal, 14)
+                        .frame(height: 32)
+                        .background(
+                            store.autoThinking ? DMTheme.thinkingOrange : DMTheme.elevated,
+                            in: Capsule()
+                        )
                 }
                 .buttonStyle(.plain)
-                .help(L10n.t("Automatically scale level up/down per task and cool down after finishing", "Ajusta el nivel automáticamente según la tarea y vuelve a bajar al terminar"))
-
-                Text(L10n.effortLabel(level))
-                    .font(DMFont.demi(11.5))
-                    .foregroundStyle(accentColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(accentColor.opacity(0.14), in: Capsule())
+                .help(L10n.t("Automatically scale level up/down per task", "Ajusta el nivel automáticamente según la tarea"))
             }
 
-            // Magnetic haptic snap slider
+            // Slider de 6 pasos (Off, Min, Low, Med, High, Max)
             MagneticLevelSlider(selection: Binding(
                 get: { store.reasoningLevel },
                 set: { newLevel in
@@ -90,23 +83,7 @@ struct ThinkingLevelPopoverView: View {
                 }
             ))
 
-            if store.autoThinking && !store.lastAutoReason.isEmpty {
-                HStack(spacing: 5) {
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(DMTheme.accentBlue)
-                    Text(store.lastAutoReason)
-                        .font(DMFont.regular(10.5))
-                        .foregroundStyle(DMTheme.textSecondary)
-                        .lineLimit(1)
-                    Spacer()
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4.5)
-                .background(DMTheme.accentBlue.opacity(0.09), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-
-            // Dynamic parameter readout grid
+            // Cuadrícula 2 x 2 con valores reales
             LazyVGrid(columns: [
                 GridItem(.flexible(), spacing: 8),
                 GridItem(.flexible(), spacing: 8)
@@ -117,17 +94,17 @@ struct ThinkingLevelPopoverView: View {
                 specTile(label: L10n.t("Context", "Contexto"), value: level.serverContextLabel, highlight: needsServerResize)
             }
 
-            // Keep prior thinking & live context sync status
+            // Pie
             HStack(spacing: 8) {
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     Circle()
-                        .fill(level.preserveThinking ? DMTheme.accentOrange : DMTheme.textMuted.opacity(0.5))
-                        .frame(width: 5.5, height: 5.5)
+                        .fill(level.preserveThinking ? DMTheme.thinkingOrange : DMTheme.textMuted.opacity(0.5))
+                        .frame(width: 7, height: 7)
                     Text(level.preserveThinking
-                         ? L10n.t("Keep thinking: On", "Retener ideas: Sí")
-                         : L10n.t("Keep thinking: Compact", "Retener ideas: Compacto"))
-                        .font(DMFont.regular(10.5))
-                        .foregroundStyle(DMTheme.textSecondary)
+                         ? L10n.t("Keep thinking: On", "Keep thinking: On")
+                         : L10n.t("Keep thinking: Compact", "Keep thinking: Compact"))
+                        .font(DMFont.regular(13))
+                        .foregroundStyle(DMTheme.textMuted)
                 }
                 Spacer()
                 if needsServerResize, let liveLbl = liveContextLabel {
@@ -136,39 +113,28 @@ struct ThinkingLevelPopoverView: View {
                         dismiss()
                     }) {
                         Text("\(liveLbl) → \(level.serverContextLabel)")
-                            .font(DMFont.demi(10.5))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(DMTheme.accentOrange, in: Capsule())
+                            .font(DMFont.demi(11.5))
+                            .foregroundStyle(DMTheme.thinkingInk)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(DMTheme.thinkingOrange, in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help(L10n.t("Restart Splash with \(level.serverContextLabel) context window", "Reiniciar Splash con ventana de \(level.serverContextLabel)"))
-                } else if let liveLbl = liveContextLabel {
-                    Text(L10n.t("Live \(liveLbl)", "Activo \(liveLbl)"))
-                        .font(DMFont.mono(10))
-                        .foregroundStyle(DMTheme.textMuted)
                 } else {
-                    Text(L10n.t("Auto-scales on start", "Auto-escala al iniciar"))
-                        .font(DMFont.regular(10))
+                    Text(L10n.t("Auto-scales on start", "Auto-scales on start"))
+                        .font(DMFont.regular(13))
                         .foregroundStyle(DMTheme.textMuted)
                 }
             }
         }
-        .padding(14)
-        .frame(width: 304)
-        .background(DMTheme.canvas)
-    }
-
-    private var accentColor: Color {
-        switch level {
-        case .off:     return DMTheme.accentBlue
-        case .minimal: return DMTheme.success
-        case .low:     return DMTheme.accentOrangeLight
-        case .medium:  return DMTheme.accentOrange
-        case .high:    return DMTheme.accentOrange
-        case .xhigh:   return DMTheme.accentBlue
-        }
+        .padding(18)
+        .frame(width: 380)
+        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(DMTheme.border, lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
     }
 
     private var tierDescription: String {
@@ -185,24 +151,24 @@ struct ThinkingLevelPopoverView: View {
     private func specTile(label: String, value: String, highlight: Bool = false) -> some View {
         HStack {
             Text(label)
-                .font(DMFont.regular(10.5))
+                .font(DMFont.regular(13))
                 .foregroundStyle(DMTheme.textMuted)
             Spacer()
             Text(value)
-                .font(DMFont.mono(11, weight: .semibold))
-                .foregroundStyle(highlight ? DMTheme.accentOrange : DMTheme.textPrimary)
+                .font(DMFont.mono(13.5, weight: .bold))
+                .foregroundStyle(highlight ? DMTheme.thinkingOrange : DMTheme.textPrimary)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(DMTheme.elevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(highlight ? DMTheme.accentOrange.opacity(0.45) : DMTheme.border)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(highlight ? DMTheme.thinkingOrange.opacity(0.55) : Color.clear, lineWidth: 1)
         )
     }
 }
 
-/// Custom magnetic snap slider with 6 discrete detents and Force Touch trackpad haptics.
+/// Slider de 6 pasos discretos con etiquetas centradas bajo cada punto.
 private struct MagneticLevelSlider: View {
     @Binding var selection: ReasoningLevel
     @State private var isDragging: Bool = false
@@ -210,6 +176,7 @@ private struct MagneticLevelSlider: View {
     @State private var lastDetent: Int = -1
 
     private let levels = ReasoningLevel.allCases
+    private let labels = ["Off", "Min", "Low", "Med", "High", "Max"]
     private let thumbSize: CGFloat = 18
     private let trackHeight: CGFloat = 6
 
@@ -220,54 +187,44 @@ private struct MagneticLevelSlider: View {
     }
 
     var body: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: 8) {
             GeometryReader { geo in
                 let usable = max(1, geo.size.width - thumbSize)
                 let thumbX = thumbSize * 0.5 + activeFraction * usable
 
                 ZStack(alignment: .leading) {
-                    // Base rail
+                    // Pista base
                     Capsule()
                         .fill(DMTheme.elevated)
                         .frame(height: trackHeight)
                         .padding(.horizontal, thumbSize * 0.5)
 
-                    // Gradient fill up to thumb
+                    // Pista rellena naranja sólido
                     Capsule()
-                        .fill(LinearGradient(
-                            colors: [DMTheme.accentBlue, DMTheme.accentOrangeLight, DMTheme.accentOrange],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        ))
+                        .fill(DMTheme.thinkingOrange)
                         .frame(width: max(0, thumbX - thumbSize * 0.5), height: trackHeight)
                         .padding(.leading, thumbSize * 0.5)
 
-                    // Magnetic detent dots
-                    ForEach(Array(levels.enumerated()), id: \.element.id) { idx, lvl in
+                    // Puntos en cada paso
+                    ForEach(Array(levels.enumerated()), id: \.element.id) { idx, _ in
                         let frac = CGFloat(idx) / CGFloat(max(1, levels.count - 1))
                         let x = thumbSize * 0.5 + frac * usable
-                        let passed = idx <= selection.stepIndex
                         Circle()
-                            .fill(passed ? Color.white.opacity(0.92) : DMTheme.textMuted.opacity(0.45))
-                            .frame(width: idx == selection.stepIndex ? 0 : 5, height: idx == selection.stepIndex ? 0 : 5)
+                            .fill(idx <= selection.stepIndex ? DMTheme.thinkingInk.opacity(0.35) : DMTheme.textMuted.opacity(0.45))
+                            .frame(width: idx == selection.stepIndex ? 0 : 4.5, height: idx == selection.stepIndex ? 0 : 4.5)
                             .position(x: x, y: geo.size.height * 0.5)
                             .accessibilityHidden(true)
                     }
 
-                    // Magnetic thumb
-                    ZStack {
-                        Circle()
-                            .fill(DMTheme.accentOrange.opacity(isDragging ? 0.25 : 0.14))
-                            .frame(width: isDragging ? thumbSize + 12 : thumbSize + 6, height: isDragging ? thumbSize + 12 : thumbSize + 6)
-                        Circle()
-                            .fill(DMTheme.brandGradient)
-                            .frame(width: thumbSize, height: thumbSize)
-                            .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
-                        Circle()
-                            .fill(Color.white.opacity(0.9))
-                            .frame(width: 6, height: 6)
-                    }
-                    .position(x: thumbX, y: geo.size.height * 0.5)
+                    // Perilla circular naranja sólido
+                    Circle()
+                        .fill(DMTheme.thinkingOrange)
+                        .frame(width: thumbSize, height: thumbSize)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(Color.black.opacity(0.25), lineWidth: 0.5)
+                        )
+                        .position(x: thumbX, y: geo.size.height * 0.5)
                 }
                 .contentShape(Rectangle())
                 .gesture(
@@ -278,70 +235,42 @@ private struct MagneticLevelSlider: View {
                                 lastDetent = selection.stepIndex
                             }
                             let raw = (value.location.x - thumbSize * 0.5) / usable
-                            let clamped = max(0, min(1, raw))
-                            let stepFloat = clamped * CGFloat(levels.count - 1)
-                            let nearestIdx = Int(stepFloat.rounded())
-                            let detentFrac = CGFloat(nearestIdx) / CGFloat(max(1, levels.count - 1))
-
-                            // Magnetic pull toward nearest detent when close
-                            let delta = stepFloat - CGFloat(nearestIdx)
-                            let magnetized: CGFloat
-                            if abs(delta) < 0.28 {
-                                magnetized = detentFrac
-                            } else {
-                                magnetized = detentFrac + (delta * 0.35) / CGFloat(max(1, levels.count - 1))
-                            }
-                            withAnimation(.interactiveSpring(response: 0.14, dampingFraction: 0.78)) {
-                                visualFraction = max(0, min(1, magnetized))
-                            }
-
-                            if nearestIdx != lastDetent {
-                                lastDetent = nearestIdx
-                                let newLvl = ReasoningLevel.fromStepIndex(nearestIdx)
-                                selection = newLvl
-                                triggerHaptic(for: nearestIdx)
+                            let clamped = min(max(raw, 0), 1)
+                            visualFraction = clamped
+                            let idx = Int((clamped * CGFloat(max(1, levels.count - 1))).rounded())
+                            if idx != lastDetent && idx >= 0 && idx < levels.count {
+                                lastDetent = idx
+                                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                                selection = levels[idx]
                             }
                         }
                         .onEnded { _ in
-                            let snapped = ReasoningLevel.fromStepIndex(selection.stepIndex)
-                            withAnimation(.spring(response: 0.22, dampingFraction: 0.72)) {
-                                visualFraction = nil
-                                isDragging = false
-                                selection = snapped
-                            }
+                            isDragging = false
+                            visualFraction = nil
                         }
                 )
             }
-            .frame(height: 28)
+            .frame(height: 22)
 
-            // Tappable detent labels
-            HStack(spacing: 0) {
+            // Etiquetas centradas bajo cada punto
+            GeometryReader { geo in
+                let usable = max(1, geo.size.width - thumbSize)
                 ForEach(Array(levels.enumerated()), id: \.element.id) { idx, lvl in
-                    let isActive = lvl == selection
-                    Button(action: {
-                        guard lvl != selection else { return }
-                        withAnimation(.spring(response: 0.22, dampingFraction: 0.72)) {
+                    let frac = CGFloat(idx) / CGFloat(max(1, levels.count - 1))
+                    let x = thumbSize * 0.5 + frac * usable
+                    let isSelected = idx == selection.stepIndex
+                    Text(idx < labels.count ? labels[idx] : L10n.effortLabel(lvl))
+                        .font(isSelected ? DMFont.bold(12) : DMFont.regular(12))
+                        .foregroundStyle(isSelected ? DMTheme.textPrimary : DMTheme.textMuted)
+                        .fixedSize()
+                        .position(x: x, y: geo.size.height * 0.5)
+                        .onTapGesture {
+                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
                             selection = lvl
-                            visualFraction = nil
                         }
-                        lastDetent = idx
-                        triggerHaptic(for: idx)
-                    }) {
-                        Text(L10n.effortLabel(lvl))
-                            .font(isActive ? DMFont.demi(10) : DMFont.regular(9.5))
-                            .foregroundStyle(isActive ? DMTheme.textPrimary : DMTheme.textMuted)
-                            .frame(maxWidth: .infinity)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
                 }
             }
+            .frame(height: 18)
         }
-    }
-
-    private func triggerHaptic(for idx: Int) {
-        let isEndpoint = (idx == 0 || idx == levels.count - 1)
-        let pattern: NSHapticFeedbackManager.FeedbackPattern = isEndpoint ? .levelChange : .alignment
-        NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
     }
 }

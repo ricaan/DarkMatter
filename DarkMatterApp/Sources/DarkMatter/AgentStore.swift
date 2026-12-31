@@ -72,6 +72,7 @@ final class AgentStore: ObservableObject {
     @Published var imageGenETASeconds: Int? = nil
     @Published var currentTurnStartedAt: Date? = nil
     @Published var statusText: String = "Ready"
+    private var pendingOrchestratorLabel: String? = nil
     @Published var latestMetrics: String = "Ready"
     @Published var pendingApproval: PendingApprovalItem? = nil
 
@@ -808,6 +809,7 @@ final class AgentStore: ObservableObject {
             workspacePath: workspaceURL.path,
             messages: apiHistory
         )
+        refreshConversations()
     }
 
     private var deletedConvIds: Set<String> = []
@@ -1514,9 +1516,11 @@ final class AgentStore: ObservableObject {
 
     private func sendHybridPrompt(_ text: String) {
         guard GeminiCloudClient.hasAPIKey else {
+            print("[HybridDebug] sendHybridPrompt: hasAPIKey == FALSE → fallback local")
             sendPromptWithForceLocal(text)
             return
         }
+        print("[HybridDebug] sendHybridPrompt: INICIANDO con Gemini (\(GeminiCloudClient.selectedModel))")
         let targetConvId = currentConvId ?? String(UUID().uuidString.prefix(12))
         guard !coordinator.isRunning(targetConvId) else { return }
 
@@ -1564,6 +1568,14 @@ final class AgentStore: ObservableObject {
                 s.messages = self.messages
                 s.apiHistory = self.apiHistory
             }
+            if let snap = self.coordinator.session(for: targetConvId), !snap.apiHistory.isEmpty {
+                self.saveConversationSnapshot(
+                    id: snap.id,
+                    title: snap.title,
+                    workspacePath: snap.workspaceURL.path,
+                    messages: snap.apiHistory
+                )
+            }
             do {
                 let route = try await GeminiCloudClient.routeHybrid(
                     history: priorHistory,
@@ -1593,9 +1605,55 @@ final class AgentStore: ObservableObject {
                         self.isRunning = false
                         self.statusText = "Ready"
                     }
+                    if let snap = self.coordinator.session(for: targetConvId), !snap.apiHistory.isEmpty {
+                        self.saveConversationSnapshot(
+                            id: snap.id,
+                            title: snap.title,
+                            workspacePath: snap.workspaceURL.path,
+                            messages: snap.apiHistory
+                        )
+                    }
                 case .delegateLocal(let instruction):
                     // Quitamos el placeholder de Gemini Y la burbuja de usuario duplicada antes de despertar al agente local
                     let userIdx = assistantIndex - 1
+                    self.mutateSession(targetConvId) { s in
+                        if assistantIndex < s.messages.count {
+                            s.messages[assistantIndex].text = "Planificando con Gemini…"
+                            s.messages[assistantIndex].replyModelLabel = "Gemini"
+                        }
+                        s.statusText = "Planificando con Gemini…"
+                    }
+                    if self.currentConvId == targetConvId {
+                        if assistantIndex < self.messages.count {
+                            self.messages[assistantIndex].text = "Planificando con Gemini…"
+                            self.messages[assistantIndex].replyModelLabel = "Gemini"
+                        }
+                        self.statusText = "Planificando con Gemini…"
+                    }
+                    var localInstruction = instruction
+                    if let key = GeminiCloudClient.apiKey, !key.isEmpty {
+                        let historyText = priorHistory.suffix(12).map { "\($0.role.uppercased()): \($0.text)" }.joined(separator: "\n\n")
+                        let orchestrator = HybridOrchestrator(model: GeminiCloudClient.selectedModel)
+                        do {
+                            let plan = try await orchestrator.plan(userMessage: instruction, history: historyText, apiKey: key)
+                            print("[HybridOrchestrator] OK — \(plan.steps.count) pasos")
+                            if !plan.steps.isEmpty {
+                                let stepsText = plan.steps.map { step in
+                                    "Paso \(step.step): \(step.objective)\n- Herramientas: \(step.allowedTools.joined(separator: ", "))\n- Contexto: \(step.contextSummary)\n- Éxito: \(step.doneCriteria)"
+                                }.joined(separator: "\n\n")
+                                localInstruction = "Resumen: \(plan.summaryForUser)\n\nEjecuta únicamente estos pasos en orden:\n\n\(stepsText)"
+                                self.pendingOrchestratorLabel = "✦ Gemini (\(plan.steps.count) pasos) → Qwen / Local"
+                            } else {
+                                self.pendingOrchestratorLabel = "Gemini (sin pasos) → Qwen / Local"
+                            }
+                        } catch {
+                            print("[HybridOrchestrator] ERROR: \(error)")
+                            self.pendingOrchestratorLabel = "Gemini (fallback) → Qwen / Local"
+                        }
+                    } else {
+                        print("[HybridOrchestrator] Sin API Key disponible")
+                    }
+                    // Limpiar el mensaje temporal justo antes de que el agente local lo re-inserte (sin parpadeo)
                     self.mutateSession(targetConvId) { s in
                         if assistantIndex < s.messages.count {
                             s.messages.remove(at: assistantIndex)
@@ -1622,7 +1680,7 @@ final class AgentStore: ObservableObject {
                         self.isRunning = false
                         self.statusText = "Local (Agente)..."
                     }
-                    self.sendPromptWithForceLocal(instruction)
+                    self.sendPromptWithForceLocal(localInstruction)
                 }
             } catch {
                 let errText = "Error Gemini: \(error.localizedDescription)"
@@ -1752,6 +1810,7 @@ final class AgentStore: ObservableObject {
             sendGeminiDirectPrompt(text)
             return
         }
+        print("[HybridDebug] mode=\(ChatProviderMode.current) attachedFiles=\(attachedFiles.count) hasAPIKey=\(GeminiCloudClient.hasAPIKey)")
         if ChatProviderMode.current == .hybrid && attachedFiles.isEmpty {
             sendHybridPrompt(text)
             return
@@ -2252,7 +2311,12 @@ final class AgentStore: ObservableObject {
         var msgIndex = 0
         mutateSession(turnConvId) { s in
             msgIndex = s.messages.count
-            s.messages.append(UIMessage(role: .assistant, isStreaming: true, startedAt: turnStart))
+            var localMsg = UIMessage(role: .assistant, isStreaming: true, startedAt: turnStart)
+            if let orch = self.pendingOrchestratorLabel {
+                localMsg.replyModelLabel = orch
+                self.pendingOrchestratorLabel = nil
+            }
+            s.messages.append(localMsg)
         }
         var combinedReasoning = ""
         var finalVisibleText = ""

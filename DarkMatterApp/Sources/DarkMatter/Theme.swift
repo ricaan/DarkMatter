@@ -19,52 +19,63 @@ enum DMTheme {
         })
     }
 
-    // Superficies adaptativas (Light Mode estilo ChatGPT macOS ↔ Dark Mode obsidiana)
-    static let canvas       = adaptive(light: 0xFFFFFF, dark: 0x050507)
-    static let sidebar      = adaptive(light: 0xF3F3F5, dark: 0x0A0A0D)
-    static let dock         = adaptive(light: 0xF5F5F7, dark: 0x0A0A0D)
-    static let surface      = adaptive(light: 0xF7F7F8, dark: 0x111116)
-    static let elevated     = adaptive(light: 0xECECEF, dark: 0x18181F)
-    static let hover        = adaptive(light: 0xE5E5EA, dark: 0x1F1F28)
-    // Exact light-mode user bubble requested (#EAF3FD / RGB 234, 243, 253) + dark-mode blue adaptation
+    // Tokens centralizados DarkMatter (rediseño)
+    static let canvas        = adaptive(light: 0xFFFFFF, dark: 0x0B0B10) // Fondo principal
+    static let sidebar       = adaptive(light: 0xF3F3F5, dark: 0x15151B) // Sidebar
+    static let dock          = adaptive(light: 0xF5F5F7, dark: 0x15151B)
+    static let surface       = adaptive(light: 0xF7F7F8, dark: 0x18181F) // Barra de chat, popover
+    static let elevated      = adaptive(light: 0xECECEF, dark: 0x262631) // Relleno controles / selección
+    static let hover         = adaptive(light: 0xE5E5EA, dark: 0x2E2E3B)
+
+    // Burbuja de usuario
     static let userBubbleLightHex: UInt32 = 0xEAF3FD
     static let userBubbleDarkHex: UInt32  = 0x1A3352
     static let userBubble       = adaptive(light: userBubbleLightHex, dark: userBubbleDarkHex)
-    static let userBubbleBorder = adaptive(light: 0x2563EB, lightAlpha: 0.14, dark: 0x60A5FA, darkAlpha: 0.24)
-    static let codeBg       = adaptive(light: 0xF5F5F7, dark: 0x0A0A0E)
-    static let codeText     = adaptive(light: 0x1D1D22, dark: 0xE5E7EB)
-    static let overlayTint  = adaptive(light: 0x000000, lightAlpha: 0.055, dark: 0xFFFFFF, darkAlpha: 0.07)
-    static let sidebarTint  = adaptive(light: 0xF5F5F7, lightAlpha: 0.42, dark: 0x0A0A0E, darkAlpha: 0.42)
-    static let glassTint    = adaptive(light: 0xFFFFFF, lightAlpha: 0.78, dark: 0x16161B, darkAlpha: 0.76)
-    static let tooltipTint  = adaptive(light: 0x18181B, lightAlpha: 0.90, dark: 0x101014, darkAlpha: 0.78)
-    static let cloverIdle   = adaptive(light: 0x5E5E68, dark: 0xC4C4CC)
+    static let userBubbleBorder = adaptive(light: 0x3D63E0, lightAlpha: 0.16, dark: 0x8CA6FF, darkAlpha: 0.24)
 
-    static let border       = adaptive(light: 0x000000, lightAlpha: 0.08, dark: 0xFFFFFF, darkAlpha: 0.08)
-    static let borderStrong = adaptive(light: 0x000000, lightAlpha: 0.14, dark: 0xFFFFFF, darkAlpha: 0.14)
-    static let divider      = adaptive(light: 0x000000, lightAlpha: 0.07, dark: 0xFFFFFF, darkAlpha: 0.06)
+    static let codeBg       = adaptive(light: 0xF5F5F7, dark: 0x0B0B10)
+    static let codeText     = adaptive(light: 0x1D1D22, dark: 0xF2F2F5)
+    static let overlayTint  = adaptive(light: 0x000000, lightAlpha: 0.055, dark: 0x262631, darkAlpha: 1.0)
+    static let sidebarTint  = adaptive(light: 0xF5F5F7, lightAlpha: 0.42, dark: 0x15151B, darkAlpha: 1.0)
+    static let glassTint    = adaptive(light: 0xFFFFFF, lightAlpha: 0.82, dark: 0x18181F, darkAlpha: 0.96)
+    static let tooltipTint  = adaptive(light: 0x18181B, lightAlpha: 0.90, dark: 0x18181F, darkAlpha: 0.96)
+    static let cloverIdle   = adaptive(light: 0x5E5E68, dark: 0x9A9AA6)
 
-    static let textPrimary   = adaptive(light: 0x141416, dark: 0xF5F5F7)
-    static let textSecondary = adaptive(light: 0x52525B, dark: 0xA1A1AA)
-    static let textMuted     = adaptive(light: 0x7A7A85, dark: 0x6B6B76)
+    static let borderSidebar = adaptive(light: 0x000000, lightAlpha: 0.08, dark: 0x2A2A33)
+    static let border        = adaptive(light: 0x000000, lightAlpha: 0.10, dark: 0x34343F)
+    static let borderStrong  = adaptive(light: 0x000000, lightAlpha: 0.16, dark: 0x34343F)
+    static let divider       = adaptive(light: 0x000000, lightAlpha: 0.07, dark: 0x2A2A33)
 
-    // Esquema principal: anaranjado neón → azul eléctrico (con contraste optimizado en Light y Dark)
-    static let accentOrange      = adaptive(light: 0xEA580C, dark: 0xFF8A3D)
-    static let accentOrangeLight = adaptive(light: 0xF97316, dark: 0xFFA861)
-    static let accentBlue        = adaptive(light: 0x0284C7, dark: 0x38BDF8)
-    static let accentBlueDeep    = Color(hex: 0x2563EB)
+    static let textPrimary   = adaptive(light: 0x141416, dark: 0xF2F2F5)
+    static let textSecondary = adaptive(light: 0x52525B, dark: 0xC9C9D2)
+    static let textMuted     = adaptive(light: 0x7A7A85, dark: 0x9A9AA6) // Terciario
+
+    // Acentos sólidos (sin degradados decorativos ni violeta)
+    static let actionBlue        = Color(hex: 0x3D63E0) // Azul de acción
+    static let iconBlue          = Color(hex: 0x8CA6FF) // Azul para íconos
+    static let thinkingOrange    = Color(hex: 0xFF9D57) // Reservado para thinking
+    static let thinkingOrangeBg  = Color(hex: 0x2E1E18) // Fondo círculo cerebrito
+    static let thinkingInk       = Color(hex: 0x1C0F06) // Texto sobre Auto activo
+
+    // Alias compatibles para no romper vistas existentes
+    static let accentOrange      = thinkingOrange
+    static let accentOrangeLight = thinkingOrange
+    static let accentBlue        = iconBlue
+    static let accentBlueDeep    = actionBlue
 
     static let success = adaptive(light: 0x059669, dark: 0x34D399)
     static let warning = adaptive(light: 0xD97706, dark: 0xFBBF24)
-    static let danger  = adaptive(light: 0xDC2626, dark: 0xF87171)
+    static let danger  = Color(hex: 0xFF6B6B) // Error / offline
 
+    // Sin degradados decorativos: planos con el azul de acción
     static let brandGradient = LinearGradient(
-        colors: [Color(hex: 0xFFA861), Color(hex: 0xFF8A3D), Color(hex: 0x38BDF8)],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
+        colors: [actionBlue, actionBlue],
+        startPoint: .top,
+        endPoint: .bottom
     )
 
     static let accentLineGradient = LinearGradient(
-        colors: [accentOrange.opacity(0.85), accentBlue.opacity(0.85)],
+        colors: [actionBlue, actionBlue],
         startPoint: .leading,
         endPoint: .trailing
     )

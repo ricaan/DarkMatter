@@ -13,7 +13,7 @@ enum ChatProviderMode: String, CaseIterable, Identifiable {
         switch self {
         case .local: return "Local (Splash)"
         case .geminiDirect: return "Gemini (Nube)"
-        case .hybrid: return "Híbrido (Gemini → Agente Local)"
+        case .hybrid: return "Híbrido"
         }
     }
 
@@ -40,28 +40,35 @@ enum GeminiCloudClient {
         "gemini-2.5-pro"
     ]
 
+    private static let defaultsKey = "dm_gemini_api_key_local"
+
     static var apiKey: String? {
-        if let shared = KeychainHelper.load(account: ImageGenerator.keychainGemini), !shared.isEmpty {
-            return shared
+        if let stored = UserDefaults.standard.string(forKey: defaultsKey), !stored.isEmpty {
+            return stored
         }
-        return KeychainHelper.load(account: fallbackAccount)
+        if let env = ProcessInfo.processInfo.environment["GEMINI_API_KEY"], !env.isEmpty {
+            return env
+        }
+        return nil
     }
 
     static var hasAPIKey: Bool {
-        KeychainHelper.hasKey(account: ImageGenerator.keychainGemini) ||
-        KeychainHelper.hasKey(account: fallbackAccount)
+        if let key = apiKey, !key.isEmpty { return true }
+        return false
     }
 
     @discardableResult
     static func saveAPIKey(_ key: String) -> Bool {
-        KeychainHelper.save(account: ImageGenerator.keychainGemini, value: key)
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        UserDefaults.standard.set(trimmed, forKey: defaultsKey)
+        return !trimmed.isEmpty
     }
 
     @discardableResult
     static func deleteAPIKey() -> Bool {
-        let a = KeychainHelper.delete(account: ImageGenerator.keychainGemini)
-        let b = KeychainHelper.delete(account: fallbackAccount)
-        return a || b
+        let existed = UserDefaults.standard.string(forKey: defaultsKey) != nil
+        UserDefaults.standard.removeObject(forKey: defaultsKey)
+        return existed
     }
 
     static var selectedModel: String {
