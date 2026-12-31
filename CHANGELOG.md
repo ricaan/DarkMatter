@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-31
+## [Unreleased] - 2026-12-31
 ### Fixed
 - Adapted `Engine & Models` and `Gemini and hybrid mode` surfaces in `ContentView.swift` for Light Mode using `DMTheme` and AppKit system colors (`textBackgroundColor`, `controlBackgroundColor`).
 - Softened borders and subtitles on the welcome help cards (`Explore files`, `Search the web`, `Create a file`, `Plan a project`).
@@ -13,3 +13,34 @@
 ### Verified
 - `swift build -c release` passing cleanly without `ContentView.swift.bak` warnings.
 - `swift test` passing 25/25 tests.
+
+## [3.2.1] - 2026-12-30
+### Changed
+- **Engine & Models settings**: Reordered sections (Splash engine, Gemini and hybrid mode, Installed models), removed duplicate Endpoint heading, and renamed `M4 16GB Engine Launcher` to `Engine profile`.
+- **Hybrid & Localization**: Displayed `Híbrido` as `Hybrid` in the Chat mode selector without altering the stored raw value.
+- **Controls & Layout**: Standardized `Picker` and API key field widths to `260 pt` and added `.lineLimit(1)` / `.fixedSize()` to `Save` and `Remove` buttons to prevent vertical clipping.
+- **Orchestrator & UI**: Included updates in `AgentStore.swift`, `GeminiCloudClient.swift`, `HybridOrchestrator.swift`, `Theme.swift`, `ThinkingLevelPopover.swift`, and `Resources/`.
+
+## [v3.2.0] - 2026-12-30
+
+### Añadido y mejorado
+* **Integración standalone de Splash:** DarkMatter prioriza el motor Splash incluido en sus propios recursos (`EngineManager`, `SplashCatalog`, `SplashUpdater`), manteniendo fallback a instalación externa.
+* **Modo Híbrido (Gemini + Agente Local):**
+  * Nuevo cliente `GeminiCloudClient` con modelo `gemini-3.5-flash-lite` y menú desplegable en Settings.
+  * Delegación automática al agente local cuando la tarea requiere acceso a disco o Terminal.
+  * Apagado automático del motor local (`EngineManager.stopEngine()`) cuando Gemini retoma el turno o se cambia de modo.
+  * Banner de estado en Settings indicando si hay una clave API de Gemini guardada.
+* **Generación en segundo plano:** Nuevo `ChatGenerationCoordinator` para mantener ejecuciones activas al cambiar de conversación sin cancelar otros chats.
+* **Interfaz y usabilidad:**
+  * Burbujas de usuario a la derecha y respuestas del asistente sin burbuja, con atribución del modelo al pie.
+  * Botón para copiar mensajes y marcas de tiempo en cada mensaje.
+  * Selector temporal de carpetas por conversación.
+  * Corrección en `RECENTS` (`loadConversation` / `saveConversationSnapshot`) para que los chats solo suban al inicio al enviar mensajes nuevos.
+* **Herramientas y estabilidad:**
+  * Corrección del bloqueo de `run_command` causado por pipes.
+  * Sandbox de herramientas de terminal y mejoras en el filtrado de redirecciones URL.
+  * Almacenamiento de clave API en `UserDefaults` para evitar prompts de Keychain en builds locales.
+* **Distribución:**
+  * Nuevo script reproducible `build-release.sh` (Swift Release + empaquetado + ZIP + SHA-256).
+  * Tamaño aproximado de `DarkMatter.app`: **414 MB** (sin Developer ID ni notarización).
+  * SHA-256 (`DarkMatter-v3.2.0-macos-arm64.zip`): `3faa44174a423d4638629a0e24c573aa5ac7721b2fd76ba8c110f0bd9174884a`.
