@@ -117,7 +117,11 @@ final class AgentStore: ObservableObject {
     private var attachmentTasks: [UUID: Task<ChatAttachment?, Never>] = [:]
     private var apiHistory: [SavedMessage] = []
 
-    static let stateDir: URL = EngineManager.splashSupportDir.appendingPathComponent("DarkMatter")
+    /// Under XCTest everything is stored in a throwaway folder, so tests never touch the user's real history.
+    static let isRunningTests = NSClassFromString("XCTestCase") != nil
+    static let stateDir: URL = isRunningTests
+        ? FileManager.default.temporaryDirectory.appendingPathComponent("DarkMatterTests-\(UUID().uuidString)")
+        : EngineManager.splashSupportDir.appendingPathComponent("DarkMatter")
     static let convsDir: URL = stateDir.appendingPathComponent("conversations")
     static let classesRootDir: URL = stateDir.appendingPathComponent("classes")
     static let classesFile: URL = stateDir.appendingPathComponent("classes.json")
@@ -138,7 +142,10 @@ final class AgentStore: ObservableObject {
     init() {
         let defaultWS = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".gemini/antigravity/scratch/anderssplash")
-        if FileManager.default.fileExists(atPath: defaultWS.path) {
+        if Self.isRunningTests {
+            workspaceURL = Self.stateDir.appendingPathComponent("workspace", isDirectory: true)
+            try? FileManager.default.createDirectory(at: workspaceURL, withIntermediateDirectories: true)
+        } else if FileManager.default.fileExists(atPath: defaultWS.path) {
             workspaceURL = defaultWS
         } else {
             workspaceURL = FileManager.default.homeDirectoryForCurrentUser
