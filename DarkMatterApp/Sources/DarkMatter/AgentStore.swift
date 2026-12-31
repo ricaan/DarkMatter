@@ -68,6 +68,8 @@ final class AgentStore: ObservableObject {
     @Published var thinkingBudgetLimit: Int = 2048
     @Published var contextUsedTokens: Int = 0
     @Published var contextMaxTokens: Int = 0
+    /// Real/estimated token ratio learned from the engine, per model.
+    private var tokenScaleByModel: [String: Double] = [:]
     static let maxAgentSteps = 42
     static let stepLimitWarning = 36
     var handoffState = HandoffState()
@@ -1396,29 +1398,29 @@ final class AgentStore: ObservableObject {
     }
 
     /// Lightweight token estimate matching Splash tokenization heuristics (safe over-estimate to avoid 400 overflows).
-    nonisolated static func estimateTokens(_ messages: [[String: Any]]) -> Int {
-        var total = 1500 // tool schemas overhead
+    nonisolated static func estimateTokens(_ messages: [[String: Any]], toolTokens: Int = 1500) -> Int {
+        var total = toolTokens
         for msg in messages {
             total += 16
             if let text = msg["content"] as? String {
-                total += Int(Double(text.count) / 3.4)
+                total += ContextBudget.textTokens(text)
             } else if let parts = msg["content"] as? [[String: Any]] {
                 for p in parts {
                     if let t = p["text"] as? String {
-                        total += Int(Double(t.count) / 3.4)
+                        total += ContextBudget.textTokens(t)
                     } else if p["image_url"] != nil {
                         total += 800
                     }
                 }
             }
             if let rc = msg["reasoning_content"] as? String {
-                total += Int(Double(rc.count) / 3.4)
+                total += ContextBudget.textTokens(rc)
             }
             if let tcs = msg["tool_calls"] as? [[String: Any]] {
                 for tc in tcs {
                     if let fn = tc["function"] as? [String: Any],
                        let args = fn["arguments"] as? String {
-                        total += Int(Double(args.count) / 3.4) + 20
+                        total += ContextBudget.textTokens(args) + 20
                     }
                 }
             }
@@ -2374,6 +2376,8 @@ final class AgentStore: ObservableObject {
             includeImageGen: enableImageGen && Self.promptRequestsImageGen(rawUserText)
         )
 
+        let toolTokens = ContextBudget.toolSchemaTokens(tools)
+
         let modelHasVision = engine.liveModels.first(where: { $0.id == selectedModel })?.vision ?? false
         let activeModelSupportsVision = modelHasVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision == true)
         var working: [[String: Any]] = [[
@@ -2434,34 +2438,27 @@ final class AgentStore: ObservableObject {
             step += 1
             if Task.isCancelled { break }
             let level = reasoningLevel
-            let liveMaxCtx = engine.liveModels.first(where: { $0.id == selectedModel })?.maxModelLen ?? level.serverContextTokens
+            let liveMaxCtx = ContextBudget.window(
+                reported: engine.liveModels.first(where: { $0.id == selectedModel })?.maxModelLen,
+                managedLabel: engine.managedRunning ? engine.activeManagedContext : "",
+                level: level
+            )
+            var tokenScale = tokenScaleByModel[selectedModel] ?? 1
             // El relevo debe poder dispararse antes de que la compactación lo oculte
             let softBudget = max(min(level.softCompactionTokens, Int(Double(liveMaxCtx) * 0.78)),
                                  Int(Double(liveMaxCtx) * min(0.92, handoffState.thresholdRatio + 0.03)))
-            let estTokens = Self.estimateTokens(working)
-            let ctxRatio = Double(estTokens) / Double(max(1, liveMaxCtx))
-            if ctxRatio >= 0.80 {
-                let pct = min(99, Int((ctxRatio * 100).rounded()))
-                let usedK = String(format: "%.1f", Double(estTokens) / 1000.0)
-                let maxK = max(1, liveMaxCtx / 1000)
-                mutateSession(turnConvId) { s in
-                    s.modelAlert = ModelAlert(
-                        id: "ctx-near-limit",
-                        severity: ctxRatio >= 0.92 ? .critical : .warning,
-                        title: L10n.t("Context window at \(pct)%", "Ventana de contexto al \(pct)%"),
-                        message: L10n.t(
-                            "\(usedK)K / \(maxK)K tokens — compacting older turns to keep going.",
-                            "\(usedK)K / \(maxK)K tokens — compactando turnos anteriores automáticamente."
-                        )
-                    )
-                }
-            }
             if step == effectiveMaxSteps && !stepGraceGranted {
                 stepGraceGranted = true
                 mutateSession(turnConvId) { s in
                     s.statusText = L10n.t("Step limit: checking progress…", "Límite de pasos: evaluando avance…")
                 }
-                let close = await askIfCloseToDone(endpoint: endpoint, messages: working)
+                let close = await askIfCloseToDone(
+                    endpoint: endpoint,
+                    messages: ContextBudget.fit(
+                        working, window: liveMaxCtx, maxOutput: 1024, toolTokens: 256,
+                        scale: tokenScale, currentRequest: rawUserText
+                    ).messages
+                )
                 if close {
                     let extra = max(1, Int((Double(Self.maxAgentSteps) * 0.25).rounded()))
                     effectiveMaxSteps += extra
@@ -2492,6 +2489,7 @@ final class AgentStore: ObservableObject {
                 }
             }
             // Actualizar medidor en vivo antes de compactar
+            let estTokens = ContextBudget.scaled(Self.estimateTokens(working, toolTokens: toolTokens), by: tokenScale)
             self.contextUsedTokens = estTokens
             self.contextMaxTokens = liveMaxCtx
 
@@ -2582,6 +2580,32 @@ final class AgentStore: ObservableObject {
                 }
                 working = Self.compactMessagesForContext(working, targetTokens: softBudget, aggressive: false)
             }
+            // Garantía final: ninguna petición supera la ventana real, aunque el relevo esté pausado o sea el paso 1.
+            var request = ContextBudget.fit(
+                working, window: liveMaxCtx, maxOutput: level.maxOutputTokens, toolTokens: toolTokens,
+                scale: tokenScale, currentRequest: rawUserText
+            )
+            working = request.messages
+            self.contextUsedTokens = request.promptTokens
+            if Double(estTokens) >= Double(liveMaxCtx) * 0.80 {
+                let beforeK = String(format: "%.1f", Double(estTokens) / 1024.0)
+                let afterK = String(format: "%.1f", Double(request.promptTokens) / 1024.0)
+                let maxK = liveMaxCtx / 1024
+                let pct = Int((Double(request.promptTokens) / Double(liveMaxCtx) * 100).rounded())
+                let trimmed = request.promptTokens < estTokens
+                mutateSession(turnConvId) { s in
+                    guard s.modelAlert?.id.hasPrefix("step-limit") != true else { return }
+                    s.modelAlert = ModelAlert(
+                        id: "ctx-near-limit",
+                        severity: pct >= 92 ? .critical : .warning,
+                        title: L10n.t("Context window at \(pct)%", "Ventana de contexto al \(pct)%"),
+                        message: trimmed
+                            ? L10n.t("Compacted older turns: \(beforeK)K → \(afterK)K of \(maxK)K tokens.",
+                                     "Turnos anteriores compactados: \(beforeK)K → \(afterK)K de \(maxK)K tokens.")
+                            : L10n.t("\(afterK)K of \(maxK)K tokens in use.", "\(afterK)K de \(maxK)K tokens en uso.")
+                    )
+                }
+            }
 
             mutateSession(turnConvId) { s in
                 let tcCount = s.messages.indices.contains(msgIndex) ? s.messages[msgIndex].toolCalls.count : 0
@@ -2591,7 +2615,7 @@ final class AgentStore: ObservableObject {
                 }
             }
 
-            var didCompactRetry = false
+            var compactRetries = 0
             var tStart = Date()
             var tFirst: Date? = nil
             var reasoningBuf = ""
@@ -2609,7 +2633,7 @@ final class AgentStore: ObservableObject {
                     "stream": true,
                     "stream_options": ["include_usage": true],
                     "temperature": 0.2,
-                    "max_tokens": min(level.maxOutputTokens, max(1024, liveMaxCtx - Self.estimateTokens(working) - 512)),
+                    "max_tokens": request.maxOutputTokens,
                     "reasoning_effort": enableThinking ? level.apiValue : "none",
                     "preserve_thinking": enableThinking && level.preserveThinking
                 ]
@@ -2643,8 +2667,8 @@ final class AgentStore: ObservableObject {
                     if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
                         var errBody = ""
                         for try await line in bytes.lines { errBody += line }
-                        if http.statusCode == 400 && errBody.contains("context_length_exceeded") && !didCompactRetry {
-                            didCompactRetry = true
+                        if http.statusCode == 400 && errBody.contains("context_length_exceeded") && compactRetries < 4 {
+                            compactRetries += 1
                             mutateSession(turnConvId) { s in
                                 s.modelAlert = ModelAlert(
                                     id: "ctx-compacted",
@@ -2659,6 +2683,14 @@ final class AgentStore: ObservableObject {
                                 targetTokens: Int(Double(liveMaxCtx) * 0.55),
                                 aggressive: true
                             )
+                            // El motor contó más tokens que nosotros: corregir la estimación y recortar de nuevo.
+                            tokenScale = min(3, tokenScale * 1.35)
+                            tokenScaleByModel[selectedModel] = tokenScale
+                            request = ContextBudget.fit(
+                                working, window: liveMaxCtx, maxOutput: level.maxOutputTokens, toolTokens: toolTokens,
+                                scale: tokenScale, currentRequest: rawUserText
+                            )
+                            working = request.messages
                             continue
                         }
                         mutateSession(turnConvId) { s in
@@ -2686,6 +2718,10 @@ final class AgentStore: ObservableObject {
                             }
                             if let pt = usage["prompt_tokens"] as? Int {
                                 self.contextUsedTokens = pt + completionTokens
+                                self.tokenScaleByModel[selectedModel] = ContextBudget.calibratedScale(
+                                    observed: pt,
+                                    estimated: Self.estimateTokens(working, toolTokens: toolTokens)
+                                )
                             }
                         }
                         guard let choices = obj["choices"] as? [[String: Any]],
