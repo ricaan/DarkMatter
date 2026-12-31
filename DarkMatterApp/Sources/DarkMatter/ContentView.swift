@@ -307,7 +307,47 @@ private struct ChatSidebarView: View {
                 }
                 .buttonStyle(.plain)
 
-                if classesExpanded {
+                if classesExpanded && sidebarTab == "projects" {
+                    if store.projects.isEmpty {
+                        Button(action: { store.showNewProjectSheet = true }) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "plus.circle")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(DMTheme.accentBlue)
+                                Text(L10n.t("New project...", "Nuevo proyecto..."))
+                                    .font(DMFont.regular(12.5))
+                                    .foregroundStyle(DMTheme.textSecondary)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5.5)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        ForEach(store.projects) { proj in
+                            let isActiveProj = (store.activeProjectId == proj.id)
+                            Button(action: { store.openProject(proj) }) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: isActiveProj ? "folder.fill.badge.gearshape" : "folder.badge.gearshape")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(isActiveProj ? DMTheme.accentBlue : DMTheme.textSecondary)
+                                    Text(proj.name)
+                                        .font(isActiveProj ? DMFont.medium(12.5) : DMFont.regular(12.5))
+                                        .foregroundStyle(isActiveProj ? DMTheme.textPrimary : DMTheme.textSecondary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5.5)
+                                .background(
+                                    isActiveProj ? DMTheme.elevated : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } else if classesExpanded {
                     ForEach(store.classes) { cls in
                         let isClassSelected = store.sidebarSection == .classes && store.selectedClassId == cls.id
                         let isSelectedRoot = isClassSelected && store.selectedClassSubfolder.isEmpty
