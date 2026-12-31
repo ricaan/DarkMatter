@@ -13,7 +13,10 @@
 - Hecho: tabla de resultados con estados, opciones para seguir, caja de prompt y Claude como proveedor. `swift test` 46/46. Falta probar con una API key real de Claude.
 - Hecho: tests aislados del historial real, árbol de archivos y lista de chats más rápidos, streaming limitado a ~15 redibujados/s, Freefall eliminado. `swift test` 49/49 (1 omitido). El streaming no se ha probado con un modelo real.
 - Hecho: animaciones al pasar el cursor (`HoverMotion.swift`), apagadas con Reducir movimiento.
+- Hecho: las animaciones que corren mientras trabaja un modelo usan Core Animation (`SystemAnimations.swift`). No usar `TimelineView` para animar varias veces por segundo: ocupaba un núcleo entero (112% de CPU medido en debug; ahora 0.3%).
 - Hecho: descargas de imagen en paralelo con reanudación, menú de descargas, y app standalone con `./package-app.sh`. `swift test` 53 (1 omitido). El motor incluido se probó con Inkling (Splash.app bloqueada) y Qwen4.
 - Hecho: el progreso de los modelos de lenguaje sale de `models.py prepare --json-progress` (`SplashDownloadProgress`). `swift test` 55 (1 omitido).
-- Pendiente: Splash borra los archivos a medias al reintentar (`hub.py`, `_remove_partial_files`), así que solo se conservan los archivos completos y un GGUF grande empieza de cero.
+- Hecho: los modelos de lenguaje continúan a mitad de archivo. `ModelDownloadScript.splash` sustituye `hub._fetch` y `hub._require_room` de Splash; si una versión futura los cambia, descarga como antes, sin continuar. Parciales en `Splash/DarkMatter/partial-downloads`.
+- Hecho: idioma en Ajustes, autocontinuar (`AutoContinue.swift`, apagado por defecto) y primer arranque nuevo. Autocontinuar probado con Qwen4 (corte provocado a mitad de la tarea: la termina; no sigue si acabó o espera un dato).
+- Pendiente (pedir permiso): textos solo en inglés en `EngineManager.swift` y `SplashUpdater.swift`.
 - Pendiente: recuperación de bloqueos y escalamiento a Gemini, acciones perdidas de Workspace, "Preparing tool calls" duplicado.

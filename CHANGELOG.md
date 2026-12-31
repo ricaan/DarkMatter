@@ -2,12 +2,17 @@
 
 ## [Unreleased] - 2026-12-31
 ### Added
+- Language choice in Settings and on the first-run screen (macOS, Spanish or English), applied to the whole app at once.
+- Auto-continue (off by default): when the model stops with the task half done it goes on by itself, up to 5 times per message, and stops without new progress or when it needs an answer (`AutoContinue.swift`).
+- Language model downloads continue inside a file after an interruption: DarkMatter fetches the large files in segments and Splash prepares the model (`ModelDownloadScript.splash`). Unfinished files are kept for 7 days.
 - Hover animations for buttons, sidebar rows and starter cards (off with Reduce Motion).
 - Claude (Opus 5.6, Sonnet 5.6, Haiku 5.5) as a direct chat mode and as the hybrid planner. Its API key is stored in the macOS Keychain.
 - Result tables with colored statuses, selectable options to continue, and a reusable text box with copy and expand.
 
 ### Changed
 - `package-app.sh` builds `build/DarkMatter.app` with the Splash engine included, so it runs without Splash.app.
+- The first-run screen shows the current features, with entrance animations that run once and hover movements.
+- The image generation animation and the working indicator are played by the system instead of redrawn by the app. The first one kept a CPU core busy (112% in a debug build) and now uses 0.3%. Both stop with Reduce Motion.
 - File tree refresh is about 9x faster (82 ms to 9 ms with 1,500 files); saving a chat no longer re-reads every other chat.
 - Streaming redraws at most ~15 times per second instead of once per token.
 
@@ -16,6 +21,8 @@
 
 ### Fixed
 - Image models download over 8 parallel connections, resume after an interruption, verify SHA-256 and no longer stop after 60 minutes (`ModelDownloadScript.swift`).
+- Texts that stayed in English or Spanish whatever the language: cloud settings, welcome cards, updates, tool activity, handoffs, image generation and Gemini errors.
+- Image model downloads also keep what was written inside each 16 MB segment.
 - Language model downloads show the progress Splash reports: files already on disk count, the speed is the real one, and a failure shows Splash's own explanation (`SplashCatalog.swift`).
 - Stopping a chat or cancelling one download no longer kills the other downloads; failed downloads keep their files and offer Retry.
 - The Downloads dropdown opens and closes at once and always sits below its button.
