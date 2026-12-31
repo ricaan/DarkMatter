@@ -12,8 +12,9 @@ struct SplashCatalogEntry: Identifiable, Equatable, Sendable {
         minMemoryGB <= SplashCatalog.hostMemoryGB
     }
 
+    /// The catalog's size is in whole decimal GB: model, vision projector and draft.
     var expectedBytes: Int64 {
-        Int64(downloadGB) * 1024 * 1024 * 1024
+        Int64(downloadGB) * 1_000_000_000
     }
 }
 
@@ -80,7 +81,7 @@ enum SplashCatalog {
     ]
 
     /// Downloads & prepares an official Splash model directly via Splash's own `install/models.py prepare`
-    /// using `HF_XET_HIGH_PERFORMANCE=1` and emits rolling byte-level `DM_PROG` telemetry.
+    /// and turns its JSON progress into `DM_PROG` lines.
     nonisolated static func downloadModel(
         _ entry: SplashCatalogEntry,
         onLog: @escaping @Sendable (String) -> Void
@@ -99,95 +100,166 @@ enum SplashCatalog {
         try? FileManager.default.createDirectory(at: modelsDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: hfCache, withIntermediateDirectories: true)
 
-        let totalBytes = entry.expectedBytes
-        let baselineBytes = dirBytes(hfCache)
+        var env = ProcessInfo.processInfo.environment
+        env["SPLASH_DATA_DIR"] = splashSupport.path
+        env["HF_HUB_CACHE"] = hfCache.path
+        env["HF_XET_HIGH_PERFORMANCE"] = "1"
+        env["HF_HUB_VERBOSITY"] = "error"
+        env["HF_HUB_DISABLE_TELEMETRY"] = "1"
+        env["PYTHONUNBUFFERED"] = "1"
 
-        let result: (exitCode: Int, stderr: String) = await withCheckedContinuation { cont in
+        let result = await runPrepare(
+            executable: py,
+            arguments: [
+                "-I", "-B", "-u", modelsScript.path,
+                "--models", modelsDir.path,
+                "--model", entry.modelId,
+                "prepare", "--json-progress"
+            ],
+            environment: env,
+            owner: .download("splash:\(entry.modelId)"),
+            expectedBytes: entry.expectedBytes,
+            onLog: onLog
+        )
+        return result.ok ? (true, "\(entry.name) ready in Splash/models/") : (false, result.message)
+    }
+
+    /// Runs Splash's installer, reporting its progress as it arrives. On failure `message` is Splash's own explanation.
+    nonisolated static func runPrepare(
+        executable: URL,
+        arguments: [String],
+        environment: [String: String],
+        owner: ActiveSubprocessRegistry.Owner,
+        expectedBytes: Int64,
+        onLog: @escaping @Sendable (String) -> Void
+    ) async -> (ok: Bool, message: String) {
+        await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 let proc = Process()
-                proc.executableURL = py
-                proc.arguments = [
-                    "-I", "-B", "-u", modelsScript.path,
-                    "--models", modelsDir.path,
-                    "--model", entry.modelId,
-                    "prepare"
-                ]
-                var env = ProcessInfo.processInfo.environment
-                env["SPLASH_DATA_DIR"] = splashSupport.path
-                env["HF_HUB_CACHE"] = hfCache.path
-                env["HF_XET_HIGH_PERFORMANCE"] = "1"
-                env["HF_XET_NUM_CONCURRENT_RANGE_GETS"] = "16"
-                env["HF_HUB_VERBOSITY"] = "error"
-                env["HF_HUB_DISABLE_TELEMETRY"] = "1"
-                env["PYTHONUNBUFFERED"] = "1"
-                proc.environment = env
-
-                let errPipe = Pipe()
-                proc.standardOutput = Pipe()
+                proc.executableURL = executable
+                proc.arguments = arguments
+                proc.environment = environment
+                let outPipe = Pipe(), errPipe = Pipe()
+                proc.standardOutput = outPipe
                 proc.standardError = errPipe
-
-                var errBuf = Data()
-                let lock = NSLock()
-                errPipe.fileHandleForReading.readabilityHandler = { h in
-                    let d = h.availableData
-                    guard !d.isEmpty else { return }
-                    lock.lock(); errBuf.append(d); lock.unlock()
-                }
-
                 do {
                     try proc.run()
                 } catch {
-                    errPipe.fileHandleForReading.readabilityHandler = nil
-                    cont.resume(returning: (-1, error.localizedDescription))
+                    cont.resume(returning: (false, error.localizedDescription))
                     return
                 }
-                ActiveSubprocessRegistry.register(proc)
+                ActiveSubprocessRegistry.register(proc, owner: owner)
 
-                // Rolling 4-second byte monitor against HF cache growth
-                let t0 = Date()
-                var samples: [(Date, Int64)] = [(t0, 0)]
-                while proc.isRunning {
-                    Thread.sleep(forTimeInterval: 0.6)
-                    let cur = max(0, dirBytes(hfCache) - baselineBytes)
-                    let now = Date()
-                    samples.append((now, cur))
-                    samples = samples.filter { now.timeIntervalSince($0.0) <= 5.0 }
-                    let oldest = samples.first ?? (t0, 0)
-                    let dt = max(0.25, now.timeIntervalSince(oldest.0))
-                    let speed = max(0.0, Double(cur - oldest.1) / dt)
-                    let pct = min(0.99, Double(cur) / Double(max(1, totalBytes)))
-                    onLog("DM_PROG|\(cur)|\(totalBytes)|\(String(format: "%.4f", pct))|\(Int(speed))")
+                var errData = Data()
+                let errDone = DispatchGroup()
+                DispatchQueue.global(qos: .utility).async(group: errDone) {
+                    errData = errPipe.fileHandleForReading.readDataToEndOfFile()
                 }
 
-                proc.waitUntilExit()
-                errPipe.fileHandleForReading.readabilityHandler = nil
-                ActiveSubprocessRegistry.unregister(proc)
+                // Splash prints only when bytes arrive, so a timer refreshes the speed of a stalled download.
+                let queue = DispatchQueue(label: "darkmatter.splash-download")
+                var progress = SplashDownloadProgress(expectedBytes: expectedBytes)
+                var lastReport = ""
+                let timer = DispatchSource.makeTimerSource(queue: queue)
+                timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
+                timer.setEventHandler {
+                    guard let line = progress.report(at: Date()), line != lastReport else { return }
+                    lastReport = line
+                    onLog(line)
+                }
+                timer.resume()
 
-                lock.lock()
-                let errStr = String(decoding: errBuf.suffix(1200), as: UTF8.self)
-                lock.unlock()
-                cont.resume(returning: (Int(proc.terminationStatus), errStr))
+                var pending = Data()
+                func consume(_ line: Data) {
+                    let text = String(decoding: line, as: UTF8.self)
+                    queue.sync { progress.consume(text) }
+                    if text.contains("waiting") && !text.hasPrefix("{") {
+                        onLog(L10n.t("Waiting for another Splash download…", "Esperando otra descarga de Splash…"))
+                    }
+                }
+                while true {
+                    let chunk = outPipe.fileHandleForReading.availableData
+                    if chunk.isEmpty { break }
+                    pending.append(chunk)
+                    while let end = pending.firstIndex(of: 0x0A) {
+                        consume(pending.subdata(in: pending.startIndex..<end))
+                        pending.removeSubrange(pending.startIndex...end)
+                    }
+                }
+                if !pending.isEmpty { consume(pending) }
+
+                proc.waitUntilExit()
+                errDone.wait()
+                ActiveSubprocessRegistry.unregister(proc)
+                let failure: String? = queue.sync {
+                    timer.cancel()
+                    return progress.failure
+                }
+
+                if proc.terminationStatus == 0 {
+                    onLog("DM_PROG|\(expectedBytes)|\(expectedBytes)|1.0000|0")
+                    cont.resume(returning: (true, ""))
+                    return
+                }
+                let lastError = String(decoding: errData, as: UTF8.self)
+                    .split(separator: "\n").last.map(String.init)
+                let message = failure ?? lastError ?? "Download failed (exit \(proc.terminationStatus))."
+                cont.resume(returning: (false, String(message.prefix(200))))
             }
         }
+    }
+}
 
-        if result.exitCode == 0 {
-            onLog("DM_PROG|\(totalBytes)|\(totalBytes)|1.0000|0")
-            return (true, "\(entry.name) ready in Splash/models/")
-        }
-        let hint = result.stderr.isEmpty ? "Download failed (exit \(result.exitCode))." : String(result.stderr.prefix(140))
-        return (false, hint)
+/// Adds up the progress Splash reports for each repository of a model (weights, projector, draft).
+struct SplashDownloadProgress {
+    private struct Part {
+        var done: Int64
+        var total: Int64
+        /// Bytes that were on disk before this download, which say nothing about its speed.
+        let held: Int64
     }
 
-    private nonisolated static func dirBytes(_ root: URL) -> Int64 {
-        let fm = FileManager.default
-        guard let en = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) else { return 0 }
-        var total: Int64 = 0
-        while let url = en.nextObject() as? URL {
-            if let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-               vals.isRegularFile == true, let sz = vals.fileSize {
-                total += Int64(sz)
-            }
+    private struct Event: Decodable {
+        let event: String
+        var repo: String?
+        var done: Int64?
+        var total: Int64?
+        var message: String?
+    }
+
+    let expectedBytes: Int64
+    private(set) var failure: String?
+    private var parts: [String: Part] = [:]
+    private var samples: [(time: Date, received: Int64)] = []
+
+    init(expectedBytes: Int64) {
+        self.expectedBytes = expectedBytes
+    }
+
+    /// Takes one line of `models.py prepare --json-progress`; other text is ignored.
+    mutating func consume(_ line: String) {
+        guard line.hasPrefix("{"), let event = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)) else { return }
+        if event.event == "error" {
+            failure = event.message
+        } else if event.event == "download", let repo = event.repo, let done = event.done, let total = event.total {
+            // One repository can be fetched in several batches, told apart by their size.
+            let key = "\(repo)|\(total)"
+            parts[key] = Part(done: done, total: total, held: parts[key]?.held ?? done)
         }
-        return total
+    }
+
+    /// A `DM_PROG` line with everything on disk so far and the speed of the last 5 seconds; nil before the first event.
+    mutating func report(at now: Date) -> String? {
+        guard !parts.isEmpty else { return nil }
+        let done = parts.values.reduce(0) { $0 + $1.done }
+        let total = max(expectedBytes, parts.values.reduce(0) { $0 + $1.total })
+        let received = parts.values.reduce(0) { $0 + $1.done - $1.held }
+        samples.removeAll { now.timeIntervalSince($0.time) > 5 }
+        samples.append((now, received))
+        let first = samples[0]
+        let elapsed = now.timeIntervalSince(first.time)
+        let speed = elapsed > 0 ? max(0, Double(received - first.received) / elapsed) : 0
+        let fraction = min(0.99, Double(done) / Double(max(1, total)))
+        return "DM_PROG|\(done)|\(total)|\(String(format: "%.4f", fraction))|\(Int(speed))"
     }
 }

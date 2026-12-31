@@ -14,5 +14,6 @@
 - Hecho: tests aislados del historial real, árbol de archivos y lista de chats más rápidos, streaming limitado a ~15 redibujados/s, Freefall eliminado. `swift test` 49/49 (1 omitido). El streaming no se ha probado con un modelo real.
 - Hecho: animaciones al pasar el cursor (`HoverMotion.swift`), apagadas con Reducir movimiento.
 - Hecho: descargas de imagen en paralelo con reanudación, menú de descargas, y app standalone con `./package-app.sh`. `swift test` 53 (1 omitido). El motor incluido se probó con Inkling (Splash.app bloqueada) y Qwen4.
-- Pendiente: descargas de modelos de lenguaje (`SplashCatalog.swift`, pedir permiso): el progreso cuenta toda la caché de HF y no incluye lo ya descargado.
+- Hecho: el progreso de los modelos de lenguaje sale de `models.py prepare --json-progress` (`SplashDownloadProgress`). `swift test` 55 (1 omitido).
+- Pendiente: Splash borra los archivos a medias al reintentar (`hub.py`, `_remove_partial_files`), así que solo se conservan los archivos completos y un GGUF grande empieza de cero.
 - Pendiente: recuperación de bloqueos y escalamiento a Gemini, acciones perdidas de Workspace, "Preparing tool calls" duplicado.

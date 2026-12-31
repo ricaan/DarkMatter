@@ -10,6 +10,8 @@
 - [x] Tabla de estados, opciones para seguir, caja de prompt y Claude como proveedor.
 - [x] Tests aislados del historial real, optimización medida y Freefall eliminado.
 - [x] Animaciones al pasar el cursor (`HoverMotion.swift`), con respeto a Reducir movimiento.
+- [x] Progreso real en las descargas de modelos de lenguaje.
+- [ ] Continuar un modelo de lenguaje a mitad de archivo (Splash empieza el archivo de cero).
 - [x] Descargas de modelos de imagen en paralelo y con reanudación; menú de descargas arreglado.
 - [x] App con motor incluido (`package-app.sh`), probada con Splash.app bloqueada.
 - [x] Bloques nuevos probados con Qwen4 local.

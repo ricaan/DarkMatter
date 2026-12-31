@@ -149,6 +149,56 @@ print(json.dumps(r))
         ActiveSubprocessRegistry.unregister(two)
     }
 
+    func testSplashProgressCountsWhatWasAlreadyThere() throws {
+        var p = SplashDownloadProgress(expectedBytes: 1000)
+        let t = Date()
+        p.consume("Selected model from repo.")
+        XCTAssertNil(p.report(at: t))
+        p.consume(#"{"event":"download","repo":"a/b","done":400,"total":800}"#)
+        XCTAssertEqual(p.report(at: t), "DM_PROG|400|1000|0.4000|0")
+        p.consume(#"{"event":"download","repo":"a/b","done":600,"total":800}"#)
+        XCTAssertEqual(p.report(at: t.addingTimeInterval(2)), "DM_PROG|600|1000|0.6000|100")
+        // A second repository adds to the first, and what it already had is not speed.
+        p.consume(#"{"event":"download","repo":"a/draft","done":300,"total":400}"#)
+        XCTAssertEqual(p.report(at: t.addingTimeInterval(4)), "DM_PROG|900|1200|0.7500|50")
+        // Nothing arrives for a while: the speed drops to zero.
+        XCTAssertEqual(p.report(at: t.addingTimeInterval(20)), "DM_PROG|900|1200|0.7500|0")
+    }
+
+    func testSplashInstallerOutputReachesTheUser() async throws {
+        final class Log: @unchecked Sendable {
+            private let lock = NSLock()
+            private var stored: [String] = []
+            func add(_ s: String) { lock.lock(); stored.append(s); lock.unlock() }
+            var lines: [String] { lock.lock(); defer { lock.unlock() }; return stored }
+        }
+        @Sendable func run(_ script: String, _ log: Log, owner: String = "splash:test") async -> (ok: Bool, message: String) {
+            await SplashCatalog.runPrepare(
+                executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script], environment: [:],
+                owner: .download(owner), expectedBytes: 100, onLog: { log.add($0) }
+            )
+        }
+        let event = #"{"event":"download","repo":"a/b","done":40,"total":100}"#
+        let good = Log()
+        let done = await run("echo '\(event)'; sleep 0.8", good)
+        XCTAssertTrue(done.ok)
+        XCTAssertEqual(good.lines, ["DM_PROG|40|100|0.4000|0", "DM_PROG|100|100|1.0000|0"])
+
+        // More output than a pipe holds, then an error without a final newline.
+        let bad = await run("i=0; while [ $i -lt 3000 ]; do echo '\(event)'; i=$((i+1)); done; printf '%s' '{\"event\":\"error\",\"kind\":\"disk\",\"message\":\"No room\"}'; echo noise >&2; exit 1", Log())
+        XCTAssertFalse(bad.ok)
+        XCTAssertEqual(bad.message, "No room")
+
+        // Cancelling one language model stops its installer.
+        let started = Date()
+        async let cancelled = run("exec sleep 30", Log(), owner: "splash:cancel")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        ActiveSubprocessRegistry.terminateAsync(owner: .download("splash:cancel"))
+        let stopped = await cancelled
+        XCTAssertFalse(stopped.ok)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+    }
+
     func testDropdownStaysUnderItsButton() {
         let window = CGSize(width: 1200, height: 800)
         let settings = DownloadsDropdownOverlay.origin(button: CGRect(x: 900, y: 50, width: 28, height: 28), in: window)

@@ -98,7 +98,7 @@ final class DownloadManager: ObservableObject {
         onStateChange?()
         // Kill only this download's process tree off @MainActor, then delete its incomplete files.
         let isSplash = id.hasPrefix("splash:")
-        ActiveSubprocessRegistry.terminateAsync(owner: isSplash ? .other : .download(id))
+        ActiveSubprocessRegistry.terminateAsync(owner: .download(id))
         Task.detached(priority: .utility) { [weak self] in
             try? await Task.sleep(nanoseconds: 500_000_000)
             if let m = targetModel, !ImageGenerator.isModelDownloaded(m) {

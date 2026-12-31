@@ -16,6 +16,7 @@
 
 ### Fixed
 - Image models download over 8 parallel connections, resume after an interruption, verify SHA-256 and no longer stop after 60 minutes (`ModelDownloadScript.swift`).
+- Language model downloads show the progress Splash reports: files already on disk count, the speed is the real one, and a failure shows Splash's own explanation (`SplashCatalog.swift`).
 - Stopping a chat or cancelling one download no longer kills the other downloads; failed downloads keep their files and offer Retry.
 - The Downloads dropdown opens and closes at once and always sits below its button.
 - Tests store their data in a temporary folder instead of the user's real history.
