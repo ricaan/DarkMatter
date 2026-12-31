@@ -93,6 +93,11 @@ final class AgentStore: ObservableObject {
     private var hybridGuides: [String: String] = [:]
     @Published var latestMetrics: String = "Ready"
     @Published var pendingApproval: PendingApprovalItem? = nil
+    @Published var canPause: Bool = false
+    @Published var isPausing: Bool = false
+    /// While the current step can still be cut short with a second click.
+    @Published var canPauseNow: Bool = false
+    @Published var paused: PauseRecord? = nil
 
     @Published var sidebarSection: SidebarSection = .chat
     @Published var showInspector: Bool = false
@@ -841,7 +846,8 @@ final class AgentStore: ObservableObject {
             if let chain = rec.chainId { chainByConv[rec.id] = chain }
             let summary = ConversationSummary(
                 id: rec.id, title: rec.title, updatedAt: rec.updatedAt,
-                workspacePath: rec.workspacePath, messageCount: rec.messages.count
+                workspacePath: rec.workspacePath, messageCount: rec.messages.count,
+                isPaused: rec.paused != nil
             )
             fresh[url.lastPathComponent] = CachedSummary(modified: modified, size: size, chainId: rec.chainId, summary: summary)
             return summary
@@ -919,7 +925,8 @@ final class AgentStore: ObservableObject {
             title: title,
             updatedAt: effectiveDate,
             workspacePath: workspacePath,
-            messages: messages
+            messages: messages,
+            paused: coordinator.session(for: id)?.paused
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted]
@@ -985,6 +992,12 @@ final class AgentStore: ObservableObject {
         currentTurnStartedAt = state.currentTurnStartedAt
         lastModelActivityAt = state.lastModelActivityAt
         pendingApproval = state.pendingApproval
+        if canPause != state.canPause { canPause = state.canPause }
+        let pausing = state.pauseRequest != nil
+        if isPausing != pausing { isPausing = pausing }
+        let now = state.pauseRequest == .afterStep && !state.isRunningTool
+        if canPauseNow != now { canPauseNow = now }
+        if paused != state.paused { paused = state.paused }
     }
 
     private func mutateSession(_ id: String, _ block: (inout ConversationSessionState) -> Void) {
@@ -1021,10 +1034,12 @@ final class AgentStore: ObservableObject {
                     }
                     cur.toolCalls.append(contentsOf: tcs)
                     if let c = m.content { cur.text = Self.joinVisible(cur.text, c) }
+                    // A resumed task starts later by as long as the pause lasted.
+                    if let started = m.started_at { cur.startedAt = started }
                     cur.endedAt = m.timestamp
                     activeAssistant = cur
                 } else {
-                    activeAssistant = UIMessage(role: .assistant, text: m.content ?? "", reasoning: m.reasoning_content ?? "", toolCalls: tcs, startedAt: m.started_at, endedAt: m.timestamp)
+                    activeAssistant = UIMessage(role: .assistant, text: m.content ?? "", reasoning: m.reasoning_content ?? "", toolCalls: tcs, startedAt: m.started_at, timestamp: m.started_at ?? m.timestamp, endedAt: m.timestamp)
                 }
             default:
                 continue
@@ -1068,7 +1083,12 @@ final class AgentStore: ObservableObject {
         let tempBefore: URL? = (recWorkspace.resolvingSymlinksInPath().path != baseWorkspace.resolvingSymlinksInPath().path)
             ? baseWorkspace
             : nil
-        let grouped = earlierMessages(before: rec) + parseMessages(from: rec.messages)
+        var grouped = earlierMessages(before: rec) + parseMessages(from: rec.messages)
+        if rec.paused != nil, let last = grouped.indices.last {
+            // Tools that wait for the task to continue have not run yet.
+            let waiting = Set(TaskPause.unansweredCalls(in: rec.messages).map(\.id))
+            grouped[last].toolCalls.removeAll { waiting.contains($0.id) }
+        }
         let state = coordinator.ensureSession(
             id: rec.id,
             title: rec.title,
@@ -1082,10 +1102,11 @@ final class AgentStore: ObservableObject {
             s.workspaceBeforeTemp = tempBefore
             s.messages = grouped
             s.apiHistory = rec.messages
-            s.planSteps = []
+            s.planSteps = rec.paused?.plan ?? []
             s.modelAlert = nil
             s.isRunning = false
-            s.statusText = L10n.t("Ready", "Listo")
+            s.paused = rec.paused
+            s.statusText = rec.paused?.title ?? L10n.t("Ready", "Listo")
         }
         if let loaded = coordinator.session(for: rec.id) {
             applySessionToView(loaded)
@@ -1136,6 +1157,10 @@ final class AgentStore: ObservableObject {
         planSteps = []
         modelAlert = nil
         pendingApproval = nil
+        canPause = false
+        isPausing = false
+        canPauseNow = false
+        paused = nil
         isRunning = false
         isGeneratingImage = false
         imageGenProgress = 0.0
@@ -1169,6 +1194,47 @@ final class AgentStore: ObservableObject {
         }
         if currentConvId == id, let updated = coordinator.session(for: id) {
             applySessionToView(updated)
+        }
+    }
+
+    // MARK: - Pause
+
+    func pauseGeneration() {
+        guard let id = currentConvId else { return }
+        coordinator.requestPause(id)
+        mutateSession(id) { s in
+            guard s.pauseRequest != nil else { return }
+            s.statusText = L10n.t("Pausing when this step ends…", "Pausando al terminar este paso…")
+        }
+    }
+
+    func resumePaused() {
+        guard let id = currentConvId, let record = coordinator.session(for: id)?.paused, !coordinator.isRunning(id) else { return }
+        stallCountForCurrentTask = 0
+        stallRecoveryState = .generating
+        startResumed(id, record: record, request: record.request, hasNewMessage: false)
+    }
+
+    /// Ends a paused task; the chat and the files stay as they are.
+    func discardPause() {
+        guard let id = currentConvId, coordinator.session(for: id)?.paused != nil, !coordinator.isRunning(id) else { return }
+        mutateSession(id) { s in
+            s.paused = nil
+            s.planSteps = []
+            s.apiHistory = TaskPause.answeringPending(s.apiHistory, reason: "The user ended the task before this ran.")
+            s.statusText = L10n.t("Ready", "Listo")
+        }
+        saveCurrentConversation()
+    }
+
+    private func startResumed(_ id: String, record: PauseRecord, request: String, hasNewMessage: Bool) {
+        if let guide = record.hybridGuide { hybridGuides[id] = guide }
+        _ = coordinator.beginTask(id: id) { [weak self] in
+            await self?.runAgentLoop(convID: id, rawUserText: request, resuming: record, hasNewMessage: hasNewMessage)
+        }
+        mutateSession(id) { s in
+            s.planSteps = record.plan
+            s.statusText = L10n.t("Continuing…", "Continuando…")
         }
     }
 
@@ -1921,16 +1987,20 @@ final class AgentStore: ObservableObject {
             stallRecoveryState = .generating
         }
 
-        if ChatProviderMode.current == .geminiDirect && attachedFiles.isEmpty {
+        // A message sent during a pause guides the paused task, which belongs to the local agent.
+        let resumedTask = coordinator.session(for: currentConvId ?? "")?.paused
+        let mode: ChatProviderMode = resumedTask == nil ? .current : .local
+
+        if mode == .geminiDirect && attachedFiles.isEmpty {
             sendCloudDirectPrompt(text, provider: .gemini)
             return
         }
-        if ChatProviderMode.current == .claudeDirect && attachedFiles.isEmpty {
+        if mode == .claudeDirect && attachedFiles.isEmpty {
             sendCloudDirectPrompt(text, provider: .claude)
             return
         }
-        print("[HybridDebug] mode=\(ChatProviderMode.current) attachedFiles=\(attachedFiles.count) hasAPIKey=\(GeminiCloudClient.hasAPIKey)")
-        if ChatProviderMode.current == .hybrid && attachedFiles.isEmpty {
+        print("[HybridDebug] mode=\(mode) attachedFiles=\(attachedFiles.count) hasAPIKey=\(GeminiCloudClient.hasAPIKey)")
+        if mode == .hybrid && attachedFiles.isEmpty {
             sendHybridPrompt(text)
             return
         }
@@ -1994,7 +2064,8 @@ final class AgentStore: ObservableObject {
             userDisplay = UIMessage(role: .user, text: bundle.displayPrompt)
         }
 
-        let currentSaved = apiHistory
+        // Tools left without an answer by a pause or by Stop.
+        let currentSaved = TaskPause.answeringPending(apiHistory, reason: "Not run: the user interrupted the task and wrote a new message.")
         let currentUIMsgs = messages
         coordinator.updateSession(targetConvId) { s in
             s.title = convTitle
@@ -2004,10 +2075,10 @@ final class AgentStore: ObservableObject {
             s.activeClassSubfolder = convClassSub
             s.apiHistory = currentSaved + (newSavedUser.map { [$0] } ?? [])
             s.messages = currentUIMsgs + [userDisplay]
-            s.planSteps = []
+            s.planSteps = resumedTask?.plan ?? []
             s.modelAlert = nil
             s.lastModelActivityAt = Date()
-            s.statusText = pendingTasks.isEmpty ? "Connecting to Splash…" : L10n.t("Preparing attachment…", "Preparando adjunto…")
+            s.statusText = pendingTasks.isEmpty ? L10n.t("Connecting to Splash…", "Conectando con Splash…") : L10n.t("Preparing attachment…", "Preparando adjunto…")
         }
         if let updated = coordinator.session(for: targetConvId) {
             applySessionToView(updated)
@@ -2017,13 +2088,16 @@ final class AgentStore: ObservableObject {
             }
         }
 
+        if let guide = resumedTask?.hybridGuide { hybridGuides[targetConvId] = guide }
         _ = coordinator.beginTask(id: targetConvId) { [weak self] in
             await self?.runAgentLoop(
                 convID: targetConvId,
                 pendingAttachments: attachments,
                 pendingTasks: pendingTasks,
                 userMsgIndex: pendingTasks.isEmpty ? nil : userMsgIndex,
-                rawUserText: text
+                rawUserText: text,
+                resuming: resumedTask,
+                hasNewMessage: resumedTask != nil
             )
         }
         if let updated = coordinator.session(for: targetConvId), currentConvId == targetConvId {
@@ -2236,7 +2310,9 @@ final class AgentStore: ObservableObject {
         pendingAttachments: [ChatAttachment] = [],
         pendingTasks: [UUID: Task<ChatAttachment?, Never>] = [:],
         userMsgIndex: Int? = nil,
-        rawUserText: String = ""
+        rawUserText: String = "",
+        resuming: PauseRecord? = nil,
+        hasNewMessage: Bool = false
     ) async {
         guard let initialSession = coordinator.session(for: turnConvId) else { return }
         let turnTitle = initialSession.title
@@ -2249,10 +2325,41 @@ final class AgentStore: ObservableObject {
         var lastFailedToolName = ""
         var consecutiveToolFailures = 0
         var finishedWithMaxSteps = false
+        var turnStarted = false
+
+        // Kept until the first resumed step is saved, so a failed start stays paused.
+        var unusedPause = resuming
+        // Where to pause before the first step: nothing has run yet.
+        var pauseBeforeStart = resuming ?? PauseRecord(
+            request: rawUserText, plan: [], planWritten: false, step: 0, maxSteps: Self.maxAgentSteps,
+            graceGranted: false, continuations: 0, hasNewWork: false, hybridGuide: hybridGuides[turnConvId], files: [:]
+        )
+        pauseBeforeStart.request = rawUserText
+        var isPausing: Bool { coordinator.session(for: turnConvId)?.pauseRequest != nil }
+        func pause(_ record: PauseRecord) {
+            mutateSession(turnConvId) { s in
+                s.paused = record
+                s.pauseRequest = nil
+                s.planSteps = record.plan
+                s.modelAlert = nil
+                s.statusText = record.title
+            }
+        }
+        mutateSession(turnConvId) { s in s.canPause = true }
 
         defer {
             coordinator.releaseInferenceSlot(for: turnConvId)
+            if coordinator.session(for: turnConvId)?.paused == nil {
+                if isPausing, !turnStarted {
+                    pause(pauseBeforeStart)
+                } else if let unusedPause, !Task.isCancelled {
+                    pause(unusedPause)
+                }
+            }
             mutateSession(turnConvId) { s in
+                s.canPause = false
+                s.pauseRequest = nil
+                s.isRunningTool = false
                 s.watchdogTask?.cancel()
                 s.watchdogTask = nil
                 s.isRunning = false
@@ -2260,7 +2367,7 @@ final class AgentStore: ObservableObject {
                 s.isGeneratingImage = false
                 s.currentTurnStartedAt = nil
                 s.pendingApproval = nil
-                s.planSteps = []
+                if s.paused == nil { s.planSteps = [] }
                 if let last = s.messages.indices.last, s.messages[last].isStreaming {
                     s.messages[last].isStreaming = false
                     s.messages[last].endedAt = Date()
@@ -2305,7 +2412,8 @@ final class AgentStore: ObservableObject {
                     resolved.append(att)
                 }
             }
-            if Task.isCancelled { return }
+            // Pausing still keeps the message and its attachments.
+            if Task.isCancelled, !isPausing { return }
             let willUseVision = selectedPreset.enablesVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision != false)
             let bundle = Self.buildPromptBundle(text: rawUserText, attachments: resolved, visionEnabled: willUseVision)
             mutateSession(turnConvId) { s in
@@ -2467,10 +2575,33 @@ final class AgentStore: ObservableObject {
             working.append(dict)
         }
 
+        // Tools the pause left waiting run first, without asking the model again.
+        let changedInPause = resuming.map { TaskPause.changedFiles(since: $0.files, workspace: turnWorkspaceURL) } ?? []
+        var waitingCalls = resuming == nil ? [] : TaskPause.unansweredCalls(in: seedHistory)
+        var pauseNote = resuming == nil ? nil : TaskPause.note(changed: changedInPause, hasNewMessage: hasNewMessage)
+
         // Single UIMessage shared across all steps of this turn in THIS conversation only.
-        let turnStart = Date()
+        var turnStart = Date()
         var msgIndex = 0
+        var combinedReasoning = ""
+        var finalVisibleText = ""
         mutateSession(turnConvId) { s in
+            if resuming != nil, !hasNewMessage, let last = s.messages.indices.last, s.messages[last].role == .assistant {
+                // Goes on in the same answer, without counting the time it was paused.
+                msgIndex = last
+                let shown = s.messages[last]
+                let worked = shown.elapsedSeconds.map(Double.init)
+                    ?? max(0, shown.startedAt.flatMap { shown.endedAt?.timeIntervalSince($0) } ?? 0)
+                turnStart = turnStart.addingTimeInterval(-worked)
+                combinedReasoning = s.messages[last].reasoning
+                finalVisibleText = s.messages[last].text
+                turnToolCallsCount = s.messages[last].toolCalls.count
+                s.messages[last].startedAt = turnStart
+                s.messages[last].endedAt = nil
+                s.messages[last].errorText = nil
+                s.messages[last].isStreaming = true
+                return
+            }
             msgIndex = s.messages.count
             var localMsg = UIMessage(role: .assistant, isStreaming: true, startedAt: turnStart)
             if let orch = self.pendingOrchestratorLabel {
@@ -2479,23 +2610,49 @@ final class AgentStore: ObservableObject {
             }
             s.messages.append(localMsg)
         }
-        var combinedReasoning = ""
-        var finalVisibleText = ""
 
-        var effectiveMaxSteps = Self.maxAgentSteps
-        var stepGraceGranted = false
+        // A new message gets the full step limit again; plain resuming does not.
+        let earlier = hasNewMessage ? nil : resuming
+        var effectiveMaxSteps = max(Self.maxAgentSteps, earlier?.maxSteps ?? 0)
+        var stepGraceGranted = earlier?.graceGranted ?? false
         var askedForResults = false
-        var continuations = 0
-        var workKeys: Set<String> = []
+        var continuations = earlier?.continuations ?? 0
+        var workKeys: Set<String> = earlier?.hasNewWork == true ? ["before the pause"] : []
         var workAtLastContinuation = 0
-        var planWrittenThisTurn = false
-        var step = 0
+        var planWrittenThisTurn = resuming?.planWritten ?? false
+        // The step that asked for the waiting tools was already counted.
+        var step = max(0, (earlier?.step ?? 0) - (waitingCalls.isEmpty ? 0 : 1))
         var turnMadeProgress = false
         var failureCounts: [String: Int] = [:]
         var invalidArgsCount = 0
         var abortReason: String? = nil
         var turnChangedFiles: Set<String> = []
+        func pauseHere(afterStep done: Int) {
+            mutateSession(turnConvId) { s in
+                guard s.messages.indices.contains(msgIndex) else { return }
+                s.messages[msgIndex].isStreaming = false
+                s.messages[msgIndex].elapsedSeconds = max(1, Int(Date().timeIntervalSince(turnStart)))
+                s.messages[msgIndex].endedAt = Date()
+            }
+            let session = coordinator.session(for: turnConvId)
+            pause(PauseRecord(
+                request: rawUserText, plan: session?.planSteps ?? [], planWritten: planWrittenThisTurn,
+                step: done, maxSteps: effectiveMaxSteps, graceGranted: stepGraceGranted,
+                continuations: continuations, hasNewWork: workKeys.count > workAtLastContinuation,
+                hybridGuide: guide.isEmpty ? nil : guide.trimmingCharacters(in: .whitespacesAndNewlines),
+                files: TaskPause.fileTimes(in: session?.apiHistory ?? [], workspace: turnWorkspaceURL)
+            ))
+        }
+        turnStarted = true
         while step < effectiveMaxSteps {
+            if isPausing {
+                pauseHere(afterStep: step)
+                return
+            }
+            if waitingCalls.isEmpty, let note = pauseNote {
+                working.append(["role": "user", "content": note])
+                pauseNote = nil
+            }
             step += 1
             if Task.isCancelled { break }
             let level = reasoningLevel
@@ -2560,7 +2717,7 @@ final class AgentStore: ObservableObject {
             self.contextMaxTokens = liveMaxCtx
 
             // Evaluar relevo automático ANTES de que la compactación esconda el crecimiento
-            if step > 1 {
+            if step > 1, waitingCalls.isEmpty {
 
                 let decision = HandoffController.evaluate(
                     usedTokens: estTokens,
@@ -2640,6 +2797,8 @@ final class AgentStore: ObservableObject {
                 }
             }
 
+            // Tools that wait to run keep their request whole; the next step trims.
+            let untrimmed = working
             if estTokens > softBudget {
                 mutateSession(turnConvId) { s in
                     s.statusText = L10n.t("Compacting context…", "Compactando contexto…")
@@ -2651,7 +2810,7 @@ final class AgentStore: ObservableObject {
                 working, window: liveMaxCtx, maxOutput: level.maxOutputTokens, toolTokens: toolTokens,
                 scale: tokenScale, currentRequest: rawUserText
             )
-            working = request.messages
+            working = waitingCalls.isEmpty ? request.messages : untrimmed
             self.contextUsedTokens = request.promptTokens
             if Double(estTokens) >= Double(liveMaxCtx) * 0.80 {
                 let beforeK = String(format: "%.1f", Double(estTokens) / 1024.0)
@@ -2692,7 +2851,9 @@ final class AgentStore: ObservableObject {
             var truncated = false
             var approxTokens = 0
             var reasoningTokensThisStep = 0
-            var stepFinished = false
+            let resumedCalls = waitingCalls
+            waitingCalls = []
+            var stepFinished = !resumedCalls.isEmpty
 
             while !stepFinished {
                 var payload: [String: Any] = [
@@ -2894,6 +3055,18 @@ final class AgentStore: ObservableObject {
                 }
             }
 
+            if coordinator.session(for: turnConvId)?.pauseRequest == .now, resumedCalls.isEmpty {
+                // Paused at once: this step is dropped and runs again later.
+                mutateSession(turnConvId) { s in
+                    if s.messages.indices.contains(msgIndex) {
+                        s.messages[msgIndex].reasoning = combinedReasoning
+                        s.messages[msgIndex].text = finalVisibleText
+                    }
+                }
+                pauseHere(afterStep: step - 1)
+                return
+            }
+
             let now = Date()
             if !reasoningBuf.isEmpty {
                 combinedReasoning = combinedReasoning.isEmpty ? reasoningBuf : combinedReasoning + "\n\n---\n\n" + reasoningBuf
@@ -2908,9 +3081,9 @@ final class AgentStore: ObservableObject {
                 if s.messages.indices.contains(msgIndex) {
                     s.messages[msgIndex].elapsedSeconds = max(1, Int(now.timeIntervalSince(turnStart)))
                     if !combinedReasoning.isEmpty { s.messages[msgIndex].reasoning = combinedReasoning }
-                    s.messages[msgIndex].metricsText = metric
+                    if resumedCalls.isEmpty { s.messages[msgIndex].metricsText = metric }
                 }
-                s.latestMetrics = metric
+                if resumedCalls.isEmpty { s.latestMetrics = metric }
             }
             if tokCount > 0 {
                 let modelUsed = selectedModel.isEmpty ? (engine.liveModels.first?.id ?? "local") : selectedModel
@@ -2923,7 +3096,7 @@ final class AgentStore: ObservableObject {
                 )
             }
 
-            let sortedCalls: [SavedToolCall] = toolChunks.keys.sorted().compactMap { idx in
+            let sortedCalls: [SavedToolCall] = !resumedCalls.isEmpty ? resumedCalls : toolChunks.keys.sorted().compactMap { idx in
                 guard let slot = toolChunks[idx], !slot.name.isEmpty else { return nil }
                 let id = slot.id.isEmpty ? "call_\(UUID().uuidString.prefix(10))" : slot.id
                 return SavedToolCall(id: id, type: "function", function: .init(name: slot.name, arguments: slot.args.isEmpty ? "{}" : slot.args))
@@ -2938,8 +3111,9 @@ final class AgentStore: ObservableObject {
                 timestamp: Date(),
                 started_at: turnStart
             )
-            mutateSession(turnConvId) { s in
-                s.apiHistory.append(savedAssistant)
+            if resumedCalls.isEmpty {
+                mutateSession(turnConvId) { s in s.apiHistory.append(savedAssistant) }
+                unusedPause = nil
             }
             if let snap = coordinator.session(for: turnConvId) {
                 saveConversationSnapshot(id: turnConvId, title: turnTitle, workspacePath: turnWorkspacePath, messages: snap.apiHistory)
@@ -2952,7 +3126,8 @@ final class AgentStore: ObservableObject {
                     ["id": $0.id, "type": $0.type, "function": ["name": $0.function.name, "arguments": $0.function.arguments]]
                 }
             }
-            working.append(asstDict)
+            // Resumed tools: the request for them is already in the history.
+            if resumedCalls.isEmpty { working.append(asstDict) }
 
             // Terminó de trabajar sin escribir nada: pedir los resultados una sola vez.
             if sortedCalls.isEmpty, !Task.isCancelled, !askedForResults, turnToolCallsCount > 0, step < effectiveMaxSteps,
@@ -2993,6 +3168,12 @@ final class AgentStore: ObservableObject {
                 }
             }
 
+            // Cut at the output limit with a pause asked for: there is work left.
+            if isPausing, sortedCalls.isEmpty, truncated || Task.isCancelled {
+                pauseHere(afterStep: step)
+                return
+            }
+
             if sortedCalls.isEmpty || Task.isCancelled {
                 mutateSession(turnConvId) { s in
                     if s.messages.indices.contains(msgIndex) {
@@ -3007,6 +3188,10 @@ final class AgentStore: ObservableObject {
 
             // Execute tools sequentially inside THIS conversation's workspace/class scope.
             for call in sortedCalls {
+                if isPausing {
+                    pauseHere(afterStep: step)
+                    return
+                }
                 if Task.isCancelled { break }
                 var tcIndex = 0
                 mutateSession(turnConvId) { s in
@@ -3026,6 +3211,18 @@ final class AgentStore: ObservableObject {
                         }
                     }
                     appendToolResult(convID: turnConvId, call: call, content: "{\"error\":\"Skipped: stopped after repeated failures of \(failed).\"}", working: &working)
+                    continue
+                }
+
+                if !resumedCalls.isEmpty, let path = TaskPause.path(of: call), changedInPause.contains(path) {
+                    mutateSession(turnConvId) { s in
+                        if s.messages.indices.contains(msgIndex), s.messages[msgIndex].toolCalls.indices.contains(tcIndex) {
+                            s.messages[msgIndex].toolCalls[tcIndex].ok = false
+                            s.messages[msgIndex].toolCalls[tcIndex].summary = L10n.t("The file changed during the pause", "El archivo cambió durante la pausa")
+                        }
+                    }
+                    appendToolResult(convID: turnConvId, call: call, content: #"{"error":"Not run: the user changed this file during the pause. Read it again first."}"#, working: &working)
+                    unusedPause = nil
                     continue
                 }
 
@@ -3060,6 +3257,14 @@ final class AgentStore: ObservableObject {
                             s.approvalContinuation = cont
                         }
                     }
+                    if isPausing {
+                        // It asks for permission again when the task continues.
+                        mutateSession(turnConvId) { s in
+                            if s.messages.indices.contains(msgIndex) { s.messages[msgIndex].toolCalls.removeAll { $0.id == call.id } }
+                        }
+                        pauseHere(afterStep: step)
+                        return
+                    }
                     approved = (decision == .allowOnce)
                 }
 
@@ -3078,6 +3283,7 @@ final class AgentStore: ObservableObject {
                 mutateSession(turnConvId) { s in
                     s.statusText = L10n.t("Running \(call.function.name)…", "Ejecutando \(call.function.name)…")
                     s.lastModelActivityAt = Date()
+                    s.isRunningTool = true
                     if s.modelAlert?.id == "stall-warn" || s.modelAlert?.id == "stall-crit" { s.modelAlert = nil }
                     if isImgGenCall {
                         s.isGeneratingImage = true
@@ -3124,6 +3330,8 @@ final class AgentStore: ObservableObject {
                         s.imageGenETASeconds = nil
                     }
                 }
+                mutateSession(turnConvId) { s in s.isRunningTool = false }
+                unusedPause = nil
                 let durMs = Int(Date().timeIntervalSince(tTool) * 1000)
 
                 mutateSession(turnConvId) { s in

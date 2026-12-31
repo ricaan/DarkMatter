@@ -509,6 +509,11 @@ private struct ChatSidebarView: View {
                                     ProgressView()
                                         .controlSize(.mini)
                                         .help(L10n.t("Generating…", "Generando…"))
+                                } else if conv.isPaused {
+                                    Image(systemName: "pause.circle.fill")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(DMTheme.accentBlue)
+                                        .help(L10n.t("Paused", "En pausa"))
                                 }
                             }
                             .padding(.horizontal, 10)
@@ -762,6 +767,11 @@ private struct ChatMainView: View {
                                 )
                                 .frame(maxWidth: 760, alignment: .leading)
                                 .frame(maxWidth: .infinity)
+                            }
+                            if let paused = store.paused, !store.isRunning {
+                                PausedTaskCard(record: paused, onResume: store.resumePaused, onDiscard: store.discardPause)
+                                    .frame(maxWidth: 760)
+                                    .frame(maxWidth: .infinity)
                             }
                             if let alert = store.modelAlert {
                                 ModelAlertBanner(alert: alert, onStop: {
@@ -1181,6 +1191,9 @@ private struct ChatMainView: View {
 
                         // Send / Stop circular button
                         if store.isRunning {
+                            if store.canPause && !store.isGeneratingImage {
+                                PauseButton(isPausing: store.isPausing, canPauseNow: store.canPauseNow, action: store.pauseGeneration)
+                            }
                             Button(action: { store.stopGeneration() }) {
                                 Image(systemName: "stop.fill")
                                     .font(.system(size: 10.5, weight: .bold))
@@ -1188,6 +1201,8 @@ private struct ChatMainView: View {
                                     .modifier(ComposerControl(fill: DMTheme.danger, circle: true))
                             }
                             .buttonStyle(.plain)
+                            .help(L10n.t("Stop: ends the task", "Detener: termina la tarea"))
+                            .accessibilityLabel(L10n.t("Stop", "Detener"))
                         } else {
                             let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.attachedFiles.isEmpty
                             Button(action: send) {
@@ -1807,9 +1822,9 @@ private struct MessageRow: View {
     private var replyTimes: String {
         let modelName = msg.replyModelLabel ?? "Qwen / Local"
         if let end = msg.endedAt {
-            return "Started \(clock(msg.timestamp)) · Ended \(clock(end)) · \(modelName)"
+            return L10n.t("Started \(clock(msg.timestamp)) · Ended \(clock(end))", "Inicio \(clock(msg.timestamp)) · Fin \(clock(end))") + " · \(modelName)"
         }
-        return "Started \(clock(msg.timestamp)) · \(modelName)"
+        return L10n.t("Started", "Inicio") + " \(clock(msg.timestamp)) · \(modelName)"
     }
 
     var body: some View {
@@ -1952,6 +1967,81 @@ private struct ModelAlertBanner: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(tint.opacity(0.32), lineWidth: 1)
         )
+    }
+}
+
+struct PauseButton: View {
+    let isPausing: Bool
+    let canPauseNow: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: "pause.fill")
+                    .font(.system(size: 11, weight: .bold))
+                if isPausing {
+                    Text(canPauseNow ? L10n.t("Pause now", "Pausar ya") : L10n.t("Pausing…", "Pausando…"))
+                        .font(DMFont.medium(11.5))
+                }
+            }
+            .foregroundStyle(isPausing ? DMTheme.accentBlue : DMTheme.textPrimary)
+            .modifier(ComposerControl(fill: DMTheme.elevated, circle: !isPausing))
+        }
+        .buttonStyle(.motion)
+        .disabled(isPausing && !canPauseNow)
+        .fixedSize()
+        .help(help)
+        .accessibilityLabel(L10n.t("Pause", "Pausar"))
+        .accessibilityHint(help)
+    }
+
+    private var help: String {
+        if canPauseNow { return L10n.t("Pausing when this step ends. Click to pause now and repeat the step later.", "Se pausa al terminar este paso. Haz clic para pausar ya y repetir el paso después.") }
+        if isPausing { return L10n.t("Pausing when the running tool ends", "Se pausa cuando termine la herramienta en curso") }
+        return L10n.t("Pause: saves the work to continue later", "Pausar: guarda el trabajo para continuar después")
+    }
+}
+
+struct PausedTaskCard: View {
+    let record: PauseRecord
+    let onResume: () -> Void
+    let onDiscard: () -> Void
+
+    var body: some View {
+        HStack(spacing: 11) {
+            Image(systemName: "pause.circle.fill")
+                .font(.system(size: 20))
+                .foregroundStyle(DMTheme.accentBlue)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(record.title)
+                    .font(DMFont.demi(13))
+                    .foregroundStyle(DMTheme.textPrimary)
+                Text(record.detail)
+                    .font(DMFont.regular(11.5))
+                    .foregroundStyle(DMTheme.textSecondary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 8)
+            Button(L10n.t("End task", "Terminar"), action: onDiscard)
+                .buttonStyle(.plain)
+                .font(DMFont.medium(12))
+                .foregroundStyle(DMTheme.textSecondary)
+                .help(L10n.t("Ends the task here. The chat and the files stay.", "Termina la tarea aquí. El chat y los archivos se quedan."))
+            Button(action: onResume) {
+                Label(L10n.t("Continue", "Continuar"), systemImage: "play.fill")
+                    .font(DMFont.demi(12))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 7)
+                    .background(DMTheme.actionBlue, in: Capsule())
+            }
+            .buttonStyle(.motion)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.borderStrong))
     }
 }
 

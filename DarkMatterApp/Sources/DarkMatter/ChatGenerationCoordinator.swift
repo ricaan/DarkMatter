@@ -29,6 +29,12 @@ struct ConversationSessionState {
     var pendingApproval: PendingApprovalItem? = nil
     var allowAllThisTurn: Bool = false
 
+    /// Only the local agent can pause: cloud answers and image generation cannot be continued.
+    var canPause: Bool = false
+    var pauseRequest: PauseRequest? = nil
+    var isRunningTool: Bool = false
+    var paused: PauseRecord? = nil
+
     var approvalContinuation: CheckedContinuation<ApprovalDecision, Never>? = nil
     var runTask: Task<Void, Never>? = nil
     var watchdogTask: Task<Void, Never>? = nil
@@ -130,6 +136,9 @@ final class ChatGenerationCoordinator: ObservableObject {
             state.isRunning = true
             state.allowAllThisTurn = false
             state.modelAlert = nil
+            state.pauseRequest = nil
+            state.isRunningTool = false
+            state.paused = nil
             state.lastModelActivityAt = Date()
             state.currentTurnStartedAt = Date()
         }
@@ -208,7 +217,10 @@ final class ChatGenerationCoordinator: ObservableObject {
         state.imageGenETASeconds = nil
         state.currentTurnStartedAt = nil
         state.planSteps = []
-        state.statusText = "Stopped"
+        state.canPause = false
+        state.pauseRequest = nil
+        state.isRunningTool = false
+        state.statusText = L10n.t("Stopped", "Detenido")
         if let idx = state.messages.indices.last, state.messages[idx].isStreaming {
             state.messages[idx].isStreaming = false
             state.messages[idx].endedAt = Date()
@@ -216,6 +228,26 @@ final class ChatGenerationCoordinator: ObservableObject {
         sessions[id] = state
         syncPublishedFlags(for: id, state: state)
         return wasActiveSlot
+    }
+
+    /// Asks conversation `id` to pause at a safe point. A second request while the model writes pauses at once;
+    /// a running tool always finishes, so no file or command is left half done.
+    func requestPause(_ id: String) {
+        guard var state = sessions[id], state.isRunning, state.canPause, !state.isGeneratingImage else { return }
+        let wantsNow = state.pauseRequest != nil
+        state.pauseRequest = wantsNow && !state.isRunningTool ? .now : (state.pauseRequest ?? .afterStep)
+        let approval = state.approvalContinuation
+        state.approvalContinuation = nil
+        if approval != nil { state.pendingApproval = nil }
+        sessions[id] = state
+        syncPublishedFlags(for: id, state: state)
+        approval?.resume(returning: .deny)
+        if slotWaiters[id] != nil {
+            // Still waiting for its turn: nothing to finish.
+            removeFromQueue(id, resumeCancelled: true)
+        } else if state.pauseRequest == .now {
+            state.runTask?.cancel()
+        }
     }
 
     func cancelAll() {
@@ -254,7 +286,10 @@ final class ChatGenerationCoordinator: ObservableObject {
             state.isQueued = false
             state.currentTurnStartedAt = nil
             state.pendingApproval = nil
-            state.planSteps = []
+            state.canPause = false
+            state.pauseRequest = nil
+            state.isRunningTool = false
+            if state.paused == nil { state.planSteps = [] }
         }
     }
 

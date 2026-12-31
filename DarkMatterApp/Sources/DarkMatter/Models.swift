@@ -339,6 +339,7 @@ struct ConversationSummary: Identifiable, Codable, Equatable {
     var updatedAt: Date
     var workspacePath: String
     var messageCount: Int
+    var isPaused = false
 }
 
 struct SavedMessage: Codable {
@@ -501,4 +502,5 @@ struct ConversationRecord: Codable {
     var updatedAt: Date
     var workspacePath: String
     var messages: [SavedMessage]
+    var paused: PauseRecord? = nil
 }

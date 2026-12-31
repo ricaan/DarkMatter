@@ -83,13 +83,13 @@ enum L10n {
     }
     static func reasonedWithTools(_ count: Int) -> String {
         if isSpanish {
-            return "Razonó · \(count) acción\(count == 1 ? "" : "es")"
+            return "Razonó · \(count) \(count == 1 ? "acción" : "acciones")"
         }
         return "Thought · \(count) tool call\(count == 1 ? "" : "s")"
     }
     static func toolCount(_ count: Int) -> String {
         if isSpanish {
-            return "\(count) acción\(count == 1 ? "" : "es")"
+            return "\(count) \(count == 1 ? "acción" : "acciones")"
         }
         return "\(count) tool call\(count == 1 ? "" : "s")"
     }
