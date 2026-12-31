@@ -2,10 +2,23 @@
 
 ## [Unreleased] - 2026-12-31
 ### Added
+- Hover animations for buttons, sidebar rows and starter cards (off with Reduce Motion).
 - Claude (Opus 5.6, Sonnet 5.6, Haiku 5.5) as a direct chat mode and as the hybrid planner. Its API key is stored in the macOS Keychain.
 - Result tables with colored statuses, selectable options to continue, and a reusable text box with copy and expand.
 
+### Changed
+- `package-app.sh` builds `build/DarkMatter.app` with the Splash engine included, so it runs without Splash.app.
+- File tree refresh is about 9x faster (82 ms to 9 ms with 1,500 files); saving a chat no longer re-reads every other chat.
+- Streaming redraws at most ~15 times per second instead of once per token.
+
+### Removed
+- Freefall integration and its Accessibility, ScreenCaptureKit, AVFoundation and Speech framework links.
+
 ### Fixed
+- Image models download over 8 parallel connections, resume after an interruption, verify SHA-256 and no longer stop after 60 minutes (`ModelDownloadScript.swift`).
+- Stopping a chat or cancelling one download no longer kills the other downloads; failed downloads keep their files and offer Retry.
+- The Downloads dropdown opens and closes at once and always sits below its button.
+- Tests store their data in a temporary folder instead of the user's real history.
 - Every request now fits the engine's real context window: recent results, tool arguments and old steps are trimmed when compaction is not enough (`ContextBudget.swift`).
 - The context label shows the running engine's window instead of the reasoning level's target (96K vs 64K).
 - Hybrid mode keeps the user's full prompt; Gemini's plan is passed to the local agent as guidance only.

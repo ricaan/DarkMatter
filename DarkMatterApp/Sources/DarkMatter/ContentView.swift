@@ -4005,100 +4005,133 @@ private struct SplashUpdatesSettingsBlock: View {
     @ObservedObject var engine: EngineManager
     @ObservedObject var store: AgentStore
 
-    var body: some View {
-        VStack(spacing: 0) {
-            // Row 1: Splash.app version & status + Check now
-            HStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Splash.app \(updater.installedVersion)")
-                        .font(DMFont.medium(13.5))
-                        .foregroundStyle(DMTheme.textPrimary)
-                    Text(updater.isInstalling
-                         ? updater.progressText
-                         : (updater.lastError ?? (updater.statusMessage.isEmpty ? "Up to date" : updater.statusMessage)))
-                        .font(DMFont.regular(13))
-                        .foregroundStyle(updater.lastError != nil ? Color(hex: 0xFF6B6B) : DMTheme.textSecondary)
-                }
-                Spacer()
-                if updater.isChecking || updater.isInstalling {
-                    ProgressView().controlSize(.small)
-                } else {
-                    HStack(spacing: 8) {
-                        Button("Check now") {
-                            Task { await updater.checkForUpdates(silent: false) }
+    /// Version of the engine shipped inside DarkMatter.app, if this copy includes one.
+    private static let bundledVersion: String? = {
+        guard let root = EngineManager.bundledSplashRoot else { return nil }
+        let data = try? Data(contentsOf: root.appendingPathComponent("release.json"))
+        let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        return json?["version"] as? String ?? ""
+    }()
+
+    @ViewBuilder
+    private var externalSplashRows: some View {
+        // Row 1: Splash.app version & status + Check now
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Splash.app \(updater.installedVersion)")
+                    .font(DMFont.medium(13.5))
+                    .foregroundStyle(DMTheme.textPrimary)
+                Text(updater.isInstalling
+                     ? updater.progressText
+                     : (updater.lastError ?? (updater.statusMessage.isEmpty ? "Up to date" : updater.statusMessage)))
+                    .font(DMFont.regular(13))
+                    .foregroundStyle(updater.lastError != nil ? Color(hex: 0xFF6B6B) : DMTheme.textSecondary)
+            }
+            Spacer()
+            if updater.isChecking || updater.isInstalling {
+                ProgressView().controlSize(.small)
+            } else {
+                HStack(spacing: 8) {
+                    Button("Check now") {
+                        Task { await updater.checkForUpdates(silent: false) }
+                    }
+                    .buttonStyle(.plain)
+                    .font(DMFont.demi(12.5))
+                    .foregroundStyle(DMTheme.textPrimary)
+                    .padding(.horizontal, 14)
+                    .frame(height: 32)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                    if updater.updateAvailable {
+                        Button("Install update") {
+                            Task { await updater.installLatestUpdate { engine.stopEngine() } }
                         }
                         .buttonStyle(.plain)
                         .font(DMFont.demi(12.5))
-                        .foregroundStyle(DMTheme.textPrimary)
+                        .foregroundStyle(.white)
                         .padding(.horizontal, 14)
                         .frame(height: 32)
-                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                        if updater.updateAvailable {
-                            Button("Install update") {
-                                Task { await updater.installLatestUpdate { engine.stopEngine() } }
-                            }
-                            .buttonStyle(.plain)
-                            .font(DMFont.demi(12.5))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .frame(height: 32)
-                            .background(Color(hex: 0x3D63E0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
+                        .background(Color(hex: 0x3D63E0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .frame(minHeight: 56)
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 56)
 
-            if updater.isInstalling {
-                ProgressView(value: updater.progressFraction)
-                    .tint(Color(hex: 0x3D63E0))
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 12)
+        if updater.isInstalling {
+            ProgressView(value: updater.progressFraction)
+                .tint(Color(hex: 0x3D63E0))
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+        }
+
+        Rectangle()
+            .fill(DMTheme.border.opacity(0.5))
+            .frame(height: 1)
+
+        // Row 2: Auto-check on launch
+        HStack(spacing: 16) {
+            Text("Auto-check on launch")
+                .font(DMFont.medium(13.5))
+                .foregroundStyle(DMTheme.textPrimary)
+            Spacer()
+            Toggle("", isOn: $updater.autoCheck)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(Color(hex: 0x3D63E0))
+                .accessibilityLabel("Auto-check on launch")
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 56)
+
+        Rectangle()
+            .fill(DMTheme.border.opacity(0.5))
+            .frame(height: 1)
+
+        // Row 3: Auto-install updates
+        HStack(spacing: 16) {
+            Text("Auto-install updates")
+                .font(DMFont.medium(13.5))
+                .foregroundStyle(DMTheme.textPrimary)
+            Spacer()
+            Toggle("", isOn: $updater.autoInstall)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(Color(hex: 0x3D63E0))
+                .accessibilityLabel("Auto-install updates")
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 56)
+
+        Rectangle()
+            .fill(DMTheme.border.opacity(0.5))
+            .frame(height: 1)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let version = Self.bundledVersion {
+                HStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(L10n.t("Splash engine \(version), included", "Motor Splash \(version), incluido"))
+                            .font(DMFont.medium(13.5))
+                            .foregroundStyle(DMTheme.textPrimary)
+                        Text(L10n.t("Works without Splash.app. It updates together with DarkMatter.", "Funciona sin Splash.app. Se actualiza junto con DarkMatter."))
+                            .font(DMFont.regular(13))
+                            .foregroundStyle(DMTheme.textSecondary)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 56)
+
+                Rectangle()
+                    .fill(DMTheme.border.opacity(0.5))
+                    .frame(height: 1)
+            } else {
+                externalSplashRows
             }
-
-            Rectangle()
-                .fill(DMTheme.border.opacity(0.5))
-                .frame(height: 1)
-
-            // Row 2: Auto-check on launch
-            HStack(spacing: 16) {
-                Text("Auto-check on launch")
-                    .font(DMFont.medium(13.5))
-                    .foregroundStyle(DMTheme.textPrimary)
-                Spacer()
-                Toggle("", isOn: $updater.autoCheck)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(Color(hex: 0x3D63E0))
-                    .accessibilityLabel("Auto-check on launch")
-            }
-            .padding(.horizontal, 16)
-            .frame(minHeight: 56)
-
-            Rectangle()
-                .fill(DMTheme.border.opacity(0.5))
-                .frame(height: 1)
-
-            // Row 3: Auto-install updates
-            HStack(spacing: 16) {
-                Text("Auto-install updates")
-                    .font(DMFont.medium(13.5))
-                    .foregroundStyle(DMTheme.textPrimary)
-                Spacer()
-                Toggle("", isOn: $updater.autoInstall)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(Color(hex: 0x3D63E0))
-                    .accessibilityLabel("Auto-install updates")
-            }
-            .padding(.horizontal, 16)
-            .frame(minHeight: 56)
-
-            Rectangle()
-                .fill(DMTheme.border.opacity(0.5))
-                .frame(height: 1)
 
             // Row 4: Thinking budget limit (default 2048)
             HStack(spacing: 16) {

@@ -11,4 +11,8 @@
 - Hecho: límite real de contexto, etiqueta de contexto, prompt original en híbrido, anuncio y resultados. `swift test` 37/37.
 - Sin probar en la app con un modelo real ni con Gemini.
 - Hecho: tabla de resultados con estados, opciones para seguir, caja de prompt y Claude como proveedor. `swift test` 46/46. Falta probar con una API key real de Claude.
+- Hecho: tests aislados del historial real, árbol de archivos y lista de chats más rápidos, streaming limitado a ~15 redibujados/s, Freefall eliminado. `swift test` 49/49 (1 omitido). El streaming no se ha probado con un modelo real.
+- Hecho: animaciones al pasar el cursor (`HoverMotion.swift`), apagadas con Reducir movimiento.
+- Hecho: descargas de imagen en paralelo con reanudación, menú de descargas, y app standalone con `./package-app.sh`. `swift test` 53 (1 omitido). El motor incluido se probó con Inkling (Splash.app bloqueada) y Qwen4.
+- Pendiente: descargas de modelos de lenguaje (`SplashCatalog.swift`, pedir permiso): el progreso cuenta toda la caché de HF y no incluye lo ya descargado.
 - Pendiente: recuperación de bloqueos y escalamiento a Gemini, acciones perdidas de Workspace, "Preparing tool calls" duplicado.

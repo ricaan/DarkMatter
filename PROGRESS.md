@@ -8,4 +8,9 @@
 - [ ] Fase 3: Relevo automático + tests.
 - [x] Límite real de contexto con tests, prompt original en híbrido, anuncio y resultados persistentes.
 - [x] Tabla de estados, opciones para seguir, caja de prompt y Claude como proveedor.
-- [ ] Probar Claude con una API key real y los bloques nuevos con un modelo local.
+- [x] Tests aislados del historial real, optimización medida y Freefall eliminado.
+- [x] Animaciones al pasar el cursor (`HoverMotion.swift`), con respeto a Reducir movimiento.
+- [x] Descargas de modelos de imagen en paralelo y con reanudación; menú de descargas arreglado.
+- [x] App con motor incluido (`package-app.sh`), probada con Splash.app bloqueada.
+- [x] Bloques nuevos probados con Qwen4 local.
+- [ ] Probar Claude con una API key real.

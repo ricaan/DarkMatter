@@ -2411,8 +2411,8 @@ final class AgentStore: ObservableObject {
         if Task.isCancelled { return }
         if !engine.isConnected {
             appendError(L10n.t(
-                "Could not connect to Splash at \(engine.splashURL). Install Splash.app or start a model from Settings.",
-                "No se pudo conectar con Splash en \(engine.splashURL). Instala Splash.app o inicia un modelo desde Ajustes."
+                "Could not connect to Splash at \(engine.splashURL). Start a model from Settings.",
+                "No se pudo conectar con Splash en \(engine.splashURL). Inicia un modelo desde Ajustes."
             ), to: turnConvId)
             mutateSession(turnConvId) { s in s.statusText = "Offline" }
             return
@@ -2874,7 +2874,7 @@ final class AgentStore: ObservableObject {
                     mutateSession(turnConvId) { s in
                         if s.messages.indices.contains(msgIndex) {
                             s.messages[msgIndex].isStreaming = false
-                            s.messages[msgIndex].errorText = "Cannot reach Splash at \(engine.splashURL). Start Splash.app or launch a model from the Engine tab.\n(\(error.localizedDescription))"
+                            s.messages[msgIndex].errorText = "Cannot reach Splash at \(engine.splashURL). Start a model from Settings.\n(\(error.localizedDescription))"
                             s.messages[msgIndex].endedAt = Date()
                         }
                         s.statusText = "Offline"
