@@ -28,6 +28,23 @@ final class HybridOrchestrator {
         self.session = session
     }
 
+    /// The local agent always gets the user's full message; this only suggests how to approach it.
+    static func guide(for plan: HybridPlan) -> String {
+        let steps = plan.steps.map { step in
+            "\(step.step). \(step.objective)\n   Tools: \(step.allowedTools.joined(separator: ", "))\n   Context: \(step.contextSummary)\n   Done when: \(step.doneCriteria)"
+        }.joined(separator: "\n")
+        return guideHeader + "\nSummary: \(plan.summaryForUser)\n\(steps)"
+    }
+
+    /// Fallback when there is no plan. Empty when the router added nothing to the original request.
+    static func guide(routerNote: String, original: String) -> String {
+        let note = routerNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !note.isEmpty, note != original.trimmingCharacters(in: .whitespacesAndNewlines) else { return "" }
+        return guideHeader + "\n" + note
+    }
+
+    private static let guideHeader = "Suggested plan from Gemini. It is guidance only: the user's message is the real request. If they differ or the plan leaves something out, follow the user's message and complete all of it."
+
     func plan(
         userMessage: String,
         history: String,

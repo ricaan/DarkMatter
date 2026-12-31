@@ -89,6 +89,8 @@ final class AgentStore: ObservableObject {
     @Published var currentTurnStartedAt: Date? = nil
     @Published var statusText: String = "Ready"
     private var pendingOrchestratorLabel: String? = nil
+    /// Plan de Gemini por chat: solo guía, nunca sustituye el mensaje del usuario.
+    private var hybridGuides: [String: String] = [:]
     @Published var latestMetrics: String = "Ready"
     @Published var pendingApproval: PendingApprovalItem? = nil
 
@@ -1693,18 +1695,15 @@ final class AgentStore: ObservableObject {
                         }
                         self.statusText = "Planificando con Gemini…"
                     }
-                    var localInstruction = instruction
+                    var guide = HybridOrchestrator.guide(routerNote: instruction, original: text)
                     if let key = GeminiCloudClient.apiKey, !key.isEmpty {
                         let historyText = priorHistory.suffix(12).map { "\($0.role.uppercased()): \($0.text)" }.joined(separator: "\n\n")
                         let orchestrator = HybridOrchestrator(model: GeminiCloudClient.selectedModel)
                         do {
-                            let plan = try await orchestrator.plan(userMessage: instruction, history: historyText, apiKey: key)
+                            let plan = try await orchestrator.plan(userMessage: text, history: historyText, apiKey: key)
                             print("[HybridOrchestrator] OK — \(plan.steps.count) pasos")
                             if !plan.steps.isEmpty {
-                                let stepsText = plan.steps.map { step in
-                                    "Paso \(step.step): \(step.objective)\n- Herramientas: \(step.allowedTools.joined(separator: ", "))\n- Contexto: \(step.contextSummary)\n- Éxito: \(step.doneCriteria)"
-                                }.joined(separator: "\n\n")
-                                localInstruction = "Resumen: \(plan.summaryForUser)\n\nEjecuta únicamente estos pasos en orden:\n\n\(stepsText)"
+                                guide = HybridOrchestrator.guide(for: plan)
                                 self.pendingOrchestratorLabel = "✦ Gemini (\(plan.steps.count) pasos) → Qwen / Local"
                             } else {
                                 self.pendingOrchestratorLabel = "Gemini (sin pasos) → Qwen / Local"
@@ -1715,6 +1714,17 @@ final class AgentStore: ObservableObject {
                         }
                     } else {
                         print("[HybridOrchestrator] Sin API Key disponible")
+                    }
+                    if Task.isCancelled {
+                        self.pendingOrchestratorLabel = nil
+                        let stopped = L10n.t("Stopped.", "Detenido.")
+                        self.mutateSession(targetConvId) { s in
+                            if s.messages.indices.contains(assistantIndex) { s.messages[assistantIndex].text = stopped }
+                            s.isRunning = false
+                            s.statusText = "Ready"
+                            s.currentTurnStartedAt = nil
+                        }
+                        return
                     }
                     // Limpiar el mensaje temporal justo antes de que el agente local lo re-inserte (sin parpadeo)
                     self.mutateSession(targetConvId) { s in
@@ -1743,7 +1753,12 @@ final class AgentStore: ObservableObject {
                         self.isRunning = false
                         self.statusText = "Local (Agente)..."
                     }
-                    self.sendPromptWithForceLocal(localInstruction)
+                    // El agente local recibe el pedido completo del usuario; el plan va aparte como guía.
+                    self.hybridGuides[targetConvId] = guide
+                    let viewing = self.currentConvId
+                    if viewing != targetConvId { self.loadConversation(targetConvId) }
+                    self.sendPromptWithForceLocal(text)
+                    if let viewing, viewing != targetConvId { self.loadConversation(viewing) }
                 }
             } catch {
                 let errText = "Error Gemini: \(error.localizedDescription)"
@@ -2380,13 +2395,14 @@ final class AgentStore: ObservableObject {
 
         let modelHasVision = engine.liveModels.first(where: { $0.id == selectedModel })?.vision ?? false
         let activeModelSupportsVision = modelHasVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision == true)
+        let guide = hybridGuides.removeValue(forKey: turnConvId).map { "\n\n" + $0 } ?? ""
         var working: [[String: Any]] = [[
             "role": "system",
             "content": systemPrompt(
                 workspaceOverride: turnWorkspaceURL,
                 activeClassOverride: turnActiveClass,
                 activeSubfolderOverride: turnActiveSubfolder
-            )
+            ) + guide
         ]]
         let seedHistory = coordinator.session(for: turnConvId)?.apiHistory ?? []
         for m in seedHistory {
@@ -2513,7 +2529,7 @@ final class AgentStore: ObservableObject {
                     let previous = coordinator.session(for: prevId)
                     let chain = chainByConv[prevId] ?? prevId
                     chainByConv[prevId] = chain
-                    let goal = chainGoal[chain] ?? rawUserText
+                    let goal = HandoffController.goal(previous: chainGoal[chain], latest: rawUserText)
                     chainGoal[chain] = goal
                     let steps = previous?.planSteps ?? []
                     let done = steps.filter { $0.status == "done" }.map { "- " + $0.title }.joined(separator: "\n")

@@ -99,6 +99,15 @@ enum HandoffController {
         return .triggerHandoff(reason: "Context at \(pct)% (\(usedTokens)/\(maxTokens)) — handoff #\(state.handoffCount)")
     }
 
+    static let resumePrefix = "Automatic handoff from previous chat"
+
+    /// Request carried to the next chat. A later message in the same chain is added, never lost.
+    static func goal(previous: String?, latest: String) -> String {
+        guard let previous, !previous.isEmpty else { return latest }
+        if latest.isEmpty || latest.hasPrefix(resumePrefix) || previous.hasSuffix(latest) { return previous }
+        return previous + "\n\nLatest message from the user:\n" + latest
+    }
+
     /// Builds the bootstrap prompt for the newly opened linked chat.
     static func buildResumePrompt(previousChatId: String, workspaceURL: URL) -> String {
         let context = ProjectContext.loadSharedContext(in: workspaceURL)
@@ -106,7 +115,7 @@ enum HandoffController {
         let filesSummary = presentFiles.isEmpty ? "none found yet" : presentFiles.joined(separator: ", ")
 
         return """
-        Automatic handoff from previous chat `\(previousChatId)`.
+        \(resumePrefix) `\(previousChatId)`.
 
         1. Read the shared project files in this workspace (\(filesSummary)).
         2. Verify real repository state (`git status` and test suite) before making changes.
