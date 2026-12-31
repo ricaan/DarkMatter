@@ -15,10 +15,6 @@ let package = Package(
                 .swiftLanguageMode(.v5)
             ],
             linkerSettings: [
-                .linkedFramework("ApplicationServices"),
-                .linkedFramework("ScreenCaptureKit"),
-                .linkedFramework("AVFoundation"),
-                .linkedFramework("Speech"),
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("PDFKit"),

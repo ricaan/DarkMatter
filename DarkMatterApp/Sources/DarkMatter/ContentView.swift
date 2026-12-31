@@ -171,10 +171,6 @@ struct ContentView: View {
                 }
             }
         }
-        .sheet(isPresented: $store.showFreefall) {
-            FreefallSheetView(store: store, engine: store.engine, freefall: store.freefall)
-                .preferredColorScheme(preferredScheme)
-        }
         .sheet(isPresented: $store.showNewClassSheet) {
             NewClassSheetView(store: store)
                 .preferredColorScheme(preferredScheme)
@@ -552,7 +548,7 @@ private struct ChatSidebarView: View {
 
             Rectangle().fill(DMTheme.divider).frame(height: 1)
 
-            // Minimal footer matching OpenAI Skydive placement: profile/context card trigger left + clover Freefall icon right
+            // Minimal footer matching OpenAI Skydive placement: profile/context card trigger left + settings right
             HStack(spacing: 8) {
                 Button(action: {
                     withAnimation(.easeOut(duration: 0.14)) {
@@ -593,7 +589,7 @@ private struct ChatSidebarView: View {
                 }
                 .buttonStyle(.plain)
 
-                // Quick Settings gear button replacing the Freefall clover icon
+                // Quick Settings gear button
                 SettingsSidebarButton {
                     showProfileMenu = false
                     store.showSettings = true
@@ -1476,10 +1472,6 @@ private struct AddContextPopoverView: View {
                 popRow(icon: "globe", title: L10n.t("Search the web", "Buscar en la web")) {
                     draft = L10n.t("Search the web using web_search for ", "Busca en la web usando web_search sobre ")
                     dismiss()
-                }
-                popRow(icon: "play.circle", title: "Freefall (Beta)") {
-                    dismiss()
-                    store.showFreefall = true
                 }
                 if !store.skillManager.skills.isEmpty {
                     Rectangle().fill(DMTheme.divider).frame(height: 1).padding(.vertical, 3)
@@ -2677,17 +2669,6 @@ private struct SidebarContextCard: View {
                 }
 
                 ContextMenuRow(
-                    icon: "play.circle",
-                    title: "Freefall",
-                    trailingText: nil,
-                    showChevron: false,
-                    badge: L10n.t("Beta Integration", "Integración Beta")
-                ) {
-                    dismissMenu()
-                    store.showFreefall = true
-                }
-
-                ContextMenuRow(
                     icon: "folder",
                     title: L10n.attachWorkspace,
                     trailingText: "⌘O",
@@ -2849,7 +2830,6 @@ private enum SettingsCategory: String, CaseIterable, Identifiable {
     case storage
     case skills
     case general
-    case freefall
     case logs
 
     var id: String { rawValue }
@@ -2861,7 +2841,6 @@ private enum SettingsCategory: String, CaseIterable, Identifiable {
         case .storage: return L10n.catStorageTitle
         case .skills: return L10n.t("Skills", "Skills")
         case .general: return L10n.catGeneralTitle
-        case .freefall: return L10n.catFreefallTitle
         case .logs: return L10n.catLogsTitle
         }
     }
@@ -2873,7 +2852,6 @@ private enum SettingsCategory: String, CaseIterable, Identifiable {
         case .storage: return L10n.catStorageSub
         case .skills: return L10n.t("Loaded SKILL.md packs (logo-design, SwiftUI/Xcode, Study & custom skills)", "Skills cargadas (logo-design, SwiftUI/Xcode, Estudio y personalizadas)")
         case .general: return L10n.catGeneralSub
-        case .freefall: return L10n.catFreefallSub
         case .logs: return L10n.catLogsSub
         }
     }
@@ -2885,7 +2863,6 @@ private enum SettingsCategory: String, CaseIterable, Identifiable {
         case .storage: return "externaldrive"
         case .skills: return "wand.and.stars"
         case .general: return "gearshape"
-        case .freefall: return "play.circle"
         case .logs: return "terminal"
         }
     }
@@ -2951,7 +2928,7 @@ private struct SettingsWorkspaceView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         settingsGroup(title: L10n.sectionEngine, items: [.engine, .imageGen, .storage])
-                        settingsGroup(title: L10n.sectionApp, items: [.skills, .general, .freefall, .logs])
+                        settingsGroup(title: L10n.sectionApp, items: [.skills, .general, .logs])
                     }
                     .padding(.horizontal, 10)
                     .padding(.top, 6)
@@ -3011,8 +2988,6 @@ private struct SettingsWorkspaceView: View {
                         skillsSection
                     case .general:
                         generalSection
-                    case .freefall:
-                        freefallSection
                     case .logs:
                         logsSection
                     }
@@ -3443,32 +3418,6 @@ private struct SettingsWorkspaceView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-            }
-        }
-    }
-
-    private var freefallSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            settingsRow(
-                title: L10n.t("Freefall (Beta Integration)", "Freefall (Integración Beta)"),
-                description: L10n.t("Runs locally with zero permission prompts until you click inside Freefall. Stops completely on quit.", "Corre localmente sin pedir permisos hasta que presiones dentro de Freefall. Se cierra totalmente al salir.")
-            ) {
-                HStack(spacing: 8) {
-                    TagPill(text: "BETA", color: DMTheme.accentOrange)
-                    Button(L10n.open) {
-                        store.showSettings = false
-                        store.showFreefall = true
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DMTheme.accentOrange)
-                }
-            }
-
-            settingsRow(
-                title: L10n.freefallKillHint,
-                description: L10n.t("Installed only while Freefall is actively running.", "Se instala únicamente mientras Freefall está ejecutándose.")
-            ) {
-                TagPill(text: "Esc × 2", color: DMTheme.accentOrangeLight)
             }
         }
     }

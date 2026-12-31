@@ -190,35 +190,6 @@ final class DarkMatterTests: XCTestCase {
         XCTAssertFalse(EngineManager.isPIDAlive(childPID), "Child process should be terminated")
     }
 
-    @MainActor
-    func testFreefallActionParsingAndCleanShutdown() {
-        let raw = #"Sure! {"type":"click","element_index":2,"message":"Clicking Save"}"#
-        let action = FreefallController.parseAction(from: raw)
-        XCTAssertNotNil(action)
-        XCTAssertEqual(action?.type, "click")
-        XCTAssertEqual(action?.elementIndex, 2)
-
-        let elements = [
-            FreefallUIElement(index: 2, role: "Button", title: "Save", x: 100, y: 200, w: 80, h: 40)
-        ]
-        let pt = FreefallController.resolvePoint(for: action!, elements: elements)
-        XCTAssertEqual(pt, CGPoint(x: 140, y: 220))
-
-        // Ensure <think> blocks with braces do not corrupt JSON action parsing
-        let withThink = #"<think>Considering {"draft": true}</think>{"type":"point","element_index":2,"message":"Look here"}"#
-        let parsed2 = FreefallController.parseAction(from: withThink)
-        XCTAssertEqual(parsed2?.type, "point")
-        XCTAssertEqual(parsed2?.elementIndex, 2)
-
-        // Lazy startup: nothing running, clean shutdown is idempotent
-        let ff = FreefallController()
-        XCTAssertFalse(ff.isRunning)
-        XCTAssertFalse(ff.isListening)
-        ff.shutdownAll()
-        XCTAssertFalse(ff.isRunning)
-        XCTAssertFalse(ff.isListening)
-    }
-
     func testSidebarModelsCodableRoundTrip() throws {
         let run = PerformanceRunRecord(
             timestamp: Date(timeIntervalSince1970: 1_700_000_000),

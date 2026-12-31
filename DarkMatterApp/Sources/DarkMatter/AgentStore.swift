@@ -97,7 +97,6 @@ final class AgentStore: ObservableObject {
     @Published var sidebarSection: SidebarSection = .chat
     @Published var showInspector: Bool = false
     @Published var showSettings: Bool = false
-    @Published var showFreefall: Bool = false
     @Published var inspectorTab: InspectorTab = .editor
     @Published var openFilePath: String = ""
     @Published var openFileContent: String = ""
@@ -106,7 +105,6 @@ final class AgentStore: ObservableObject {
     @Published var saveFlash: Bool = false
 
     let engine = EngineManager()
-    let freefall = FreefallController()
     let splashUpdater = SplashUpdateManager()
     let skillManager = SkillManager()
     let downloads = DownloadManager()
@@ -1176,11 +1174,10 @@ final class AgentStore: ObservableObject {
 
     private var didShutDown = false
 
-    /// Complete teardown called when DarkMatter closes/quits: cancels tasks, stops Freefall/mic/overlay, kills tool subprocesses, and frees Splash port.
+    /// Complete teardown called when DarkMatter closes/quits: cancels tasks, kills tool subprocesses, and frees Splash port.
     func shutdownAll() {
         guard !didShutDown else { return }
         didShutDown = true
-        freefall.shutdownAll()
         coordinator.cancelAll()
         ActiveSubprocessRegistry.terminateAll()
         engine.shutdownSync()
