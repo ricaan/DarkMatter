@@ -10,5 +10,5 @@
 
 - Hecho: límite real de contexto, etiqueta de contexto, prompt original en híbrido, anuncio y resultados. `swift test` 37/37.
 - Sin probar en la app con un modelo real ni con Gemini.
-- Siguiente (render por aprobar): tabla de resultados con estados, opciones para seguir, caja de prompt con copiar, Claude como proveedor.
+- Hecho: tabla de resultados con estados, opciones para seguir, caja de prompt y Claude como proveedor. `swift test` 46/46. Falta probar con una API key real de Claude.
 - Pendiente: recuperación de bloqueos y escalamiento a Gemini, acciones perdidas de Workspace, "Preparing tool calls" duplicado.

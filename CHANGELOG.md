@@ -1,6 +1,10 @@
 # Changelog
 
 ## [Unreleased] - 2026-12-31
+### Added
+- Claude (Opus 5.6, Sonnet 5.6, Haiku 5.5) as a direct chat mode and as the hybrid planner. Its API key is stored in the macOS Keychain.
+- Result tables with colored statuses, selectable options to continue, and a reusable text box with copy and expand.
+
 ### Fixed
 - Every request now fits the engine's real context window: recent results, tool arguments and old steps are trimmed when compaction is not enough (`ContextBudget.swift`).
 - The context label shows the running engine's window instead of the reasoning level's target (96K vs 64K).

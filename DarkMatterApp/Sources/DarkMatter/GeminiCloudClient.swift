@@ -3,6 +3,7 @@ import Foundation
 enum ChatProviderMode: String, CaseIterable, Identifiable {
     case local = "local"
     case geminiDirect = "gemini_direct"
+    case claudeDirect = "claude_direct"
     case hybrid = "hybrid"
 
     static let defaultsKey = "dm_chat_provider_mode"
@@ -13,6 +14,7 @@ enum ChatProviderMode: String, CaseIterable, Identifiable {
         switch self {
         case .local: return "Local (Splash)"
         case .geminiDirect: return "Gemini (Nube)"
+        case .claudeDirect: return "Claude"
         case .hybrid: return "Híbrido"
         }
     }
@@ -197,6 +199,7 @@ enum GeminiCloudClient {
     /// Solo despierta al agente local (Qwen/Splash) cuando hay que leer/editar archivos,
     /// ejecutar comandos en Terminal o interactuar con el workspace.
     static func routeHybrid(
+        provider: CloudProvider = .gemini,
         history: [ChatMessage],
         userMessage: String,
         workspacePath: String
@@ -223,10 +226,10 @@ enum GeminiCloudClient {
         <instrucción técnica corta para el agente local>
         - Para todo lo demás (saludos, dudas, explicaciones, código solo en texto), responde normalmente en el idioma del usuario.
         """
-        let reply = try await sendChat(
+        let reply = try await provider.chat(
             history: history,
             userMessage: userMessage,
-            systemInstruction: system
+            system: system + "\n\n" + ResponseFormat.instructions
         )
         let trimmed = reply.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("[[DELEGATE_LOCAL]]") {

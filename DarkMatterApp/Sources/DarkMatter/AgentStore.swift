@@ -89,7 +89,7 @@ final class AgentStore: ObservableObject {
     @Published var currentTurnStartedAt: Date? = nil
     @Published var statusText: String = "Ready"
     private var pendingOrchestratorLabel: String? = nil
-    /// Plan de Gemini por chat: solo guía, nunca sustituye el mensaje del usuario.
+    /// Plan de la nube por chat: solo guía, nunca sustituye el mensaje del usuario.
     private var hybridGuides: [String: String] = [:]
     @Published var latestMetrics: String = "Ready"
     @Published var pendingApproval: PendingApprovalItem? = nil
@@ -1589,12 +1589,13 @@ final class AgentStore: ObservableObject {
 
 
     private func sendHybridPrompt(_ text: String) {
-        guard GeminiCloudClient.hasAPIKey else {
+        let provider = CloudProvider.hybridPlanner
+        guard provider.hasKey else {
             print("[HybridDebug] sendHybridPrompt: hasAPIKey == FALSE → fallback local")
             sendPromptWithForceLocal(text)
             return
         }
-        print("[HybridDebug] sendHybridPrompt: INICIANDO con Gemini (\(GeminiCloudClient.selectedModel))")
+        print("[HybridDebug] sendHybridPrompt: INICIANDO con \(provider.replyLabel)")
         let targetConvId = currentConvId ?? String(UUID().uuidString.prefix(12))
         guard !coordinator.isRunning(targetConvId) else { return }
 
@@ -1623,7 +1624,7 @@ final class AgentStore: ObservableObject {
 
         let userMsg = UIMessage(role: .user, text: text, timestamp: Date())
         var placeholderAssistant = UIMessage(role: .assistant, text: "", timestamp: Date())
-        placeholderAssistant.replyModelLabel = "Gemini · \(GeminiCloudClient.selectedModel)"
+        placeholderAssistant.replyModelLabel = provider.replyLabel
         messages.append(userMsg)
         messages.append(placeholderAssistant)
         apiHistory.append(SavedMessage(role: "user", content: text, image_data_urls: nil, timestamp: Date()))
@@ -1631,13 +1632,13 @@ final class AgentStore: ObservableObject {
         let assistantIndex = messages.count - 1
         let startedAt = Date()
         isRunning = true
-        statusText = "Gemini..."
+        statusText = "\(provider.name)..."
 
         _ = coordinator.beginTask(id: targetConvId) { [weak self] in
             guard let self else { return }
             self.mutateSession(targetConvId) { s in
                 s.isRunning = true
-                s.statusText = "Gemini..."
+                s.statusText = "\(provider.name)..."
                 s.currentTurnStartedAt = startedAt
                 s.messages = self.messages
                 s.apiHistory = self.apiHistory
@@ -1652,6 +1653,7 @@ final class AgentStore: ObservableObject {
             }
             do {
                 let route = try await GeminiCloudClient.routeHybrid(
+                    provider: provider,
                     history: priorHistory,
                     userMessage: text,
                     workspacePath: wsPath
@@ -1659,7 +1661,7 @@ final class AgentStore: ObservableObject {
                 switch route {
                 case .answer(let reply):
                     NotificationCenter.default.post(name: NSNotification.Name("dm.stopLocalAgent"), object: nil)
-                    let modelTag = "Gemini · \(GeminiCloudClient.selectedModel)"
+                    let modelTag = provider.replyLabel
                     self.mutateSession(targetConvId) { s in
                         if assistantIndex < s.messages.count {
                             s.messages[assistantIndex].text = reply
@@ -1692,37 +1694,32 @@ final class AgentStore: ObservableObject {
                     let userIdx = assistantIndex - 1
                     self.mutateSession(targetConvId) { s in
                         if assistantIndex < s.messages.count {
-                            s.messages[assistantIndex].text = "Planificando con Gemini…"
-                            s.messages[assistantIndex].replyModelLabel = "Gemini"
+                            s.messages[assistantIndex].text = "Planificando con \(provider.name)…"
+                            s.messages[assistantIndex].replyModelLabel = provider.name
                         }
-                        s.statusText = "Planificando con Gemini…"
+                        s.statusText = "Planificando con \(provider.name)…"
                     }
                     if self.currentConvId == targetConvId {
                         if assistantIndex < self.messages.count {
-                            self.messages[assistantIndex].text = "Planificando con Gemini…"
-                            self.messages[assistantIndex].replyModelLabel = "Gemini"
+                            self.messages[assistantIndex].text = "Planificando con \(provider.name)…"
+                            self.messages[assistantIndex].replyModelLabel = provider.name
                         }
-                        self.statusText = "Planificando con Gemini…"
+                        self.statusText = "Planificando con \(provider.name)…"
                     }
                     var guide = HybridOrchestrator.guide(routerNote: instruction, original: text)
-                    if let key = GeminiCloudClient.apiKey, !key.isEmpty {
+                    do {
                         let historyText = priorHistory.suffix(12).map { "\($0.role.uppercased()): \($0.text)" }.joined(separator: "\n\n")
-                        let orchestrator = HybridOrchestrator(model: GeminiCloudClient.selectedModel)
-                        do {
-                            let plan = try await orchestrator.plan(userMessage: text, history: historyText, apiKey: key)
-                            print("[HybridOrchestrator] OK — \(plan.steps.count) pasos")
-                            if !plan.steps.isEmpty {
-                                guide = HybridOrchestrator.guide(for: plan)
-                                self.pendingOrchestratorLabel = "✦ Gemini (\(plan.steps.count) pasos) → Qwen / Local"
-                            } else {
-                                self.pendingOrchestratorLabel = "Gemini (sin pasos) → Qwen / Local"
-                            }
-                        } catch {
-                            print("[HybridOrchestrator] ERROR: \(error)")
-                            self.pendingOrchestratorLabel = "Gemini (fallback) → Qwen / Local"
+                        let plan = try await provider.plan(userMessage: text, history: historyText)
+                        print("[HybridOrchestrator] OK — \(plan.steps.count) pasos")
+                        if !plan.steps.isEmpty {
+                            guide = HybridOrchestrator.guide(for: plan)
+                            self.pendingOrchestratorLabel = "✦ \(provider.name) (\(plan.steps.count) pasos) → Qwen / Local"
+                        } else {
+                            self.pendingOrchestratorLabel = "\(provider.name) (sin pasos) → Qwen / Local"
                         }
-                    } else {
-                        print("[HybridOrchestrator] Sin API Key disponible")
+                    } catch {
+                        print("[HybridOrchestrator] ERROR: \(error)")
+                        self.pendingOrchestratorLabel = "\(provider.name) (fallback) → Qwen / Local"
                     }
                     if Task.isCancelled {
                         self.pendingOrchestratorLabel = nil
@@ -1770,11 +1767,11 @@ final class AgentStore: ObservableObject {
                     if let viewing, viewing != targetConvId { self.loadConversation(viewing) }
                 }
             } catch {
-                let errText = "Error Gemini: \(error.localizedDescription)"
+                let errText = "Error \(provider.name): \(error.localizedDescription)"
                 self.mutateSession(targetConvId) { s in
                     if assistantIndex < s.messages.count {
                         s.messages[assistantIndex].text = errText
-                        s.messages[assistantIndex].replyModelLabel = "Gemini"
+                        s.messages[assistantIndex].replyModelLabel = provider.name
                     }
                     s.isRunning = false
                     s.statusText = "Error"
@@ -1783,7 +1780,7 @@ final class AgentStore: ObservableObject {
                 if self.currentConvId == targetConvId {
                     if assistantIndex < self.messages.count {
                         self.messages[assistantIndex].text = errText
-                        self.messages[assistantIndex].replyModelLabel = "Gemini"
+                        self.messages[assistantIndex].replyModelLabel = provider.name
                     }
                     self.isRunning = false
                     self.statusText = "Error"
@@ -1799,7 +1796,7 @@ final class AgentStore: ObservableObject {
         sendPrompt(rawText)
     }
 
-    private func sendGeminiDirectPrompt(_ text: String) {
+    private func sendCloudDirectPrompt(_ text: String, provider: CloudProvider) {
         let targetConvId = currentConvId ?? String(UUID().uuidString.prefix(12))
         guard !coordinator.isRunning(targetConvId) else { return }
 
@@ -1828,7 +1825,7 @@ final class AgentStore: ObservableObject {
 
         let userMsg = UIMessage(role: .user, text: text, timestamp: Date())
         var placeholderAssistant = UIMessage(role: .assistant, text: "", timestamp: Date())
-        placeholderAssistant.replyModelLabel = "Gemini · \(GeminiCloudClient.selectedModel)"
+        placeholderAssistant.replyModelLabel = provider.replyLabel
         messages.append(userMsg)
         messages.append(placeholderAssistant)
         apiHistory.append(SavedMessage(role: "user", content: text, image_data_urls: nil, timestamp: Date()))
@@ -1836,23 +1833,23 @@ final class AgentStore: ObservableObject {
         let assistantIndex = messages.count - 1
         let startedAt = Date()
         isRunning = true
-        statusText = "Gemini..."
+        statusText = "\(provider.name)..."
 
         _ = coordinator.beginTask(id: targetConvId) { [weak self] in
             guard let self else { return }
             self.mutateSession(targetConvId) { s in
                 s.isRunning = true
-                s.statusText = "Gemini..."
+                s.statusText = "\(provider.name)..."
                 s.currentTurnStartedAt = startedAt
                 s.messages = self.messages
                 s.apiHistory = self.apiHistory
             }
             do {
-                let reply = try await GeminiCloudClient.sendChat(history: priorHistory, userMessage: text)
+                let reply = try await provider.chat(history: priorHistory, userMessage: text, system: ResponseFormat.instructions)
                 self.mutateSession(targetConvId) { s in
                     if assistantIndex < s.messages.count {
                         s.messages[assistantIndex].text = reply
-                        s.messages[assistantIndex].replyModelLabel = "Gemini · \(GeminiCloudClient.selectedModel)"
+                        s.messages[assistantIndex].replyModelLabel = provider.replyLabel
                     }
                     s.apiHistory.append(SavedMessage(role: "assistant", content: reply, image_data_urls: nil, timestamp: Date()))
                     s.isRunning = false
@@ -1862,14 +1859,14 @@ final class AgentStore: ObservableObject {
                 if self.currentConvId == targetConvId {
                     if assistantIndex < self.messages.count {
                         self.messages[assistantIndex].text = reply
-                        self.messages[assistantIndex].replyModelLabel = "Gemini · \(GeminiCloudClient.selectedModel)"
+                        self.messages[assistantIndex].replyModelLabel = provider.replyLabel
                     }
                     self.apiHistory.append(SavedMessage(role: "assistant", content: reply, image_data_urls: nil, timestamp: Date()))
                     self.isRunning = false
                     self.statusText = "Ready"
                 }
             } catch {
-                let errText = "Error Gemini: \(error.localizedDescription)"
+                let errText = "Error \(provider.name): \(error.localizedDescription)"
                 self.mutateSession(targetConvId) { s in
                     if assistantIndex < s.messages.count {
                         s.messages[assistantIndex].text = errText
@@ -1899,7 +1896,11 @@ final class AgentStore: ObservableObject {
         }
 
         if ChatProviderMode.current == .geminiDirect && attachedFiles.isEmpty {
-            sendGeminiDirectPrompt(text)
+            sendCloudDirectPrompt(text, provider: .gemini)
+            return
+        }
+        if ChatProviderMode.current == .claudeDirect && attachedFiles.isEmpty {
+            sendCloudDirectPrompt(text, provider: .claude)
             return
         }
         print("[HybridDebug] mode=\(ChatProviderMode.current) attachedFiles=\(attachedFiles.count) hasAPIKey=\(GeminiCloudClient.hasAPIKey)")
@@ -2082,6 +2083,7 @@ final class AgentStore: ObservableObject {
         - Use `create_swift_project` for Xcode/SwiftUI apps, `create_pdf` (1 call) for PDFs, `save_artifact` for reports, `read_skill` for skills.
         - Read before editing; verify code with `run_command`; cite URLs for `web_search`/`fetch_url`.
         - Keep replies concise and structured.
+        \(ResponseFormat.instructions)
         """
     }
 

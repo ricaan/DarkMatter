@@ -754,6 +754,7 @@ private struct ChatMainView: View {
                             ForEach($store.messages) { $msg in
                                 if !(msg.role == .user && msg.text.hasPrefix("Automatic handoff from previous chat")) {
                                     MessageRow(msg: $msg)
+                                        .environment(\.sendFollowUp, followUp(for: msg))
                                         .frame(maxWidth: 760, alignment: msg.role == .user ? .trailing : .leading)
                                         .frame(maxWidth: .infinity)
                                 }
@@ -1333,6 +1334,12 @@ private struct ChatMainView: View {
             rows.append(PlanStep(title: nextLabel, status: "in_progress"))
         }
         return rows
+    }
+
+    /// Options are only active on the latest answer, once the agent has finished.
+    private func followUp(for msg: UIMessage) -> ((String) -> Void)? {
+        guard !store.isRunning, msg.id == store.messages.last?.id else { return nil }
+        return { store.sendPrompt($0) }
     }
 
     private func send() {
@@ -3182,7 +3189,7 @@ private struct SettingsWorkspaceView: View {
             }
             .padding(0)
 
-            GeminiCloudSettingsCard()
+            CloudSettingsCard()
 
             HStack(spacing: 8) {
                 settingsSectionHeading(L10n.installedModels)
@@ -3575,7 +3582,7 @@ private struct CapToggle: View {
     }
 }
 
-private struct MarkdownBlockView: View {
+struct MarkdownBlockView: View {
     let text: String
 
     var body: some View {
@@ -3639,8 +3646,21 @@ private struct MarkdownBlockView: View {
                         .padding(.vertical, 4)
 
                 case .table(let headers, let rows):
-                    MarkdownTableView(headers: headers, rows: rows)
-                        .padding(.vertical, 4)
+                    if StatusTone.hasStatus(headers: headers, rows: rows) {
+                        StatusTableView(headers: headers, rows: rows)
+                            .padding(.vertical, 4)
+                    } else {
+                        MarkdownTableView(headers: headers, rows: rows)
+                            .padding(.vertical, 4)
+                    }
+
+                case .options(let block):
+                    OptionsCardView(block: block)
+                        .padding(.vertical, 6)
+
+                case .writing(let lang, let content):
+                    WritingBoxView(lang: lang, text: content)
+                        .padding(.vertical, 6)
 
                 case .paragraph(let content):
                     inlineText(content, font: DMFont.regular(14.5), color: DMTheme.textPrimary)
@@ -3674,6 +3694,8 @@ private struct MarkdownBlockView: View {
         case quote(String)
         case code(String, String)
         case table([String], [[String]])
+        case options(OptionsBlock)
+        case writing(String, String)
         case paragraph(String)
     }
 
@@ -3696,15 +3718,17 @@ private struct MarkdownBlockView: View {
             // 1. Fenced code block
             if trimmed.hasPrefix("```") {
                 flushPara()
-                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                var codeLines: [String] = []
-                i += 1
-                while i < lines.count && !lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                    codeLines.append(lines[i])
-                    i += 1
+                let fence = ResponseFormat.readFence(lines, at: i)
+                i = fence.nextLine
+                if ResponseFormat.isOptions(fence.lang) {
+                    // Hidden while it streams, so half-written options never flash.
+                    let block = OptionsBlock.parse(fence.body)
+                    if fence.closed && !block.groups.isEmpty { result.append(.options(block)) }
+                } else if ResponseFormat.isWriting(fence.lang) {
+                    result.append(.writing(fence.lang, fence.body))
+                } else {
+                    result.append(.code(fence.lang, fence.body))
                 }
-                i += 1
-                result.append(.code(lang, codeLines.joined(separator: "\n")))
                 continue
             }
 
@@ -4163,158 +4187,6 @@ private struct SplashUpdatesSettingsBlock: View {
             }
             .padding(.horizontal, 16)
             .frame(minHeight: 56)
-        }
-    }
-}
-
-private struct GeminiCloudSettingsCard: View {
-    @AppStorage(ChatProviderMode.defaultsKey) private var modeRaw: String = ChatProviderMode.local.rawValue
-    @State private var apiKeyDraft: String = ""
-    @State private var modelName: String = GeminiCloudClient.selectedModel
-    @State private var hasKey: Bool = GeminiCloudClient.hasAPIKey
-    @State private var showRemoveConfirm: Bool = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Gemini and hybrid mode")
-                .font(DMFont.demi(15))
-                .foregroundStyle(DMTheme.textPrimary)
-
-            VStack(spacing: 0) {
-                // Row 1: Chat mode
-                HStack(spacing: 16) {
-                    Text("Chat mode")
-                        .font(DMFont.medium(13.5))
-                        .foregroundStyle(DMTheme.textPrimary)
-                    Spacer()
-                    Picker("", selection: $modeRaw) {
-                        ForEach(ChatProviderMode.allCases) { mode in
-                            Text(mode.displayName == "Híbrido" ? "Hybrid" : mode.displayName).tag(mode.rawValue)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 260, alignment: .trailing)
-                }
-                .padding(.horizontal, 16)
-                .frame(minHeight: 56)
-
-                Rectangle()
-                    .fill(DMTheme.border.opacity(0.5))
-                    .frame(height: 1)
-
-                // Row 2: Gemini model
-                HStack(spacing: 16) {
-                    Text("Gemini model")
-                        .font(DMFont.medium(13.5))
-                        .foregroundStyle(DMTheme.textPrimary)
-                    Spacer()
-                    Picker("", selection: $modelName) {
-                        ForEach(GeminiCloudClient.availableModels, id: \.self) { model in
-                            Text(model).tag(model)
-                        }
-                        if !GeminiCloudClient.availableModels.contains(modelName), !modelName.isEmpty {
-                            Text(modelName).tag(modelName)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 260, alignment: .trailing)
-                    .onChange(of: modelName) { _, newValue in
-                        GeminiCloudClient.selectedModel = newValue
-                    }
-                }
-                .padding(.horizontal, 16)
-                .frame(minHeight: 56)
-
-                Rectangle()
-                    .fill(DMTheme.border.opacity(0.5))
-                    .frame(height: 1)
-
-                // Row 3: API key
-                HStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("API key")
-                            .font(DMFont.medium(13.5))
-                            .foregroundStyle(DMTheme.textPrimary)
-                        if hasKey {
-                            Text("✓ Saved in Keychain")
-                                .font(DMFont.regular(12.5))
-                                .foregroundStyle(Color(hex: 0x5FD38A))
-                        }
-                    }
-
-                    Spacer()
-
-                    HStack(spacing: 8) {
-                        SecureField(
-                            hasKey ? "Paste a new key to replace it" : "Paste your Gemini API key",
-                            text: $apiKeyDraft
-                        )
-                        .textFieldStyle(.plain)
-                        .font(DMFont.regular(13))
-                        .foregroundStyle(DMTheme.textPrimary)
-                        .padding(.horizontal, 10)
-                        .frame(width: 260, height: 32)
-                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(DMTheme.border.opacity(0.55), lineWidth: 1)
-                        )
-
-                        Button("Save") {
-                            if GeminiCloudClient.saveAPIKey(apiKeyDraft) {
-                                hasKey = GeminiCloudClient.hasAPIKey
-                                apiKeyDraft = ""
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .font(DMFont.demi(12.5))
-                        .foregroundStyle(DMTheme.textPrimary)
-                        .padding(.horizontal, 14)
-                        .frame(height: 32)
-                        .lineLimit(1)
-                        .fixedSize()
-                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .disabled(apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                        if hasKey {
-                            Button("Remove") {
-                                showRemoveConfirm = true
-                            }
-                            .buttonStyle(.plain)
-                            .font(DMFont.demi(12.5))
-                            .foregroundStyle(Color(hex: 0xFF6B6B))
-                            .lineLimit(1)
-                            .fixedSize()
-                            .padding(.horizontal, 12)
-                            .frame(height: 32)
-                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .confirmationDialog(
-                                "Remove Gemini API key?",
-                                isPresented: $showRemoveConfirm,
-                                titleVisibility: .visible
-                            ) {
-                                Button("Remove key", role: .destructive) {
-                                    GeminiCloudClient.deleteAPIKey()
-                                    hasKey = GeminiCloudClient.hasAPIKey
-                                    apiKeyDraft = ""
-                                }
-                                Button("Cancel", role: .cancel) {}
-                            } message: {
-                                Text("This will delete your saved Gemini API key from macOS Keychain.")
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, 16)
-                .frame(minHeight: 62)
-            }
-            .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(DMTheme.border.opacity(0.55), lineWidth: 1)
-            )
         }
     }
 }

@@ -28,6 +28,18 @@ final class HybridOrchestrator {
         self.session = session
     }
 
+    static func systemPrompt(localModelName: String = "the selected local model") -> String {
+        """
+        Eres el orquestador en la nube de DarkMatter.
+        Tu trabajo es leer el historial largo y la petición del usuario, y dividirla en pasos mínimos y precisos para un agente local (\(localModelName)) que tiene contexto limitado.
+        Cada paso debe ser autocontenido (<150 palabras) para que el agente local solo ejecute tool calls o escriba código sin confundirse.
+        """
+    }
+
+    static func planInput(userMessage: String, history: String) -> String {
+        "HISTORIAL RECIENTE:\n\(history)\n\nPETICIÓN ACTUAL:\n\(userMessage)"
+    }
+
     /// The local agent always gets the user's full message; this only suggests how to approach it.
     static func guide(for plan: HybridPlan) -> String {
         let steps = plan.steps.map { step in
@@ -43,7 +55,7 @@ final class HybridOrchestrator {
         return guideHeader + "\n" + note
     }
 
-    private static let guideHeader = "Suggested plan from Gemini. It is guidance only: the user's message is the real request. If they differ or the plan leaves something out, follow the user's message and complete all of it."
+    private static let guideHeader = "Suggested plan from the cloud planner. It is guidance only: the user's message is the real request. If they differ or the plan leaves something out, follow the user's message and complete all of it."
 
     func plan(
         userMessage: String,
@@ -56,21 +68,15 @@ final class HybridOrchestrator {
             throw HybridOrchestratorError.invalidURL
         }
 
-        let systemPrompt = """
-        Eres el orquestador en la nube de DarkMatter.
-        Tu trabajo es leer el historial largo y la petición del usuario, y dividirla en pasos mínimos y precisos para un agente local (\(localModelName)) que tiene contexto limitado.
-        Cada paso debe ser autocontenido (<150 palabras) para que el agente local solo ejecute tool calls o escriba código sin confundirse.
-        """
-
         let body: [String: Any] = [
             "system_instruction": [
-                "parts": [["text": systemPrompt]]
+                "parts": [["text": Self.systemPrompt(localModelName: localModelName)]]
             ],
             "contents": [
                 [
                     "role": "user",
                     "parts": [
-                        ["text": "HISTORIAL RECIENTE:\n\(history)\n\nPETICIÓN ACTUAL:\n\(userMessage)"]
+                        ["text": Self.planInput(userMessage: userMessage, history: history)]
                     ]
                 ]
             ],
