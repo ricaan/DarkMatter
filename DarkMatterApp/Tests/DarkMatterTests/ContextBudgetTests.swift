@@ -109,6 +109,11 @@ final class ContextBudgetTests: XCTestCase {
         XCTAssertEqual(ContextBudget.window(reported: nil, managedLabel: "", level: .xhigh), 32768)
     }
 
+    func testDisplayedWindowIsTheRunningOne() {
+        XCTAssertEqual(ContextBudget.displayWindow(reported: 65536, level: .xhigh), 65536)
+        XCTAssertEqual(ContextBudget.displayWindow(reported: nil, level: .xhigh), 98304)
+    }
+
     func testScaleLearnsFromEngineAndNeverLowers() {
         XCTAssertEqual(ContextBudget.calibratedScale(observed: 1500, estimated: 1000), 1.5)
         XCTAssertEqual(ContextBudget.calibratedScale(observed: 500, estimated: 1000), 1)

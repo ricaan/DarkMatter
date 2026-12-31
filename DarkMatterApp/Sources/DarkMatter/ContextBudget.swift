@@ -10,6 +10,12 @@ enum ContextBudget {
         return min(level.serverContextTokens, 32768)
     }
 
+    /// Window to show in the UI: the running engine's, or the level's while no engine is up.
+    static func displayWindow(reported: Int?, level: ReasoningLevel) -> Int {
+        if let reported, reported > 0 { return reported }
+        return level.serverContextTokens
+    }
+
     /// "48K" → 49152 (Splash uses K = 1024).
     static func parseLabel(_ label: String) -> Int? {
         let t = label.trimmingCharacters(in: .whitespaces).uppercased()

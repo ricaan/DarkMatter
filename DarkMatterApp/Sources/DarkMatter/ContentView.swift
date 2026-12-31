@@ -1036,8 +1036,13 @@ private struct ChatMainView: View {
                                 Text(L10n.effortLabel(store.reasoningLevel))
                                     .font(DMFont.medium(11.5))
                                     .foregroundStyle(DMTheme.textSecondary)
-                                if store.reasoningLevel.serverContextTokens > 32768 {
-                                    Text(store.reasoningLevel.serverContextLabel)
+                                // Con el motor en marcha se muestra su ventana real, no la que pediría el nivel.
+                                let ctxTokens = ContextBudget.displayWindow(
+                                    reported: (engine.liveModels.first(where: { $0.id == store.selectedModel }) ?? engine.liveModels.first)?.maxModelLen,
+                                    level: store.reasoningLevel
+                                )
+                                if ctxTokens > 32768 {
+                                    Text("\(ctxTokens / 1024)K")
                                         .font(DMFont.mono(9.5, weight: .medium))
                                         .foregroundStyle(DMTheme.textMuted)
                                 }
@@ -1696,7 +1701,7 @@ private struct MinimalWelcomeView: View {
 
     private var contextBadge: String? {
         if let len = liveModel?.maxModelLen, len > 0 {
-            return len >= 1000 ? "\(len / 1000)K" : "\(len)"
+            return len >= 1024 ? "\(len / 1024)K" : "\(len)"
         }
         return nil
     }
