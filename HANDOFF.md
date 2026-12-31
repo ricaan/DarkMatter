@@ -18,5 +18,6 @@
 - Hecho: el progreso de los modelos de lenguaje sale de `models.py prepare --json-progress` (`SplashDownloadProgress`). `swift test` 55 (1 omitido).
 - Hecho: los modelos de lenguaje continúan a mitad de archivo. `ModelDownloadScript.splash` sustituye `hub._fetch` y `hub._require_room` de Splash; si una versión futura los cambia, descarga como antes, sin continuar. Parciales en `Splash/DarkMatter/partial-downloads`.
 - Hecho: idioma en Ajustes, autocontinuar (`AutoContinue.swift`, apagado por defecto) y primer arranque nuevo. Autocontinuar probado con Qwen4 (corte provocado a mitad de la tarea: la termina; no sigue si acabó o espera un dato).
+- Hecho: pausa (`TaskPause.swift`). La ficha `paused` va en el JSON del chat; `runAgentLoop(resuming:)` ejecuta primero las herramientas que quedaron esperando. `PauseTests` usa un motor simulado. Probada con Qwen4 cerrando el proceso y siguiendo desde otro. No aplica a nube directa ni a crear imágenes. Si se cierra la app antes de que diga "En pausa", la pausa no se guarda.
 - Pendiente (pedir permiso): textos solo en inglés en `EngineManager.swift` y `SplashUpdater.swift`.
 - Pendiente: recuperación de bloqueos y escalamiento a Gemini, acciones perdidas de Workspace, "Preparing tool calls" duplicado.

@@ -2,6 +2,7 @@
 
 ## [Unreleased] - 2026-12-31
 ### Added
+- Pause: a button next to Stop that waits for the current step, saves the plan and the progress in the chat file, and lets the task continue later, even after closing the app. A second click while the model writes pauses at once (`TaskPause.swift`).
 - Language choice in Settings and on the first-run screen (macOS, Spanish or English), applied to the whole app at once.
 - Auto-continue (off by default): when the model stops with the task half done it goes on by itself, up to 5 times per message, and stops without new progress or when it needs an answer (`AutoContinue.swift`).
 - Language model downloads continue inside a file after an interruption: DarkMatter fetches the large files in segments and Splash prepares the model (`ModelDownloadScript.splash`). Unfinished files are kept for 7 days.
@@ -22,6 +23,7 @@
 ### Fixed
 - Image models download over 8 parallel connections, resume after an interruption, verify SHA-256 and no longer stop after 60 minutes (`ModelDownloadScript.swift`).
 - Texts that stayed in English or Spanish whatever the language: cloud settings, welcome cards, updates, tool activity, handoffs, image generation and Gemini errors.
+- A message sent after Stop no longer leaves tool calls without an answer in the history, and reopened chats show when each answer started.
 - Image model downloads also keep what was written inside each 16 MB segment.
 - Language model downloads show the progress Splash reports: files already on disk count, the speed is the real one, and a failure shows Splash's own explanation (`SplashCatalog.swift`).
 - Stopping a chat or cancelling one download no longer kills the other downloads; failed downloads keep their files and offer Retry.

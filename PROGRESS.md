@@ -16,6 +16,7 @@
 - [x] Animaciones de trabajo con Core Animation. `swift test`: 63 pruebas, 2 omitidas, 0 fallos; release compila.
 - [x] Autocontinuar probado con Qwen4: tarea cortada a medias, 1 de 3 archivos (o ninguno) apagado y 3 de 3 encendido; no sigue si terminó o si espera un dato.
 - [x] Primer arranque y cambio de idioma probados en la ventana real, dentro de un test (sin abrir a mano el menú de idioma).
+- [x] Pausar y continuar una tarea, también después de cerrar la app; probado con Qwen4.
 - [x] Descargas de modelos de imagen en paralelo y con reanudación; menú de descargas arreglado.
 - [x] App con motor incluido (`package-app.sh`), probada con Splash.app bloqueada.
 - [x] Bloques nuevos probados con Qwen4 local.
