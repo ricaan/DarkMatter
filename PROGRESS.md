@@ -1,0 +1,8 @@
+# PROGRESS.md
+
+- [x] Inspección inicial de `EngineManager.swift`, `AgentStore.swift`, `ToolEngine.swift` y `Package.swift`.
+- [x] Confirmado `DarkMatterTests` en `Package.swift`.
+- [ ] Confirmar `splash serve --help` (ver `Resources/splash`).
+- [ ] Fase 1: Thinking y contexto.
+- [ ] Fase 2: Proyectos y actualización de `HANDOFF.md`.
+- [ ] Fase 3: Relevo automático + tests.

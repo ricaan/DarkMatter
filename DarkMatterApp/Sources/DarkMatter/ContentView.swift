@@ -3093,7 +3093,7 @@ private struct SettingsWorkspaceView: View {
         VStack(alignment: .leading, spacing: 24) {
             VStack(alignment: .leading, spacing: 0) {
                 settingsSectionHeading(L10n.splashUpdates)
-                SplashUpdatesSettingsBlock(updater: store.splashUpdater, engine: engine)
+                SplashUpdatesSettingsBlock(updater: store.splashUpdater, engine: engine, store: store)
 
             settingsRow(
                 title: L10n.splashEndpoint,
@@ -3995,6 +3995,7 @@ private struct SplashUpdateBanner: View {
 private struct SplashUpdatesSettingsBlock: View {
     @ObservedObject var updater: SplashUpdateManager
     @ObservedObject var engine: EngineManager
+    @ObservedObject var store: AgentStore
 
     var body: some View {
         VStack(spacing: 0) {
@@ -4083,6 +4084,42 @@ private struct SplashUpdatesSettingsBlock: View {
                     .toggleStyle(.switch)
                     .tint(Color(hex: 0x3D63E0))
                     .accessibilityLabel("Auto-install updates")
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 56)
+
+            Rectangle()
+                .fill(Color(hex: 0x2A2A33))
+                .frame(height: 1)
+
+            // Row 4: Thinking budget limit (default 2048)
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Thinking budget limit")
+                        .font(DMFont.medium(13.5))
+                        .foregroundStyle(Color(hex: 0xF2F2F5))
+                    Text("Max reasoning tokens sent per step (default 2048)")
+                        .font(DMFont.regular(13))
+                        .foregroundStyle(Color(hex: 0x9A9AA6))
+                }
+                Spacer()
+                Picker("", selection: Binding(
+                    get: { store.thinkingBudgetLimit },
+                    set: { newVal in
+                        store.thinkingBudgetLimit = newVal
+                        store.saveConfig()
+                    }
+                )) {
+                    Text("512 tokens").tag(512)
+                    Text("1024 tokens").tag(1024)
+                    Text("2048 tokens").tag(2048)
+                    Text("4096 tokens").tag(4096)
+                    Text("8192 tokens").tag(8192)
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(minWidth: 160, alignment: .trailing)
+                .accessibilityLabel("Thinking budget limit")
             }
             .padding(.horizontal, 16)
             .frame(minHeight: 56)

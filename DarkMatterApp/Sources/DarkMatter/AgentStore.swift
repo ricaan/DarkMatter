@@ -62,6 +62,12 @@ final class AgentStore: ObservableObject {
     @Published var enableThinking: Bool = true
     @Published var reasoningLevel: ReasoningLevel = .low
     @Published var autoThinking: Bool = true
+    @Published var thinkingBudgetLimit: Int = 2048
+    @Published var contextUsedTokens: Int = 0
+    @Published var contextMaxTokens: Int = 0
+    static let maxAgentSteps = 42
+    static let stepLimitWarning = 36
+    var handoffState = HandoffState()
     @Published var lastAutoReason: String = ""
 
     @Published var isRunning: Bool = false
@@ -402,6 +408,9 @@ final class AgentStore: ObservableObject {
         if let autoT = obj["auto_thinking"] as? Bool {
             autoThinking = autoT
         }
+        if let tLimit = obj["thinking_budget_limit"] as? Int, tLimit >= 256 {
+            thinkingBudgetLimit = tLimit
+        }
         if let imgGen = obj["enable_image_gen"] as? Bool {
             enableImageGen = imgGen
         }
@@ -421,6 +430,7 @@ final class AgentStore: ObservableObject {
             "selected_model": selectedModel,
             "engine_preset": selectedPreset.rawValue,
             "auto_thinking": autoThinking,
+            "thinking_budget_limit": thinkingBudgetLimit,
             "enable_image_gen": enableImageGen
         ]
         if let cfgData = try? JSONEncoder().encode(imageGenConfig),
@@ -2321,7 +2331,7 @@ final class AgentStore: ObservableObject {
         var combinedReasoning = ""
         var finalVisibleText = ""
 
-        for step in 1...28 {
+        for step in 1...Self.maxAgentSteps {
             if Task.isCancelled { break }
             let level = reasoningLevel
             let liveMaxCtx = engine.liveModels.first(where: { $0.id == selectedModel })?.maxModelLen ?? level.serverContextTokens
@@ -2344,16 +2354,86 @@ final class AgentStore: ObservableObject {
                     )
                 }
             }
-            if step >= 24 {
+            if step >= Self.stepLimitWarning {
                 mutateSession(turnConvId) { s in
                     s.modelAlert = ModelAlert(
                         id: "step-limit-near",
                         severity: .warning,
-                        title: L10n.t("Approaching step limit (\(step)/28)", "Cerca del límite de pasos (\(step)/28)"),
-                        message: L10n.t("Long task may pause at step 28.", "La tarea larga podría detenerse en el paso 28.")
+                        title: L10n.t("Approaching step limit (\(step)/\(Self.maxAgentSteps))", "Cerca del límite de pasos (\(step)/\(Self.maxAgentSteps))"),
+                        message: L10n.t("Long task may pause at step \(Self.maxAgentSteps).", "La tarea larga podría detenerse en el paso \(Self.maxAgentSteps).")
                     )
                 }
             }
+            // Actualizar medidor en vivo antes de compactar
+            self.contextUsedTokens = estTokens
+            self.contextMaxTokens = liveMaxCtx
+
+            // Evaluar relevo automático ANTES de que la compactación esconda el crecimiento
+            if step > 1 {
+                let entry = HandoffEntry(
+                    objective: turnTitle,
+                    completed: "Completed step \(step - 1)",
+                    nextStep: "Continue from step \(step)",
+                    decisions: "Auto-handoff check before compaction",
+                    touchedFiles: [],
+                    errors: turnHadError ? "Tool error occurred on previous step" : "None",
+                    tests: "Pending verification in resumed chat"
+                )
+                try? ProjectContext.writeHandoff(in: workspaceURL, entry: entry)
+
+                let decision = HandoffController.evaluate(
+                    usedTokens: estTokens,
+                    maxTokens: liveMaxCtx,
+                    isMidTool: false,
+                    isStoppedByUser: Task.isCancelled,
+                    isDestructiveNext: false,
+                    hasProgressThisStep: self.handoffState.recordAndCheckVerifiableProgress(
+                        changedFilesCount: self.changedPaths.count,
+                        completedPlanSteps: self.planSteps.filter { $0.status == "done" }.count
+                    ),
+                    state: &self.handoffState
+                )
+                switch decision {
+                case .triggerHandoff(let reason):
+                    let prevId = turnConvId
+                    let preservedWorkspace = workspaceURL
+                    let userIsViewingThisChat = (self.currentConvId == prevId)
+                    let resumePrompt = HandoffController.buildResumePrompt(
+                        previousChatId: prevId,
+                        workspaceURL: preservedWorkspace
+                    )
+                    mutateSession(turnConvId) { s in
+                        s.statusText = reason
+                    }
+                    if userIsViewingThisChat {
+                        self.newChat(saveCurrent: true)
+                        self.workspaceURL = preservedWorkspace
+                        self.sendPromptWithForceLocal(resumePrompt)
+                    } else {
+                        let prevViewing = self.currentConvId
+                        self.newChat(saveCurrent: true)
+                        self.workspaceURL = preservedWorkspace
+                        self.sendPromptWithForceLocal(resumePrompt)
+                        if let back = prevViewing {
+                            self.currentConvId = back
+                        }
+                    }
+                    return
+                case .pause(let reason):
+                    mutateSession(turnConvId) { s in
+                        s.modelAlert = ModelAlert(
+                            id: "handoff-paused",
+                            severity: .warning,
+                            title: L10n.t("Auto-handoff paused (agent still working)", "Relevo pausado (el agente sigue trabajando)"),
+                            message: reason + " — " + L10n.t("No more handoffs will be created. Stop cancels the chain.", "No se crearán más relevos. Detener cancela la cadena."),
+                            action: .stop
+                        )
+                    }
+                case .continueNormally:
+                    break
+                }
+            }
+
             if estTokens > softBudget {
                 mutateSession(turnConvId) { s in
                     s.statusText = L10n.t("Compacting context…", "Compactando contexto…")
@@ -2392,7 +2472,7 @@ final class AgentStore: ObservableObject {
                     "preserve_thinking": enableThinking && level.preserveThinking
                 ]
                 if enableThinking, let budget = level.thinkingBudget, budget > 0 {
-                    payload["thinking_token_budget"] = budget
+                    payload["thinking_token_budget"] = min(budget, max(256, self.thinkingBudgetLimit))
                 }
                 if !selectedModel.isEmpty { payload["model"] = selectedModel }
                 if !tools.isEmpty {
@@ -2458,8 +2538,13 @@ final class AgentStore: ObservableObject {
                         guard let data = dataStr.data(using: .utf8),
                               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
 
-                        if let usage = obj["usage"] as? [String: Any], let ct = usage["completion_tokens"] as? Int {
-                            completionTokens = ct
+                        if let usage = obj["usage"] as? [String: Any] {
+                            if let ct = usage["completion_tokens"] as? Int {
+                                completionTokens = ct
+                            }
+                            if let pt = usage["prompt_tokens"] as? Int {
+                                self.contextUsedTokens = pt + completionTokens
+                            }
                         }
                         guard let choices = obj["choices"] as? [[String: Any]],
                               let delta = choices.first?["delta"] as? [String: Any] else { continue }
@@ -2856,7 +2941,7 @@ final class AgentStore: ObservableObject {
                 s.modelAlert = ModelAlert(
                     id: "max-steps",
                     severity: .critical,
-                    title: L10n.t("Step limit reached (28/28)", "Límite de pasos alcanzado (28/28)"),
+                    title: L10n.t("Step limit reached (\(Self.maxAgentSteps)/\(Self.maxAgentSteps))", "Límite de pasos alcanzado (\(Self.maxAgentSteps)/\(Self.maxAgentSteps))"),
                     message: L10n.t(
                         "The agent stopped before finishing. Reply 'continue' to resume or lower the scope.",
                         "El agente se detuvo antes de terminar. Escribe 'continúa' para seguir."

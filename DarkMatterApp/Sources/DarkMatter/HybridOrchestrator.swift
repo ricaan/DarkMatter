@@ -31,7 +31,8 @@ final class HybridOrchestrator {
     func plan(
         userMessage: String,
         history: String,
-        apiKey: String
+        apiKey: String,
+        localModelName: String = "the selected local model"
     ) async throws -> HybridPlan {
         let urlString = "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(apiKey)"
         guard let url = URL(string: urlString) else {
@@ -40,7 +41,7 @@ final class HybridOrchestrator {
 
         let systemPrompt = """
         Eres el orquestador en la nube de DarkMatter.
-        Tu trabajo es leer el historial largo y la petición del usuario, y dividirla en pasos mínimos y precisos para un agente local (Qwen 3.5 9B) que tiene contexto limitado.
+        Tu trabajo es leer el historial largo y la petición del usuario, y dividirla en pasos mínimos y precisos para un agente local (\(localModelName)) que tiene contexto limitado.
         Cada paso debe ser autocontenido (<150 palabras) para que el agente local solo ejecute tool calls o escriba código sin confundirse.
         """
 

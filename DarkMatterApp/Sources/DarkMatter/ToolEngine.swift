@@ -596,7 +596,7 @@ enum ToolEngine {
         let numbered = slice.enumerated().map { "\(start + $0.offset): \($0.element)" }.joined(separator: "\n")
         let rel = relativePath(workspace: workspace, url: target)
         return ok(
-            ["path": rel, "start_line": start, "end_line": end, "total_lines": total, "content": truncate(numbered, 20000)],
+            ["path": rel, "start_line": start, "end_line": end, "total_lines": total, "content": truncate(numbered, 20000, workspaceURL: workspace)],
             summary: "Read \(rel) (L\(start)–\(end) of \(total))"
         )
     }
@@ -782,8 +782,8 @@ enum ToolEngine {
 
                 let outData = (try? Data(contentsOf: outURL)) ?? Data()
                 let errData = (try? Data(contentsOf: errURL)) ?? Data()
-                let stdout = truncate(String(decoding: outData, as: UTF8.self), 14000)
-                let stderr = truncate(String(decoding: errData, as: UTF8.self), 6000)
+                let stdout = truncate(String(decoding: outData, as: UTF8.self), 14000, workspaceURL: workspace)
+                let stderr = truncate(String(decoding: errData, as: UTF8.self), 6000, workspaceURL: workspace)
                 let code = Int(proc.terminationStatus)
                 let ms = Int(Date().timeIntervalSince(start) * 1000)
                 var res = ToolExecutionResult(
@@ -1311,9 +1311,24 @@ enum ToolEngine {
 
     // MARK: - Helpers
 
-    private static func truncate(_ text: String, _ limit: Int) -> String {
+    private static func truncate(_ text: String, _ limit: Int, workspaceURL: URL? = nil) -> String {
         if text.count <= limit { return text }
         let half = limit / 2
+        if let ws = workspaceURL {
+            let dir = ws.appendingPathComponent(".darkmatter/tool_outputs", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let filename = "\(UUID().uuidString.prefix(12)).txt"
+                let fileURL = dir.appendingPathComponent(filename)
+                try text.write(to: fileURL, atomically: true, encoding: .utf8)
+                let relPath = ".darkmatter/tool_outputs/\(filename)"
+                return String(text.prefix(half))
+                    + "\n... [truncated \(text.count - limit) chars — full output saved to \(relPath); use read_file with start_line/end_line to inspect] ...\n"
+                    + String(text.suffix(limit - half))
+            } catch {
+                // fall through to inline truncation
+            }
+        }
         return String(text.prefix(half)) + "\n... [truncated \(text.count - limit) chars] ...\n" + String(text.suffix(limit - half))
     }
 
