@@ -362,6 +362,7 @@ struct DownloadsToolbarButton: View {
                 } else {
                     Image(systemName: "arrow.down.circle")
                         .font(.system(size: 13.5))
+                        .hoverMotion(.nudge(x: 0, y: 2.5))
                         .foregroundStyle(downloads.items.isEmpty ? DMTheme.textSecondary : DMTheme.textPrimary)
                 }
             }
@@ -380,7 +381,7 @@ struct DownloadsToolbarButton: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.motion)
         .anchorPreference(key: DownloadsButtonAnchorKey.self, value: .bounds) { $0 }
         .help(L10n.t("Downloads", "Descargas"))
     }

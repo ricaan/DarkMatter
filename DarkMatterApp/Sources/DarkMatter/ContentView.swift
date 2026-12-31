@@ -223,6 +223,7 @@ private struct ChatSidebarView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "plus")
                         .font(.system(size: 13, weight: .semibold))
+                        .hoverMotion(.quarterTurn)
                     Text(L10n.newChat)
                         .font(DMFont.demi(13))
                 }
@@ -231,7 +232,7 @@ private struct ChatSidebarView: View {
                 .frame(height: 36)
                 .background(DMTheme.actionBlue, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.motion)
             .padding(.horizontal, 12)
             .padding(.bottom, 12)
 
@@ -310,6 +311,7 @@ private struct ChatSidebarView: View {
                                 HStack(spacing: 8) {
                                     Image(systemName: isActiveProj ? "folder.fill.badge.gearshape" : "folder.badge.gearshape")
                                         .font(.system(size: 12))
+                                        .hoverMotion(.tilt)
                                         .foregroundStyle(isActiveProj ? DMTheme.accentBlue : DMTheme.textSecondary)
                                     Text(proj.name)
                                         .font(isActiveProj ? DMFont.medium(12.5) : DMFont.regular(12.5))
@@ -324,7 +326,7 @@ private struct ChatSidebarView: View {
                                     in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.motion)
                             if isActiveProj {
                                 ForEach(store.sidebarChats.filter { $0.workspacePath == proj.path }.prefix(6)) { conv in
                                     Button(action: {
@@ -360,6 +362,7 @@ private struct ChatSidebarView: View {
                                 HStack(spacing: 8) {
                                     Image(systemName: isClassSelected ? "book.closed.fill" : "book.closed")
                                         .font(.system(size: 12))
+                                        .hoverMotion(.tilt)
                                         .foregroundStyle(Color(hex: cls.colorHex))
                                     Text(cls.name)
                                         .font(isSelectedRoot ? DMFont.medium(12.5) : DMFont.regular(12.5))
@@ -385,7 +388,7 @@ private struct ChatSidebarView: View {
                                 )
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.motion)
                             .contextMenu {
                                 Button(L10n.newFolder) {
                                     store.selectedClassId = cls.id
@@ -620,6 +623,7 @@ private struct SidebarNavRow: View {
             HStack(spacing: 9) {
                 Image(systemName: icon)
                     .font(.system(size: 13))
+                    .hoverMotion(.tilt)
                     .foregroundStyle(isActive ? DMTheme.textPrimary : DMTheme.textSecondary)
                     .frame(width: 18)
                 Text(title)
@@ -641,7 +645,7 @@ private struct SidebarNavRow: View {
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.motion)
         .onHover { hovering = $0 }
     }
 }
@@ -677,6 +681,7 @@ private struct ChatMainView: View {
                     ZStack(alignment: .topTrailing) {
                         Image(systemName: "gearshape")
                             .font(.system(size: 13))
+                            .hoverMotion(.spin)
                             .foregroundStyle(DMTheme.textSecondary)
                             .frame(width: 28, height: 28)
                             .contentShape(Rectangle())
@@ -688,7 +693,7 @@ private struct ChatMainView: View {
                         }
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.motion)
                 .help("\(L10n.settings) (⌘,)")
 
                 Button(action: {
@@ -698,6 +703,7 @@ private struct ChatMainView: View {
                 }) {
                     Image(systemName: "sidebar.right")
                         .font(.system(size: 13))
+                        .hoverMotion(.nudge(x: -2.5, y: 0))
                         .foregroundStyle(store.showInspector ? DMTheme.accentOrange : DMTheme.textSecondary)
                         .frame(width: 28, height: 28)
                         .background(
@@ -706,7 +712,7 @@ private struct ChatMainView: View {
                         )
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.motion)
                 .help(L10n.togglePanel)
             }
             .padding(.horizontal, 18)
@@ -1180,10 +1186,11 @@ private struct ChatMainView: View {
                             Button(action: send) {
                                 Image(systemName: "arrow.up")
                                     .font(.system(size: 15, weight: .bold))
+                                    .hoverMotion(.nudge(x: 0, y: -2.5))
                                     .foregroundStyle(empty ? Color(hex: 0xB4B4C0) : Color(nsColor: .textBackgroundColor))
                                     .modifier(ComposerControl(fill: empty ? DMTheme.canvas : DMTheme.textPrimary, circle: true))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.motion)
                             .disabled(empty)
                             .accessibilityLabel("Send message")
                         }
@@ -1714,24 +1721,28 @@ private struct MinimalWelcomeView: View {
             HStack(spacing: 10) {
                 welcomeCard(
                     icon: "folder",
+                    motion: .tilt,
                     title: "Explore files",
                     subtitle: "Look through \(activeFolderName)",
                     action: { onSelect(L10n.starterExplorePrompt) }
                 )
                 welcomeCard(
                     icon: "globe",
+                    motion: .spin,
                     title: "Search the web",
                     subtitle: "Find current information",
                     action: { onSelect(L10n.starterWebPrompt) }
                 )
                 welcomeCard(
                     icon: "doc.badge.plus",
+                    motion: .grow,
                     title: "Create a file",
                     subtitle: "Draft a document or script",
                     action: { onSelect(L10n.starterFilePrompt) }
                 )
                 welcomeCard(
                     icon: "list.bullet.rectangle",
+                    motion: .tilt,
                     title: "Plan a project",
                     subtitle: "Break work into steps",
                     action: { onSelect(L10n.starterPlanPrompt) }
@@ -1742,12 +1753,14 @@ private struct MinimalWelcomeView: View {
         .padding(.horizontal, 24)
     }
 
-    private func welcomeCard(icon: String, title: String, subtitle: String, action: @escaping () -> Void) -> some View {
+    private func welcomeCard(icon: String, motion: HoverMotion, title: String, subtitle: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 8) {
                 Image(systemName: icon)
                     .font(.system(size: 16, weight: .regular))
                     .foregroundStyle(DMTheme.iconBlue)
+                    .frame(height: 20)
+                    .hoverMotion(motion)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
                         .font(DMFont.demi(13.5))
@@ -1761,12 +1774,9 @@ private struct MinimalWelcomeView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
             .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(DMTheme.border.opacity(0.55), lineWidth: 1)
-            )
+            .overlay(HoverBorder())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.motion(lift: 3))
     }
 
     private func capabilityIcon(_ symbol: String, label: String, active: Bool, color: Color) -> some View {
@@ -2735,6 +2745,7 @@ private struct SettingsSidebarButton: View {
         Button(action: action) {
             Image(systemName: hovering ? "gearshape.fill" : "gearshape")
                 .font(.system(size: 16, weight: .medium))
+                .hoverMotion(.spin)
                 .foregroundStyle(hovering ? AnyShapeStyle(DMTheme.brandGradient) : AnyShapeStyle(DMTheme.cloverIdle))
                 .frame(width: 32, height: 32)
                 .background(
@@ -2743,7 +2754,7 @@ private struct SettingsSidebarButton: View {
                 )
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.motion)
         .onHover { inside in
             withAnimation(.easeOut(duration: 0.14)) { hovering = inside }
         }
