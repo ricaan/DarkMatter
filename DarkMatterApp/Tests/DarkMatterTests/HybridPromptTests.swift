@@ -16,6 +16,14 @@ final class HybridPromptTests: XCTestCase {
         XCTAssertTrue(HybridOrchestrator.guide(routerNote: "usa swift", original: "crea X").contains("usa swift"))
     }
 
+    func testStepTextIsKeptNotOverwritten() {
+        let a = AgentStore.joinVisible("", "Voy a crear X.\n")
+        let b = AgentStore.joinVisible(a, "")
+        let c = AgentStore.joinVisible(b, "Listo.")
+        XCTAssertEqual(c, "Voy a crear X.\n\nListo.")
+        XCTAssertEqual(AgentStore.joinVisible(c, "Listo."), c)
+    }
+
     func testHandoffKeepsOriginalAndLaterRequests() {
         let resume = HandoffController.buildResumePrompt(previousChatId: "a", workspaceURL: FileManager.default.temporaryDirectory)
         XCTAssertEqual(HandoffController.goal(previous: nil, latest: "crea X"), "crea X")

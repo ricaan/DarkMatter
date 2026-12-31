@@ -967,6 +967,15 @@ final class AgentStore: ObservableObject {
         }
     }
 
+    /// Each step's text is added below the previous one, so the opening announcement stays visible.
+    nonisolated static func joinVisible(_ previous: String, _ next: String) -> String {
+        let text = next.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return previous }
+        if previous.isEmpty { return text }
+        if previous == text || previous.hasSuffix("\n\n" + text) { return previous }
+        return previous + "\n\n" + text
+    }
+
     private func parseMessages(from saved: [SavedMessage]) -> [UIMessage] {
         var grouped: [UIMessage] = []
         var activeAssistant: UIMessage? = nil
@@ -984,7 +993,7 @@ final class AgentStore: ObservableObject {
                         cur.reasoning = cur.reasoning.isEmpty ? rc : cur.reasoning + "\n\n" + rc
                     }
                     cur.toolCalls.append(contentsOf: tcs)
-                    if let c = m.content, !c.isEmpty { cur.text = c }
+                    if let c = m.content { cur.text = Self.joinVisible(cur.text, c) }
                     cur.endedAt = m.timestamp
                     activeAssistant = cur
                 } else {
@@ -2065,8 +2074,11 @@ final class AgentStore: ObservableObject {
         \(classBlock)\(skillBlock)
 
         Rules:
+        - If something unclear would change the result, ask first and stop: no tool calls until the user answers.
+        - Otherwise, before the first tool call of a task, write 1-3 sentences in the user's language saying what you are going to do.
+        - When you finish, write the results: what you did, how you verified it, and what is left or failed. Never claim checks you did not run.
         - When an image is attached, inspect it directly with vision (do NOT call `inspect_image` unless you need extra OCR text).
-        - For 3+ step tasks (apps, emulators, reports, multi-file edits), your VERY FIRST tool call MUST be `update_plan`, and update it after EACH step (mark finished steps `done` and only the current step `in_progress`).
+        - For 3+ step tasks (apps, emulators, reports, multi-file edits), after that announcement your VERY FIRST tool call MUST be `update_plan`, and update it after EACH step (mark finished steps `done` and only the current step `in_progress`).
         - Use `create_swift_project` for Xcode/SwiftUI apps, `create_pdf` (1 call) for PDFs, `save_artifact` for reports, `read_skill` for skills.
         - Read before editing; verify code with `run_command`; cite URLs for `web_search`/`fetch_url`.
         - Keep replies concise and structured.
@@ -2444,6 +2456,7 @@ final class AgentStore: ObservableObject {
 
         var effectiveMaxSteps = Self.maxAgentSteps
         var stepGraceGranted = false
+        var askedForResults = false
         var step = 0
         var turnMadeProgress = false
         var failureCounts: [String: Int] = [:]
@@ -2787,7 +2800,7 @@ final class AgentStore: ObservableObject {
                             }
                             let sep = combinedReasoning.isEmpty ? "" : "\n\n---\n\n"
                             let updatedReasoning = split.reasoning.isEmpty ? nil : (combinedReasoning + sep + reasoningBuf)
-                            let updatedVisible = split.visible.isEmpty ? nil : (finalVisibleText.isEmpty ? contentBuf : contentBuf)
+                            let updatedVisible = split.visible.isEmpty ? nil : Self.joinVisible(finalVisibleText, contentBuf)
                             mutateSession(turnConvId) { s in
                                 s.lastModelActivityAt = Date()
                                 if s.modelAlert?.id == "stall-warn" || s.modelAlert?.id == "stall-crit" { s.modelAlert = nil }
@@ -2838,7 +2851,7 @@ final class AgentStore: ObservableObject {
             if !reasoningBuf.isEmpty {
                 combinedReasoning = combinedReasoning.isEmpty ? reasoningBuf : combinedReasoning + "\n\n---\n\n" + reasoningBuf
             }
-            if !contentBuf.isEmpty { finalVisibleText = contentBuf }
+            finalVisibleText = Self.joinVisible(finalVisibleText, contentBuf)
             let ttftMs = Int((tFirst ?? now).timeIntervalSince(tStart) * 1000)
             let decodeSecs = max(0.001, now.timeIntervalSince(tFirst ?? tStart))
             let tokCount = completionTokens > 0 ? completionTokens : approxTokens
@@ -2894,6 +2907,14 @@ final class AgentStore: ObservableObject {
             }
             working.append(asstDict)
 
+            // Terminó de trabajar sin escribir nada: pedir los resultados una sola vez.
+            if sortedCalls.isEmpty, !Task.isCancelled, !askedForResults, turnToolCallsCount > 0, step < effectiveMaxSteps,
+               contentBuf.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                askedForResults = true
+                working.append(["role": "user", "content": "Write the final results now, in the user's language: what you did, how you verified it, and what is left. Do not call tools."])
+                continue
+            }
+
             if sortedCalls.isEmpty || Task.isCancelled {
                 mutateSession(turnConvId) { s in
                     if s.messages.indices.contains(msgIndex) {
@@ -2904,10 +2925,6 @@ final class AgentStore: ObservableObject {
                 }
                 break
             }
-            if !contentBuf.isEmpty && sortedCalls.count > 0 {
-                finalVisibleText = ""
-            }
-
             var pendingDiagnostic: String? = nil
 
             // Execute tools sequentially inside THIS conversation's workspace/class scope.
