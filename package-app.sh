@@ -4,7 +4,7 @@
 # No toca dist/ ni /Applications. Origen del motor: SPLASH_RUNTIME o la Splash.app instalada.
 set -euo pipefail
 
-VERSION="3.3.0"
+VERSION="3.4.0"
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 APP="$ROOT/build/DarkMatter.app"
 RELEASE_DIR="${1:-}"
@@ -27,6 +27,12 @@ rm -rf "$NEW/Contents/Resources/splash"
 ditto --norsrc --noextattr "$RUNTIME" "$NEW/Contents/Resources/splash"
 cp "$ROOT/DarkMatterApp/.build/rel/release/DarkMatter" "$NEW/Contents/MacOS/DarkMatter"
 strip -S "$NEW/Contents/MacOS/DarkMatter" 2>/dev/null # sin datos de depuración ni rutas de esta Mac
+# SwiftPM marca el ejecutable con el SDK de macOS 15 y macOS lo dibuja como una app antigua, con botones de
+# ventana más pequeños y juntos. Se marca con el SDK con el que se compiló de verdad.
+SDK="$(xcrun --sdk macosx --show-sdk-version)"
+vtool -set-build-version macos 15.0 "$SDK" -replace -output "$WORK/marked" "$NEW/Contents/MacOS/DarkMatter" 2>/dev/null
+mv "$WORK/marked" "$NEW/Contents/MacOS/DarkMatter"
+chmod 755 "$NEW/Contents/MacOS/DarkMatter"
 
 # Licencias de las bibliotecas que van dentro del ejecutable.
 cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$NEW/Contents/Resources/"

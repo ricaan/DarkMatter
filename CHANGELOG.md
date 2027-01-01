@@ -1,5 +1,37 @@
 # Changelog
 
+## [Unreleased]
+
+## [3.4.0] - 2026-12-31
+
+Study tools for students, and an agent that checks its own work, remembers and learns skills. The new features were tested with a simulated engine, not yet with a real model.
+
+### Added
+- Skills in the open Agent Skills format: from DarkMatter, `~/.agents/skills`, `~/.claude/skills`, `~/.gemini/config/skills` and the open project (only after you trust it). The model sees names and descriptions, and reads the instructions and files when needed. Write `/name` in the chat to start one. Install a folder, `.zip` or `.skill`, create, turn off or delete them in Settings.
+- When macOS runs low on memory with Qwen4, DarkMatter offers Save memory. A running task pauses and goes on by itself.
+- Auto-continue is also in the model menu. It stays off by default.
+- Study tools in each class: cards with spaced review, practice exams, a tutor that asks instead of answering, a study plan for the exam date and essay feedback with a rubric. The app rejects a card when its quote is not on the page it names (`Study.swift`, `StudyView.swift`).
+- Checks: commands you choose per project run when the agent changes files and says it is done. If one fails, the agent sees the error and fixes it, up to 3 rounds.
+- Memory: short facts about you and each project, kept on this Mac, and search in earlier chats. Edit them or turn it off in Settings.
+- The agent can propose a skill after solving something. You read the whole text and decide, in every permission mode.
+- Helpers: the agent can hand a read-only investigation to a separate context and get back only the report.
+- Scheduled tasks: daily, Monday to Friday or weekly, while DarkMatter is open. They only read, unless you let them ask for permission.
+- Full File, View and Chat menus with shortcuts, chat text size, a sidebar that hides, and Settings in its own window (⌘,).
+- The first-run screen and Settings ask whether you want Classes. Turning them off hides them and keeps the documents.
+
+### Changed
+- What the agent did is a table with a status per row, instead of loose sentences. Linked chats show as one answer.
+- After a review against Apple's Human Interface Guidelines: more contrast in text, class colors and buttons, no text under 10 pt, clearer labels and permission buttons, a shorter first-run screen, and support for Increase Contrast and Reduce Transparency.
+- Chats, classes and documents go to the Trash and can be undone, instead of being deleted at once.
+- The window can be as small as 640 × 520.
+- Projects always has its section in the sidebar. Chats in subfolders go under their project, and folders with chats are listed even if they were not added.
+
+### Fixed
+- Read mode also blocks a tool that the model calls without having been given it.
+- Handoffs no longer repeat the investigation: the model writes what it found and the next edit for the following chat. Only changed project files count as progress, and `HANDOFF.md` keeps a single automatic note (older ones move to `HANDOFF-history.md`).
+- Coming back from Settings opens the chat at the latest message.
+- Window buttons have the standard size in the packaged app.
+
 ## [3.3.0] - 2026-12-31
 
 The biggest DarkMatter update so far: MCP connections, pause and undo for the agent, lower memory use with Qwen4, a new interface and an app that includes its engine.

@@ -9,11 +9,14 @@
 - **Local AI models:** Qwen4 35B, Inkling and other models in the Splash catalog, with the engine included in the app.
 - **Coding agent:** reads, writes and edits files, runs commands with your permission and follows your project's `AGENTS.md` and `CLAUDE.md`.
 - **Pause, continue and undo:** pause a task and pick it up later, even after closing the app, or undo the files the agent changed.
+- **Checks its own work:** choose commands per project, such as your tests. They run when the agent says it is done, and it fixes what fails, up to 3 rounds.
+- **Agent Skills:** works with the open `SKILL.md` format, including the skills you already have for Claude Code. The agent can propose new ones and you decide.
+- **Memory and scheduled tasks:** short facts kept on your Mac that you can edit, and tasks that run daily or weekly while the app is open.
 - **MCP connections:** GitHub, web services and local programs as tools. Changes ask for your approval.
 - **Made for 16 GB Macs:** "Save memory" limits how much of Qwen4 stays in RAM. On an M4 with 16 GB the engine went from 10.1 GB to 7.6 GB, and from 22–37 to 18–23 tokens per second.
 - **Hybrid mode (optional):** Claude or Gemini plans with your own API key and your Mac does the work.
 - **Vision, web search, image generation (beta) and PDF creation.**
-- **Classes:** ask about your PDFs, slides and Word documents.
+- **Study tools:** ask about your PDFs, slides and Word documents, and make flashcards with spaced repetition, practice exams, a study plan and essay feedback. Each card keeps the sentence and page it comes from.
 - English and Spanish, light and dark mode.
 
 ## Requirements
@@ -52,6 +55,9 @@ Apache License 2.0. DarkMatter uses [Splash](https://github.com/incoai/splash) b
 ## Español
 
 **DarkMatter es un agente de IA local, gratuito y de código abierto para Mac con Apple Silicon.** Usa modelos como Qwen4 en tu propia Mac, trabaja con los archivos de tu proyecto, ejecuta comandos con tu permiso, busca en la web, crea PDF y se conecta a otras herramientas con MCP.
+
+- **Para estudiar:** tarjetas con repaso espaciado, exámenes de práctica, tutor, plan de estudio y revisión de ensayos a partir de tus PDF, diapositivas y documentos de Word.
+- **Para programar:** comprueba su trabajo con tus comandos, usa skills, recuerda datos entre chats y ejecuta tareas programadas.
 
 - **Requisitos:** Mac con Apple Silicon, macOS 15 o posterior y 16 GB de memoria recomendados para Qwen4.
 - **Instalar:** descarga el ZIP de [Releases](https://github.com/ricaan/DarkMatter/releases/latest), descomprímelo y mueve `DarkMatter.app` a Aplicaciones. La primera vez, macOS la bloquea porque no está notarizada: ve a **Ajustes del Sistema → Privacidad y seguridad** y haz clic en **Abrir de todos modos**.

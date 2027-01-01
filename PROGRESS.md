@@ -30,3 +30,8 @@
 - [x] Bloques nuevos probados con Qwen4 local.
 - [ ] Probar Claude con una API key real.
 - [x] Versión 3.3.0 empaquetada con motor y licencias; ZIP comprobado (firma, versión y arranque con una cuenta vacía).
+- [x] Lista de lo hecho con estados, relevo sin repetir, scroll al volver, proyectos visibles, aviso de memoria, skills y clases opcionales (motor simulado).
+- [ ] Probar el relevo nuevo y una skill con Qwen4.
+- [x] Auditoría HIG en PDF. [x] Hallazgos aplicados.
+- [x] Tarjetas, examen, tutor, plan y ensayos; comprobaciones, memoria, skills propuestas, ayudantes y tareas programadas (motor simulado).
+- [ ] Probar las funciones nuevas con Qwen4, y VoiceOver a mano.
