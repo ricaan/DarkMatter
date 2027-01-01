@@ -209,7 +209,9 @@ final class EngineManager: ObservableObject {
 
     nonisolated static let saveMemoryKey = "dm_save_memory"
 
-    static func buildServeArgs(modelId: String, port: Int = 8000, preset: EnginePreset = .m4Chat, contextOverride: String? = nil, saveMemory: Bool = false) -> [String] {
+    static func buildServeArgs(modelId: String, port: Int = 8000, preset: EnginePreset = .m4Chat, contextOverride: String? = nil, saveMemory: Bool = false,
+                               memoryGB: Int = SplashCatalog.hostMemoryGB) -> [String] {
+        let room = MacPower.engineRoom(memoryGB: memoryGB)
         let lower = modelId.lowercased()
         let isQwen4 = lower.contains("qwen4")
         let isFlash = lower.contains("flash-next")
@@ -230,23 +232,23 @@ final class EngineManager: ObservableObject {
         if !preset.enablesVision {
             args.append("--language-only")
         } else {
-            let maxPixels = (preset == .m4Vision) ? "1048576" : "786432"
-            args += ["--max-image-pixels", maxPixels]
+            let maxPixels = (preset == .m4Vision) ? room.detailedImagePixels : room.imagePixels
+            args += ["--max-image-pixels", "\(maxPixels)"]
         }
         if preset == .m4Fast {
             // Single-shot max speed: disable disk cache & reasoning
             args += ["--max-cache-disk", "0", "--reasoning-effort", "none"]
         } else {
-            // Multi-turn agent presets: allow a capped 2G SSD cache (20G/day write limit)
+            // Multi-turn agent presets: allow a capped SSD cache (2G and 20G of writes a day on 16GB, more on larger Macs)
             // so checkpoints survive macOS 16GB memory_pressure without 40s re-prefills.
-            args += ["--max-cache-disk", "2G", "--max-cache-disk-writes", "20G"]
+            args += ["--max-cache-disk", "\(room.diskCacheGB)G", "--max-cache-disk-writes", "\(room.diskCacheGB * 10)G"]
             // Kept encrypted across restarts, apart from Splash.app's own cache: a reopened chat answers in ~1 s, not ~10 s.
             args += ["--persistent-cache", "--cache-dir", promptCacheDir.path]
         }
         if isQwen4 { args += ["--kv-format", "nvfp4"] }
-        // The engine predicts which experts come next and reads the others from the SSD. 2G is the measured balance; 1G halves the speed.
-        if isQwen4 && saveMemory { args += ["--expert-memory", "2G"] }
-        if isQwen4 || isFlash { args += ["--ple-memory", "64M"] }
+        // The engine predicts which experts come next and reads the others from the SSD. On 16GB, 2G is the measured balance; 1G halves the speed.
+        if isQwen4 && saveMemory { args += ["--expert-memory", "\(room.expertGB)G"] }
+        if isQwen4 || isFlash, let table = saveMemory ? "64M" : room.tableMemory { args += ["--ple-memory", table] }
         if preset == .m4Quiet { args += ["--gpu-share", "75"] }
         return args
     }

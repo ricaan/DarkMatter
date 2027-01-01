@@ -33,7 +33,7 @@ class SystemAnimationView: NSView {
         applyColors()
     }
 
-    private func restart() {
+    func restart() {
         stop()
         applyColors()
         if window != nil, !reduceMotion { start() }
@@ -196,4 +196,95 @@ final class DotWaveView: SystemAnimationView {
         }
         return path
     }
+}
+
+// MARK: - Light under the message box
+
+/// A soft light under the bottom edge that moves slowly while the user writes. Still with "Reduce motion".
+struct Underglow: ViewModifier {
+    let isOn: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.background(alignment: .bottom) {
+            ZStack {
+                if isOn { UnderglowLight(reduceMotion: reduceMotion).transition(.opacity) }
+            }
+            .frame(height: UnderglowView.height)
+            .offset(y: UnderglowView.height / 2 - UnderglowView.rise)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: isOn)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct UnderglowLight: NSViewRepresentable {
+    let reduceMotion: Bool
+    func makeNSView(context: Context) -> UnderglowView { UnderglowView() }
+    func updateNSView(_ view: UnderglowView, context: Context) { view.reduceMotion = reduceMotion }
+}
+
+/// Two soft ellipses. They fade out by themselves, so nothing is blurred while they move.
+final class UnderglowView: SystemAnimationView {
+    static let height: CGFloat = 84
+    /// How far its center is above the bottom edge, so the light is also seen through the message box.
+    static let rise: CGFloat = 5
+    private let lights = [CAGradientLayer(), CAGradientLayer()]
+
+    init() {
+        super.init(frame: .zero)
+        for light in lights {
+            light.type = .radial
+            light.startPoint = CGPoint(x: 0.5, y: 0.5)
+            light.endPoint = CGPoint(x: 1, y: 1)
+            light.locations = [0, 0.25, 0.5, 0.75, 1]
+            layer?.addSublayer(light)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layout() {
+        super.layout()
+        let size = CGSize(width: bounds.width * 0.72, height: bounds.height)
+        guard lights[0].bounds.size != size else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        lights[0].frame = CGRect(origin: .zero, size: size)
+        lights[1].frame = CGRect(origin: CGPoint(x: bounds.width - size.width, y: 0), size: size)
+        CATransaction.commit()
+        restart()
+    }
+
+    override func recolor() {
+        for (light, color) in zip(lights, [DMTheme.glow, DMTheme.glowSecond]) {
+            let base = NSColor(color).cgColor
+            // Fades like a real light, without a visible edge.
+            light.colors = [1, 0.74, 0.34, 0.08, 0].map { base.copy(alpha: base.alpha * $0) as Any }
+        }
+    }
+
+    override func start() {
+        for (i, light) in lights.enumerated() {
+            let sign: CGFloat = i == 0 ? 1 : -1
+            add(to: light, "transform.translation.x", from: 0, to: sign * bounds.width * 0.24, seconds: 9)
+            add(to: light, "opacity", from: i == 0 ? 1 : 0.55, to: i == 0 ? 0.55 : 1, seconds: 7)
+        }
+    }
+
+    private func add(to light: CALayer, _ path: String, from: CGFloat, to: CGFloat, seconds: Double) {
+        let move = CABasicAnimation(keyPath: path)
+        move.fromValue = from
+        move.toValue = to
+        move.duration = seconds
+        move.autoreverses = true
+        move.repeatCount = .infinity
+        move.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        move.isRemovedOnCompletion = false
+        move.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 24)
+        light.add(move, forKey: path)
+    }
+
+    override func stop() { lights.forEach { $0.removeAllAnimations() } }
 }

@@ -148,7 +148,7 @@ enum EnginePreset: String, CaseIterable, Identifiable, Codable {
         case .m4Chat:   return L10n.t("Balanced (images and fast text)", "Equilibrado (imágenes y texto rápido)")
         case .m4Fast:   return L10n.t("Fast text (no images or thinking, 24K)", "Texto rápido (sin imágenes ni razonamiento, 24K)")
         case .m4Quiet:  return L10n.t("Quiet (images, 75% GPU)", "Silencioso (imágenes, 75% de GPU)")
-        case .m4Vision: return L10n.t("Detailed images (1 MP)", "Imágenes con detalle (1 MP)")
+        case .m4Vision: return L10n.t("Detailed images", "Imágenes con detalle")
         }
     }
 

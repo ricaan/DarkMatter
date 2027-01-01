@@ -56,7 +56,7 @@ final class DarkMatterTests: XCTestCase {
 
     @MainActor
     func testM4PresetFlagsAndSharedDirs() {
-        let q4 = EngineManager.buildServeArgs(modelId: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL", preset: .m4Chat)
+        let q4 = EngineManager.buildServeArgs(modelId: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL", preset: .m4Chat, memoryGB: 16)
         XCTAssertFalse(q4.contains("--language-only"))
         XCTAssertTrue(q4.contains("32K"))
         XCTAssertTrue(q4.contains("--max-image-pixels"))
@@ -68,25 +68,25 @@ final class DarkMatterTests: XCTestCase {
         XCTAssertTrue(q4.contains("64M"))
         XCTAssertFalse(q4.contains("--reasoning-effort"))
 
-        let vis = EngineManager.buildServeArgs(modelId: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL", preset: .m4Vision)
+        let vis = EngineManager.buildServeArgs(modelId: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL", preset: .m4Vision, memoryGB: 16)
         XCTAssertFalse(vis.contains("--language-only"))
         XCTAssertTrue(vis.contains("32K"))
         XCTAssertTrue(vis.contains("1048576"))
         XCTAssertTrue(vis.contains("--max-cache-disk"))
         XCTAssertTrue(vis.contains("nvfp4"))
 
-        let fast = EngineManager.buildServeArgs(modelId: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL", preset: .m4Fast)
+        let fast = EngineManager.buildServeArgs(modelId: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL", preset: .m4Fast, memoryGB: 16)
         XCTAssertTrue(fast.contains("--language-only"))
         XCTAssertTrue(fast.contains("24K"))
         XCTAssertTrue(fast.contains("--reasoning-effort"))
         XCTAssertFalse(fast.contains("--persistent-cache"), "Splash refuses it without a disk cache")
 
         XCTAssertFalse(q4.contains("--expert-memory"), "Full speed unless the user asks to save memory")
-        let saving = EngineManager.buildServeArgs(modelId: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL", saveMemory: true)
+        let saving = EngineManager.buildServeArgs(modelId: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL", saveMemory: true, memoryGB: 16)
         XCTAssertEqual(saving.firstIndex(of: "--expert-memory").map { saving[$0 + 1] }, "2G")
-        XCTAssertFalse(EngineManager.buildServeArgs(modelId: "unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL", saveMemory: true).contains("--expert-memory"))
+        XCTAssertFalse(EngineManager.buildServeArgs(modelId: "unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL", saveMemory: true, memoryGB: 16).contains("--expert-memory"))
 
-        let ink = EngineManager.buildServeArgs(modelId: "unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL", preset: .m4Quiet)
+        let ink = EngineManager.buildServeArgs(modelId: "unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL", preset: .m4Quiet, memoryGB: 16)
         XCTAssertFalse(ink.contains("--language-only"))
         XCTAssertTrue(ink.contains("--gpu-share"))
         XCTAssertTrue(ink.contains("786432"))

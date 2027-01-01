@@ -175,7 +175,7 @@ struct ChatSidebarView: View {
 
     /// Projects first, then the chats that belong to none. Both titles are always there and stay in sight while scrolling.
     @ViewBuilder private var chats: some View {
-        let groups = ChatGroup.make(chats: store.sidebarChats, projects: store.projects, search: search, general: store.generalFolders)
+        let groups = ChatGroup.make(chats: store.sidebarChats, projects: store.projects, search: search, general: store.generalFolders.union(store.removedFolders))
         let inProjects = groups.filter { $0.project != nil }
         let general = groups.first { $0.project == nil }?.chats ?? []
         let searches = !search.isEmpty
@@ -223,6 +223,19 @@ struct ChatSidebarView: View {
         }
         SidebarHeading(title: project.name, isOpen: open, isSub: true, toggle: { toggle(project.id) },
                        addIcon: "plus", addHelp: L10n.t("New chat in this project", "Nuevo chat en este proyecto"), add: newChat)
+            .contextMenu {
+                Button(action: newChat) { Label(L10n.newChat, systemImage: "plus") }
+                Button { NSWorkspace.shared.activateFileViewerSelecting([project.url]) } label: { Label(L10n.revealInFinder, systemImage: "folder") }
+                Divider()
+                Button { store.removeProject(project) } label: {
+                    Label(L10n.t("Remove Project", "Quitar proyecto"), systemImage: "folder.badge.minus")
+                }
+                if !chats.isEmpty {
+                    Button(role: .destructive) { store.removeProject(project, deletingChats: true) } label: {
+                        Label(L10n.t("Remove Project and Delete Chats", "Quitar proyecto y eliminar chats"), systemImage: "trash")
+                    }
+                }
+            }
         if open {
             if chats.isEmpty {
                 SidebarRow(icon: "plus", title: L10n.newChat, quiet: true, indent: 25, action: newChat)

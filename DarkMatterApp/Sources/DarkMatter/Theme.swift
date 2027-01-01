@@ -32,7 +32,8 @@ enum DMTheme {
     static let sidebar       = adaptive(light: 0xF3F3F5, dark: 0x2A2929) // Sidebar
     static let dock          = adaptive(light: 0xF5F5F7, dark: 0x2A2929)
     static let surface       = adaptive(light: 0xF7F7F8, dark: 0x292929) // Tarjetas, popover
-    static let composer      = adaptive(light: 0xF7F7F8, dark: 0x3A3A3A) // Barra de chat
+    /// Message box: a tint over the canvas, so part of the light under it shows through.
+    static let composerGlass = adaptive(light: 0x000000, lightAlpha: 0.03, dark: 0xFFFFFF, darkAlpha: 0.12)
     static let elevated      = adaptive(light: 0xECECEF, dark: 0x3A3A3A) // Relleno controles
     static let hover         = adaptive(light: 0xE5E5EA, dark: 0x434343)
     static let selection     = adaptive(light: 0xE2E2E6, dark: 0x484848) // Fila o control activo
@@ -55,6 +56,7 @@ enum DMTheme {
     static let borderSidebar = adaptive(light: 0x000000, lightAlpha: 0.08, dark: 0x383838)
     static let border        = adaptive(light: 0x000000, lightAlpha: 0.10, dark: 0x3C3C3C, strongLight: 0x6E6E76, strongDark: 0x9A9A9A)
     static let borderStrong  = adaptive(light: 0x000000, lightAlpha: 0.16, dark: 0x4A4A4A, strongLight: 0x55555C, strongDark: 0xB0B0B0)
+    static let borderFocused = adaptive(light: 0x000000, lightAlpha: 0.22, dark: 0x626262, strongLight: 0x2C2C32, strongDark: 0xECECEC)
     static let divider       = adaptive(light: 0x000000, lightAlpha: 0.07, dark: 0x383838, strongLight: 0x6E6E76, strongDark: 0x9A9A9A)
 
     static let textPrimary   = adaptive(light: 0x141416, dark: 0xECECEC)
@@ -73,6 +75,10 @@ enum DMTheme {
     static let accentOrangeLight = thinkingOrange
     static let accentBlue        = iconBlue
     static let accentBlueDeep    = actionBlue
+
+    /// Under the message box while writing: the action blue and a cooler neighbor.
+    static let glow       = adaptive(light: 0x3D63E0, lightAlpha: 0.34, dark: 0x5B7CF0, darkAlpha: 0.50)
+    static let glowSecond = adaptive(light: 0x6C8BEB, lightAlpha: 0.30, dark: 0x7A8FD8, darkAlpha: 0.38)
 
     static let success = adaptive(light: 0x04704F, dark: 0x34D399)
     static let warning = adaptive(light: 0xA85A00, dark: 0xFBBF24)
@@ -107,12 +113,6 @@ enum DMTheme {
         colors: [actionBlue, actionBlue],
         startPoint: .top,
         endPoint: .bottom
-    )
-
-    static let accentLineGradient = LinearGradient(
-        colors: [actionBlue, actionBlue],
-        startPoint: .leading,
-        endPoint: .trailing
     )
 
     static let diffAddBg = Color(hex: 0x34D399).opacity(0.14)

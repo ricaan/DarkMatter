@@ -235,6 +235,9 @@ struct WorkBar: View {
         }
     }
 
+    /// A long name would push the row out of a narrow window. The full path is in the help tag.
+    static func short(_ name: String) -> String { name.count > 24 ? name.prefix(23).trimmingCharacters(in: .whitespaces) + "…" : name }
+
     private var projectMenu: some View {
         Menu {
             choice(L10n.t("New project", "Proyecto nuevo"), selected: isNew) { store.startNewProject() }
@@ -247,7 +250,7 @@ struct WorkBar: View {
             Divider()
             Button(L10n.t("Other folder…", "Otra carpeta…")) { store.pickTemporaryFolder() }
         } label: {
-            content("folder", isNew ? L10n.t("New project", "Proyecto nuevo") : store.workspaceURL.lastPathComponent, trailing: "chevron.down")
+            content("folder", isNew ? L10n.t("New project", "Proyecto nuevo") : Self.short(store.workspaceURL.lastPathComponent), trailing: "chevron.down")
         }
         .menuStyle(.button)
         .buttonStyle(.plain)

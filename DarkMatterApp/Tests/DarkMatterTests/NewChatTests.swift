@@ -5,6 +5,11 @@ import XCTest
 
 @MainActor
 final class NewChatTests: XCTestCase {
+    func testLongProjectNamesAreShortened() {
+        XCTAssertEqual(WorkBar.short("GBA"), "GBA")
+        XCTAssertEqual(WorkBar.short("GBA EMU SWIFT BEST VERSION 2026").count, 24)
+    }
+
     override func tearDown() async throws { UserDefaults.standard.removeObject(forKey: StartKind.key) }
 
     /// Each test gets its own projects, and the list of projects is left as it was.

@@ -115,6 +115,10 @@ private struct ChatCommands: View {
     var body: some View {
         Button(L10n.t("Search Chats", "Buscar chats")) { sidebarHidden = false; store.searchRequests += 1 }
             .keyboardShortcut("f", modifiers: [.command, .shift])
+        Menu(L10n.t("Remove Project", "Quitar proyecto")) {
+            ForEach(store.projects) { project in Button(project.name) { store.removeProject(project) } }
+        }
+        .disabled(store.projects.isEmpty)
         Divider()
         if store.paused != nil, !store.isRunning {
             Button(L10n.t("Continue Task", "Continuar tarea")) { store.resumePaused() }

@@ -273,6 +273,8 @@ private struct ChatMainView: View {
     @ObservedObject var coordinator: ChatGenerationCoordinator
     @Binding var draft: String
     var composerFocused: FocusState<Bool>.Binding
+    @Environment(\.controlActiveState) private var windowState
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     var headerInset: CGFloat = 0
     @AppStorage(ClassesFeature.key) private var usesClasses = true
     @State private var showAddContext = false
@@ -698,18 +700,15 @@ private struct ChatMainView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(DMTheme.composer, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(
-                            composerFocused.wrappedValue ? AnyShapeStyle(DMTheme.accentLineGradient) : AnyShapeStyle(DMTheme.borderStrong),
-                            lineWidth: composerFocused.wrappedValue ? 1.15 : 1
-                        )
-                )
+                .background(DMTheme.composerGlass, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .background(DMTheme.canvas.opacity(reduceTransparency ? 1 : 0.4), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(composerFocused.wrappedValue ? DMTheme.borderFocused : DMTheme.borderStrong))
+                .modifier(Underglow(isOn: composerFocused.wrappedValue && windowState != .inactive))
                 .frame(maxWidth: 760)
                 if store.messages.isEmpty, store.startKind == .work {
                     WorkBar(store: store, skills: store.skillManager, mcp: store.mcp)
-                        .frame(maxWidth: 760, alignment: .leading)
+                        .frame(maxWidth: 760)
                         .padding(.top, 8)
                 }
             }
@@ -1540,7 +1539,7 @@ private struct CompactActivityView: View {
                 .padding(.leading, 10)
                 .overlay(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 1)
-                        .fill(DMTheme.accentLineGradient.opacity(0.45))
+                        .fill(DMTheme.actionBlue.opacity(0.45))
                         .frame(width: 2)
                 }
             }
@@ -2492,8 +2491,8 @@ struct SettingsWorkspaceView: View {
 
             settingsRow(
                 title: L10n.t("Save memory (Qwen4)", "Ahorrar memoria (Qwen4)"),
-                description: L10n.t("Keeps only the experts most likely to be used in RAM and reads the rest from the SSD. Frees about 2 GB but answers more slowly. Changing it stops the model until your next message.",
-                                    "Deja en RAM solo los expertos que más probablemente se usen y lee el resto del SSD. Libera unos 2 GB, pero responde más lento. Al cambiarlo, el modelo se detiene hasta tu próximo mensaje.")
+                description: L10n.t("Keeps only the experts most likely to be used in RAM and reads the rest from the SSD. Frees \(SplashCatalog.hostMemoryGB < 32 ? "about 2 GB" : "several GB") but answers more slowly. Changing it stops the model until your next message.",
+                                    "Deja en RAM solo los expertos que más probablemente se usen y lee el resto del SSD. Libera \(SplashCatalog.hostMemoryGB < 32 ? "unos 2 GB" : "varios GB"), pero responde más lento. Al cambiarlo, el modelo se detiene hasta tu próximo mensaje.")
             ) {
                 Toggle("", isOn: $saveMemory)
                     .labelsHidden()
@@ -2623,8 +2622,8 @@ struct SettingsWorkspaceView: View {
 
             settingsRow(
                 title: L10n.t("Chat memory on disk", "Memoria de chats en disco"),
-                description: L10n.t("Lets reopened chats answer sooner. Encrypted, up to 2 GB. Deleting it stops the model until your next message; your chats stay.",
-                                    "Hace que los chats reabiertos respondan antes. Cifrada, hasta 2 GB. Al borrarla, el modelo se detiene hasta tu próximo mensaje; tus chats se quedan.")
+                description: L10n.t("Lets reopened chats answer sooner. Encrypted, up to \(MacPower.engineRoom().diskCacheGB) GB. Deleting it stops the model until your next message; your chats stay.",
+                                    "Hace que los chats reabiertos respondan antes. Cifrada, hasta \(MacPower.engineRoom().diskCacheGB) GB. Al borrarla, el modelo se detiene hasta tu próximo mensaje; tus chats se quedan.")
             ) {
                 HStack(spacing: 10) {
                     Text(EngineManager.humanBytes(engine.promptCacheBytes))
@@ -2961,13 +2960,8 @@ struct MarkdownBlockView: View {
                         .padding(.vertical, 4)
 
                 case .table(let headers, let rows):
-                    if StatusTone.hasStatus(headers: headers, rows: rows) {
-                        StatusTableView(headers: headers, rows: rows)
-                            .padding(.vertical, 4)
-                    } else {
-                        MarkdownTableView(headers: headers, rows: rows)
-                            .padding(.vertical, 4)
-                    }
+                    ChatTableView(headers: headers, rows: rows)
+                        .padding(.vertical, 4)
 
                 case .options(let block):
                     OptionsCardView(block: block)
@@ -3144,57 +3138,6 @@ struct MarkdownBlockView: View {
         if s.hasPrefix("|") { s.removeFirst() }
         if s.hasSuffix("|") { s.removeLast() }
         return s.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
-    }
-}
-
-private struct MarkdownTableView: View {
-    let headers: [String]
-    let rows: [[String]]
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 0) {
-                    ForEach(Array(headers.enumerated()), id: \.offset) { idx, h in
-                        Text((try? AttributedString(markdown: h)) ?? AttributedString(h))
-                            .font(DMFont.demi(12.5 * DMFont.chatScale))
-                            .foregroundStyle(DMTheme.textPrimary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .frame(minWidth: 110, alignment: .leading)
-                        if idx < headers.count - 1 {
-                            Rectangle().fill(DMTheme.divider).frame(width: 1)
-                        }
-                    }
-                }
-                .background(DMTheme.elevated.opacity(0.65))
-
-                Rectangle().fill(DMTheme.divider).frame(height: 1)
-
-                ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
-                    HStack(spacing: 0) {
-                        ForEach(0..<headers.count, id: \.self) { cIdx in
-                            let val = cIdx < row.count ? row[cIdx] : ""
-                            Text((try? AttributedString(markdown: val)) ?? AttributedString(val))
-                                .font(DMFont.regular(12.5 * DMFont.chatScale))
-                                .foregroundStyle(DMTheme.textSecondary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .frame(minWidth: 110, alignment: .leading)
-                            if cIdx < headers.count - 1 {
-                                Rectangle().fill(DMTheme.divider).frame(width: 1)
-                            }
-                        }
-                    }
-                    if rIdx < rows.count - 1 {
-                        Rectangle().fill(DMTheme.divider).frame(height: 1)
-                    }
-                }
-            }
-            .background(DMTheme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DMTheme.border))
-        }
     }
 }
 

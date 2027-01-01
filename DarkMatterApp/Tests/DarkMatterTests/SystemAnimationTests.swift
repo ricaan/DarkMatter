@@ -26,7 +26,10 @@ final class SystemAnimationTests: XCTestCase {
     func testAnimationsRunOnlyWithMotionAllowed() {
         let spinner = FourDotSpinnerView(frame: NSRect(x: 0, y: 0, width: 10.5, height: 10.5))
         let wave = DotWaveView(side: 290)
-        for (view, expected) in [(spinner as SystemAnimationView, 4), (wave, 1)] {
+        let glow = UnderglowView()
+        glow.frame = NSRect(x: 0, y: 0, width: 760, height: UnderglowView.height)
+        glow.layoutSubtreeIfNeeded()
+        for (view, expected) in [(spinner as SystemAnimationView, 4), (wave, 1), (glow, 2)] {
             XCTAssertEqual(animated(view.layer), 0, "Nothing moves before it is on screen")
             let window = host(view)
             XCTAssertEqual(animated(view.layer), expected)

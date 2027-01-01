@@ -33,6 +33,10 @@ final class AgentStore: ObservableObject {
     @Published var showNewProjectSheet: Bool = false
     @Published var projects: [ProjectRecord] = ProjectRecord.loadAll()
     @Published var activeProjectId: String? = nil
+    /// Folders the user took out of the sidebar: their chats are listed under "Chats".
+    @Published private(set) var removedFolders = Set(UserDefaults.standard.stringArray(forKey: "dm_removed_folders") ?? []) {
+        didSet { UserDefaults.standard.set(removedFolders.sorted(), forKey: "dm_removed_folders") }
+    }
     /// What the next new chat is for. The last choice is kept.
     @Published var startKind: StartKind = .chat { didSet { UserDefaults.standard.set(startKind.rawValue, forKey: StartKind.key) } }
     /// The project to go back to if the user tries "Chat" and returns to "Work" before writing.
@@ -582,6 +586,8 @@ final class AgentStore: ObservableObject {
         workspaceBeforeTemp = nil
         workspaceURL = url.resolvingSymlinksInPath()
         startKind = isGeneralFolder ? .chat : .work
+        // Chosen again by the user, so it is listed again.
+        for path in [url.standardizedFileURL.path, workspaceURL.standardizedFileURL.path] where removedFolders.contains(path) { removedFolders.remove(path) }
         ensureRecentWorkspace(workspaceURL)
         saveConfig()
         refreshTree()
@@ -978,6 +984,41 @@ final class AgentStore: ObservableObject {
             [$0.standardizedFileURL.path, $0.resolvingSymlinksInPath().standardizedFileURL.path]
         })
     }()
+
+    /// Takes a project out of the sidebar. Its folder and files stay on the Mac, and its chats go to "Chats" or to the Trash.
+    func removeProject(_ project: ProjectRecord, deletingChats: Bool = false) {
+        let chats = ChatGroup.make(chats: conversations, projects: projects, general: generalFolders.union(removedFolders))
+            .first { $0.project?.id == project.id }?.chats ?? []
+        let deleted = deletingChats ? chats.map(\.id) : []
+        for id in deleted { deleteConversationPart(id) }
+        let index = projects.firstIndex { $0.id == project.id }
+        // Without this its chats would bring the folder back as a project.
+        let hidden = Set(([project.path] + chats.map(\.workspacePath)).map { URL(fileURLWithPath: $0).standardizedFileURL.path })
+            .subtracting(removedFolders)
+        let title = deletingChats ? L10n.t("Project removed and its chats moved to the Trash", "Proyecto quitado y sus chats movidos a la Papelera")
+            : L10n.t("Project removed. Its folder stays on your Mac", "Proyecto quitado. Su carpeta sigue en tu Mac")
+        let files = deleted.flatMap { [Self.convsDir.appendingPathComponent("\($0).json"), FileCheckpoint.file($0)] }
+        let done = deletions.delete(files, title: title) { [weak self] in
+            guard let self else { return }
+            deletedConvIds.subtract(deleted)
+            removedFolders.subtract(hidden)
+            if let index, !projects.contains(where: { $0.id == project.id }) {
+                projects.insert(project, at: min(index, projects.count))
+                ProjectRecord.saveAll(projects)
+            }
+            refreshConversations()
+        }
+        if done {
+            removedFolders.formUnion(hidden)
+            projects.removeAll { $0.id == project.id }
+            ProjectRecord.saveAll(projects)
+            if activeProjectId == project.id { activeProjectId = nil }
+            if currentConvId == nil, hidden.contains(workspaceURL.standardizedFileURL.path) { useGeneralFolder() }
+        } else {
+            deletedConvIds.subtract(deleted)
+        }
+        refreshConversations()
+    }
 
     /// A chat in no project, also when the last one worked in a project's folder.
     func newGeneralChat() {

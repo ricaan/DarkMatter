@@ -18,6 +18,22 @@ enum MacPower {
         return max(base, min(base * factor, most))
     }
 
+    /// What the engine may use besides the model. Under 32 GB these are the values measured on an M4 with 16 GB.
+    struct EngineRoom: Equatable {
+        var diskCacheGB = 2
+        /// Nil lets the engine choose, which gives the table as much as the memory leaves.
+        var tableMemory: String? = "64M"
+        var expertGB = 2
+        var imagePixels = 786_432
+        var detailedImagePixels = 1_048_576
+    }
+
+    static func engineRoom(memoryGB: Int = SplashCatalog.hostMemoryGB) -> EngineRoom {
+        guard memoryGB >= 32 else { return EngineRoom() }
+        return EngineRoom(diskCacheGB: memoryGB >= 64 ? 16 : 8, tableMemory: nil, expertGB: memoryGB / 8,
+                          imagePixels: 1_572_864, detailedImagePixels: 4_194_304)
+    }
+
     static func label(_ tokens: Int) -> String { "\(tokens / 1024)K" }
 
     static func maxOutput(_ level: ReasoningLevel, window: Int) -> Int { level.maxOutputTokens * (window >= largeWindow ? 2 : 1) }

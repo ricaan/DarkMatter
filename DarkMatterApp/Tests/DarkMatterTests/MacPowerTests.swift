@@ -42,4 +42,23 @@ final class MacPowerTests: XCTestCase {
         XCTAssertEqual(AgentStore.preferredDefaultModel(shared: ready, live: [], memoryGB: 16), "unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL")
         XCTAssertEqual(AgentStore.preferredDefaultModel(shared: ready, live: [], memoryGB: 64), qwen4)
     }
+
+    @MainActor
+    func testEngineOptionsGrowWithTheMac() throws {
+        func value(_ name: String, _ args: [String]) -> String? { args.firstIndex(of: name).map { args[$0 + 1] } }
+        var all: [[String]] = []
+        for (memory, disk, experts, pixels) in [(16, "2G", "2G", "786432"), (24, "2G", "2G", "786432"), (32, "8G", "4G", "1572864"), (64, "16G", "8G", "1572864"), (128, "16G", "16G", "1572864")] {
+            let args = EngineManager.buildServeArgs(modelId: qwen4, contextOverride: "256K", memoryGB: memory)
+            XCTAssertEqual(value("--max-cache-disk", args), disk)
+            XCTAssertEqual(value("--max-image-pixels", args), pixels)
+            XCTAssertEqual(value("--ple-memory", args), memory < 32 ? "64M" : nil)
+            XCTAssertNil(value("--expert-memory", args))
+            let saving = EngineManager.buildServeArgs(modelId: qwen4, saveMemory: true, memoryGB: memory)
+            XCTAssertEqual(value("--expert-memory", saving), experts)
+            XCTAssertEqual(value("--ple-memory", saving), "64M")
+            all += [args, saving] + EnginePreset.allCases.map { EngineManager.buildServeArgs(modelId: qwen4, preset: $0, memoryGB: memory) }
+        }
+        // Set DM_ARGS_FILE to check these with the engine's own parser.
+        if let file = ProcessInfo.processInfo.environment["DM_ARGS_FILE"] { try JSONEncoder().encode(all).write(to: URL(fileURLWithPath: file)) }
+    }
 }

@@ -246,6 +246,48 @@ final class AgentExtrasTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: mat.indexPath))
     }
 
+    @MainActor
+    func testRemovingAProjectKeepsItsFolder() async throws {
+        let ws = try help.folder()
+        try "print(1)".write(to: ws.appendingPathComponent("main.swift"), atomically: true, encoding: .utf8)
+        let engine = try ScriptedEngine([Reply(text: "Hola.")])
+        let store = help.store(engine, workspace: ws)
+        let before = store.projects
+        defer { store.projects = before; ProjectRecord.saveAll(before); store.switchWorkspace(to: ws, openBrowser: false) }
+        let path = store.workspaceURL.path
+        let project = ProjectRecord(id: "quitar", name: "Quitar", path: path, createdAt: Date())
+        store.projects = [project]
+        store.sendPrompt("Chat del proyecto")
+        try await help.wait("one") { engine.requests.count == 1 && !store.isRunning }
+        let id = try XCTUnwrap(store.currentConvId)
+        func group(_ list: [ChatGroup]) -> String? { list.first { $0.chats.contains { $0.id == id } }?.id }
+        func groups() -> [ChatGroup] { ChatGroup.make(chats: store.conversations, projects: store.projects, general: store.generalFolders.union(store.removedFolders)) }
+        XCTAssertEqual(group(groups()), "quitar")
+
+        store.removeProject(project)
+        XCTAssertTrue(store.projects.isEmpty)
+        XCTAssertEqual(group(groups()), "none", "Its chats go to Chats, not to a group with the same folder")
+        XCTAssertEqual(AgentStore().removedFolders, store.removedFolders, "Kept when the app restarts")
+        store.deletions.undo(try XCTUnwrap(store.deletions.latest))
+        XCTAssertEqual(store.projects, [project])
+        XCTAssertEqual(group(groups()), "quitar")
+
+        // A folder that is listed only because of its chats can be removed too, and comes back when chosen again.
+        store.projects = []
+        XCTAssertEqual(group(groups()), "folder:" + path)
+        store.removeProject(.folder(path))
+        XCTAssertEqual(group(groups()), "none")
+        store.switchWorkspace(to: ws, openBrowser: false)
+        XCTAssertEqual(group(groups()), "folder:" + path)
+
+        store.projects = [project]
+        store.removeProject(project, deletingChats: true)
+        XCTAssertFalse(store.conversations.contains { $0.id == id })
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ws.appendingPathComponent("main.swift").path), "The user's files are never touched")
+        store.deletions.undo(try XCTUnwrap(store.deletions.latest))
+        XCTAssertEqual(group(groups()), "quitar")
+    }
+
     // MARK: Renders
 
     @MainActor

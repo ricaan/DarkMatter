@@ -97,4 +97,11 @@ final class ResponseBlocksTests: XCTestCase {
             }
         }
     }
+
+    func testTableColumnsShareTheRoom() {
+        XCTAssertEqual(TableLayout.widths(natural: [100, 50, 80], available: 400, growing: 2), [100, 50, 250])
+        XCTAssertEqual(TableLayout.widths(natural: [100, 50, 900], available: 400, growing: 2), [100, 50, 250], "Only the long one gives up room")
+        XCTAssertEqual(TableLayout.widths(natural: [900, 50, 900], available: 450, growing: 2), [200, 50, 200])
+        XCTAssertEqual(TableLayout.widths(natural: [], available: 400, growing: -1), [])
+    }
 }

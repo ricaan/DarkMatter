@@ -99,51 +99,144 @@ enum StatusTone: Equatable {
     }
 }
 
-struct StatusTableView: View {
+/// Every table of an answer. Columns line up, short ones take the room they need and long text wraps.
+struct ChatTableView: View {
     let headers: [String]
     let rows: [[String]]
+    /// Past this many columns the table scrolls sideways instead of squeezing the text.
+    private static let mostColumns = 8
 
     var body: some View {
-        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 0) {
-            GridRow {
-                ForEach(headers.indices, id: \.self) { c in
-                    cell(headers[c], font: DMFont.demi(13.5), first: c == 0)
-                }
-            }
-            ForEach(rows.indices, id: \.self) { r in
-                Rectangle().fill(DMTheme.divider).frame(height: 1)
-                GridRow {
-                    ForEach(headers.indices, id: \.self) { c in
-                        let value = c < rows[r].count ? rows[r][c] : ""
-                        if c > 0, let tone = StatusTone.of(value) {
-                            Text(StatusTone.label(value))
-                                .font(DMFont.medium(12.5))
-                                .foregroundStyle(tone.foreground)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 3)
-                                .background(tone.background, in: Capsule())
-                                .fixedSize()
-                                .padding(.vertical, 8)
-                        } else {
-                            cell(value, font: DMFont.regular(13.5), first: c == 0)
-                        }
-                    }
-                }
+        Group {
+            if headers.count > Self.mostColumns {
+                ScrollView(.horizontal) { table.frame(width: CGFloat(headers.count) * 120) }
+            } else {
+                table
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 6)
+        .padding(.vertical, 4)
         .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
     }
 
-    private func cell(_ text: String, font: Font, first: Bool) -> some View {
+    private var table: some View {
+        let hasStatus = StatusTone.hasStatus(headers: headers, rows: rows)
+        return TableLayout(columns: headers.count, growing: hasStatus ? 0 : headers.count - 1) {
+            ForEach(headers.indices, id: \.self) { c in
+                cell(headers[c], font: DMFont.medium(12 * DMFont.chatScale), color: DMTheme.textMuted)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            ForEach(rows.indices, id: \.self) { r in
+                Rectangle().fill(DMTheme.divider).frame(height: 1).layoutValue(key: TableLayout.IsDivider.self, value: true)
+                ForEach(headers.indices, id: \.self) { c in
+                    let value = c < rows[r].count ? rows[r][c] : ""
+                    if c > 0, let tone = StatusTone.of(value) {
+                        Text(StatusTone.label(value))
+                            .font(DMFont.medium(12 * DMFont.chatScale))
+                            .foregroundStyle(tone.foreground)
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 3)
+                            .background(tone.background, in: Capsule())
+                            .padding(.vertical, 8)
+                    } else {
+                        cell(value, font: DMFont.regular(13 * DMFont.chatScale), color: c == 0 ? DMTheme.textPrimary : DMTheme.textSecondary)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func cell(_ text: String, font: Font, color: Color) -> some View {
         Text((try? AttributedString(markdown: text)) ?? AttributedString(text))
             .font(font)
-            .foregroundStyle(DMTheme.textPrimary)
+            .foregroundStyle(color)
             .textSelection(.enabled)
-            .padding(.vertical, 10)
-            .frame(maxWidth: first ? .infinity : nil, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 9)
+    }
+}
+
+/// Cells in reading order, with a divider before each row. All rows share the same column widths.
+struct TableLayout: Layout {
+    struct IsDivider: LayoutValueKey { static let defaultValue = false }
+
+    let columns: Int
+    /// The column that takes the room left over.
+    let growing: Int
+    private let gap: CGFloat = 20
+
+    struct Cache {
+        var natural: [CGFloat]
+        var width: CGFloat = -1
+        var widths: [CGFloat] = []
+        var heights: [CGFloat] = []
+    }
+
+    /// Columns keep their natural width while they fit. Otherwise only the widest ones give up room.
+    static func widths(natural: [CGFloat], available: CGFloat, growing: Int) -> [CGFloat] {
+        let total = natural.reduce(0, +)
+        if total <= available {
+            var out = natural
+            if out.indices.contains(growing) { out[growing] += available - total }
+            return out
+        }
+        var left = max(0, available), limit: CGFloat = 0
+        for (i, width) in natural.sorted().enumerated() {
+            limit = left / CGFloat(natural.count - i)
+            if width > limit { break }
+            left -= width
+        }
+        return natural.map { min($0, limit) }
+    }
+
+    private func cells(_ subviews: Subviews) -> [LayoutSubview] { subviews.filter { !$0[IsDivider.self] } }
+
+    func makeCache(subviews: Subviews) -> Cache {
+        var natural = [CGFloat](repeating: 0, count: max(columns, 1))
+        for (i, cell) in cells(subviews).enumerated() {
+            natural[i % natural.count] = max(natural[i % natural.count], cell.sizeThatFits(.unspecified).width.rounded(.up))
+        }
+        return Cache(natural: natural)
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) { cache = makeCache(subviews: subviews) }
+
+    private func measure(_ width: CGFloat, _ subviews: Subviews, _ cache: inout Cache) {
+        guard cache.width != width else { return }
+        let count = cache.natural.count
+        cache.width = width
+        cache.widths = Self.widths(natural: cache.natural, available: width - gap * CGFloat(count - 1), growing: growing)
+        let all = cells(subviews)
+        cache.heights = stride(from: 0, to: all.count, by: count).map { start in
+            (start..<min(start + count, all.count)).map { all[$0].sizeThatFits(.init(width: cache.widths[$0 - start], height: nil)).height }.max() ?? 0
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let natural = cache.natural.reduce(0, +) + gap * CGFloat(cache.natural.count - 1)
+        let width = proposal.width.map { $0.isFinite ? $0 : natural } ?? natural
+        measure(width, subviews, &cache)
+        return CGSize(width: width, height: cache.heights.reduce(0, +) + CGFloat(max(0, cache.heights.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        measure(bounds.width, subviews, &cache)
+        let count = cache.natural.count, all = cells(subviews), dividers = subviews.filter { $0[IsDivider.self] }
+        var y = bounds.minY
+        for (r, height) in cache.heights.enumerated() {
+            if r > 0 {
+                if dividers.indices.contains(r - 1) { dividers[r - 1].place(at: CGPoint(x: bounds.minX, y: y), proposal: .init(width: bounds.width, height: 1)) }
+                y += 1
+            }
+            var x = bounds.minX
+            for c in 0..<count where r * count + c < all.count {
+                all[r * count + c].place(at: CGPoint(x: x, y: y), proposal: .init(width: cache.widths[c], height: height))
+                x += cache.widths[c] + gap
+            }
+            y += height
+        }
     }
 }
 
