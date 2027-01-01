@@ -1040,12 +1040,13 @@ private struct ChatMainView: View {
                                 Text(L10n.effortLabel(store.reasoningLevel))
                                     .font(DMFont.medium(11.5))
                                     .foregroundStyle(DMTheme.textSecondary)
+                                    .lineLimit(1)
                                 // Con el motor en marcha se muestra su ventana real, no la que pediría el nivel.
                                 let ctxTokens = ContextBudget.displayWindow(
                                     reported: (engine.liveModels.first(where: { $0.id == store.selectedModel }) ?? engine.liveModels.first)?.maxModelLen,
                                     level: store.reasoningLevel
                                 )
-                                if ctxTokens > 32768 {
+                                if ctxTokens > 32768, !store.isPausing {
                                     Text("\(ctxTokens / 1024)K")
                                         .font(DMFont.mono(9.5, weight: .medium))
                                         .foregroundStyle(DMTheme.textMuted)
@@ -1054,6 +1055,7 @@ private struct ChatMainView: View {
                             .modifier(ComposerControl(fill: showThinkingPopover ? DMTheme.elevated : DMTheme.canvas))
                         }
                         .buttonStyle(.plain)
+                        .fixedSize()
                         .popover(isPresented: $showThinkingPopover, arrowEdge: .top) {
                             ThinkingLevelPopoverView(
                                 store: store,
@@ -1140,10 +1142,13 @@ private struct ChatMainView: View {
                                 Image(systemName: store.activeClass == nil && store.workspaceBeforeTemp == nil ? "at" : "folder.fill")
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(store.activeClass.map { Color(hex: $0.colorHex) } ?? DMTheme.textMuted)
-                                Text(skillChipLabel)
-                                    .font(DMFont.medium(11.5))
-                                    .foregroundStyle(store.activeClass == nil ? DMTheme.textSecondary : DMTheme.textPrimary)
-                                    .lineLimit(1)
+                                // The wide "Pause now" button needs this room.
+                                if !store.isPausing {
+                                    Text(skillChipLabel)
+                                        .font(DMFont.medium(11.5))
+                                        .foregroundStyle(store.activeClass == nil ? DMTheme.textSecondary : DMTheme.textPrimary)
+                                        .lineLimit(1)
+                                }
                                 Image(systemName: "chevron.down")
                                     .font(.system(size: 8, weight: .semibold))
                                     .foregroundStyle(DMTheme.textMuted)
