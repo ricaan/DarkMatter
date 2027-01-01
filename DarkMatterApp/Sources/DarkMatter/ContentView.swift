@@ -788,7 +788,13 @@ private struct ChatMainView: View {
                                 .frame(maxWidth: .infinity)
                             }
                             if let apr = store.pendingApproval {
-                                ApprovalCardView(item: apr, store: store)
+                                Group {
+                                    if let connected = apr.connected {
+                                        ConnectedApprovalCard(call: connected, resolve: store.resolveApproval)
+                                    } else {
+                                        ApprovalCardView(item: apr, store: store)
+                                    }
+                                }
                                     .frame(maxWidth: 760)
                                     .frame(maxWidth: .infinity)
                             }
@@ -947,15 +953,17 @@ private struct ChatMainView: View {
                             Image(systemName: "plus")
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(showAddContext ? DMTheme.textPrimary : DMTheme.textSecondary)
+                                .modifier(PlusTurn(open: showAddContext))
                                 .modifier(ComposerControl(fill: showAddContext ? DMTheme.elevated : DMTheme.canvas, circle: true))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.motion)
                         .popover(isPresented: $showAddContext, arrowEdge: .top) {
                             AddContextPopoverView(
                                 store: store,
                                 draft: $draft,
                                 dismiss: { showAddContext = false }
                             )
+                            .modifier(UnfoldIn())
                         }
                         .help(L10n.addContext)
 
@@ -1345,7 +1353,7 @@ private struct ChatMainView: View {
             if tc.ok == true { st = "done" }
             else if tc.ok == false { st = "failed" }
             else { st = "in_progress" }
-            let label = tc.summary.isEmpty ? "Running \(tc.name)" : "\(tc.name) · \(tc.summary)"
+            let label = tc.summary.isEmpty ? L10n.t("Running \(tc.shownName)", "Ejecutando \(tc.shownName)") : "\(tc.shownName) · \(tc.summary)"
             return PlanStep(title: label, status: st)
         }
         if rows.allSatisfy({ $0.status == "done" || $0.status == "failed" }) {
@@ -2320,7 +2328,7 @@ private struct CompactActivityView: View {
         let tcCount = msg.toolCalls.count
         if msg.isStreaming {
             if let running = msg.toolCalls.last(where: { $0.ok == nil }) {
-                return L10n.runningTool(running.name, tcCount)
+                return L10n.runningTool(running.shownName, tcCount)
             }
             if !msg.reasoning.isEmpty && msg.text.isEmpty {
                 return tcCount > 0 ? L10n.preparingTools(tcCount) : L10n.thinking
@@ -2347,7 +2355,7 @@ private struct CompactToolRow: View {
                     Image(systemName: iconName)
                         .font(.system(size: 10.5))
                         .foregroundStyle(statusColor)
-                    Text(call.name)
+                    Text(call.shownName)
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundStyle(DMTheme.textSecondary)
                     Text(call.summary)
@@ -2477,6 +2485,7 @@ private struct CompactToolRow: View {
         case "write_file", "edit_file": return "square.and.pencil"
         case "read_file", "list_dir", "search_files": return "doc.text.magnifyingglass"
         case "run_command": return "terminal"
+        case MCPManager.findTool, MCPManager.useTool: return "powerplug"
         case "update_plan": return "checklist"
         case "save_artifact": return "doc.richtext"
         case "create_pdf": return "doc.badge.arrow.up"
@@ -2945,6 +2954,7 @@ private enum SettingsCategory: String, CaseIterable, Identifiable {
     case imageGen
     case storage
     case skills
+    case connections
     case general
     case logs
 
@@ -2956,6 +2966,7 @@ private enum SettingsCategory: String, CaseIterable, Identifiable {
         case .imageGen: return L10n.t("Image Generation", "Crear imágenes")
         case .storage: return L10n.catStorageTitle
         case .skills: return L10n.t("Skills", "Skills")
+        case .connections: return L10n.t("Connections", "Conexiones")
         case .general: return L10n.catGeneralTitle
         case .logs: return L10n.catLogsTitle
         }
@@ -2967,6 +2978,7 @@ private enum SettingsCategory: String, CaseIterable, Identifiable {
         case .imageGen: return L10n.t("Local 4-bit models inside Splash's folder (0 MB idle) and optional OpenAI / Gemini cloud APIs", "Modelos locales 4-bit en la carpeta de Splash (0 MB en reposo) y APIs opcionales de OpenAI / Gemini")
         case .storage: return L10n.catStorageSub
         case .skills: return L10n.t("Loaded SKILL.md packs (logo-design, SwiftUI/Xcode, Study & custom skills)", "Skills cargadas (logo-design, SwiftUI/Xcode, Estudio y personalizadas)")
+        case .connections: return L10n.t("External tools for the agent (MCP)", "Herramientas externas para el agente (MCP)")
         case .general: return L10n.catGeneralSub
         case .logs: return L10n.catLogsSub
         }
@@ -2978,6 +2990,7 @@ private enum SettingsCategory: String, CaseIterable, Identifiable {
         case .imageGen: return "photo.on.rectangle.angled"
         case .storage: return "externaldrive"
         case .skills: return "wand.and.stars"
+        case .connections: return "powerplug"
         case .general: return "gearshape"
         case .logs: return "terminal"
         }
@@ -2990,6 +3003,7 @@ private struct SettingsWorkspaceView: View {
     @AppStorage("dm_appearance") private var appearanceRaw: String = AppearancePreference.system.rawValue
     @AppStorage(L10n.languageKey) private var languageRaw: String = AppLanguage.system.rawValue
     @AppStorage(AutoContinue.key) private var autoContinue: Bool = false
+    @AppStorage(EngineManager.saveMemoryKey) private var saveMemory: Bool = false
 
     @State private var selected: SettingsCategory = .engine
     @State private var searchQuery: String = ""
@@ -3046,7 +3060,7 @@ private struct SettingsWorkspaceView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         settingsGroup(title: L10n.sectionEngine, items: [.engine, .imageGen, .storage])
-                        settingsGroup(title: L10n.sectionApp, items: [.skills, .general, .logs])
+                        settingsGroup(title: L10n.sectionApp, items: [.skills, .connections, .general, .logs])
                     }
                     .padding(.horizontal, 10)
                     .padding(.top, 6)
@@ -3104,6 +3118,8 @@ private struct SettingsWorkspaceView: View {
                         storageSection
                     case .skills:
                         skillsSection
+                    case .connections:
+                        ConnectionsSettingsView(mcp: store.mcp, workspace: store.workspaceURL)
                     case .general:
                         generalSection
                     case .logs:
@@ -3270,6 +3286,22 @@ private struct SettingsWorkspaceView: View {
                 .onChange(of: store.selectedPreset) { _, _ in
                     store.saveConfig()
                 }
+            }
+
+            settingsRow(
+                title: L10n.t("Save memory (Qwen4)", "Ahorrar memoria (Qwen4)"),
+                description: L10n.t("Keeps only the experts most likely to be used in RAM and reads the rest from the SSD. Frees about 2 GB but answers more slowly. Changing it stops the model until your next message.",
+                                    "Deja en RAM solo los expertos que más probablemente se usen y lee el resto del SSD. Libera unos 2 GB, pero responde más lento. Al cambiarlo, el modelo se detiene hasta tu próximo mensaje.")
+            ) {
+                Toggle("", isOn: $saveMemory)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(DMTheme.actionBlue)
+                    .accessibilityLabel(L10n.t("Save memory", "Ahorrar memoria"))
+                    .disabled(store.coordinator.anyRunning)
+                    .onChange(of: saveMemory) { _, _ in
+                        if engine.managedRunning { engine.stopEngine() }
+                    }
             }
 
             if let err = engine.lastError {
@@ -4366,45 +4398,48 @@ private struct LocalOrchestratorSwitch: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            // Modo computadora (Local / Splash)
-            Button {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                    modeRaw = ChatProviderMode.local.rawValue
-                }
-            } label: {
+            option(.local, label: L10n.t("Local computer mode", "Modo local"), help: L10n.t("Local mode (Splash)", "Modo local (Splash)")) {
                 Image(systemName: "display")
                     .font(.system(size: 16, weight: .regular))
                     .foregroundStyle(!isHybrid ? Color.white : DMTheme.textPrimary.opacity(0.45))
-                    .frame(width: 38, height: 38)
-                    .background(!isHybrid ? DMTheme.actionBlue : Color.clear, in: Circle())
+                    .scaleEffect(isHybrid ? 0.88 : 1)
+                    .hoverMotion(.grow)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(L10n.t("Local computer mode", "Modo local"))
-            .help(L10n.t("Local mode (Splash)", "Modo local (Splash)"))
-
-            // Modo DarkMatter (Orchestrator / Híbrido)
-            Button {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                    modeRaw = ChatProviderMode.hybrid.rawValue
-                }
-            } label: {
-                Image(nsImage: OrchestratorIcon.makeImage(size: 32))
+            option(.hybrid, label: L10n.t("DarkMatter orchestrator mode", "Modo híbrido de DarkMatter"), help: L10n.t("Hybrid mode (DarkMatter)", "Modo híbrido (DarkMatter)")) {
+                Image(nsImage: Self.orchestratorIcon)
                     .renderingMode(.original)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 32, height: 32)
                     .opacity(isHybrid ? 1.0 : 0.45)
-                    .frame(width: 38, height: 38)
-                    .background(isHybrid ? DMTheme.actionBlue : Color.clear, in: Circle())
+                    .rotationEffect(.degrees(isHybrid ? 360 : 0))
+                    .scaleEffect(isHybrid ? 1 : 0.88)
+                    .hoverMotion(.tilt)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(L10n.t("DarkMatter orchestrator mode", "Modo híbrido de DarkMatter"))
-            .help(L10n.t("Hybrid mode (DarkMatter)", "Modo híbrido (DarkMatter)"))
         }
+        .background(alignment: .leading) {
+            // One circle slides between both options instead of each one painting its own.
+            Circle()
+                .fill(DMTheme.actionBlue)
+                .frame(width: 38, height: 38)
+                .offset(x: isHybrid ? 40 : 0)
+        }
+        // Every part moves together, once per change; nothing repeats while idle.
+        .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.72), value: isHybrid)
         .padding(3)
         .background(DMTheme.canvas, in: Capsule())
         .overlay(Capsule().strokeBorder(DMTheme.border, lineWidth: 1))
+    }
+
+    private static let orchestratorIcon = OrchestratorIcon.makeImage(size: 32)
+
+    private func option<Icon: View>(_ mode: ChatProviderMode, label: String, help: String, @ViewBuilder icon: () -> Icon) -> some View {
+        Button { modeRaw = mode.rawValue } label: { icon().frame(width: 38, height: 38) }
+            .buttonStyle(.motion)
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(modeRaw == mode.rawValue ? .isSelected : [])
+            .help(help)
     }
 }
 
@@ -4441,6 +4476,33 @@ private struct NewProjectSheetView: View {
         }
         .padding(20)
         .frame(width: 420)
+    }
+}
+
+/// The + turns into an × while its menu is open.
+private struct PlusTurn: ViewModifier {
+    let open: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .hoverMotion(.quarterTurn)
+            .rotationEffect(.degrees(open ? 135 : 0))
+            .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.6), value: open)
+    }
+}
+
+/// Opens a menu's content upwards, once, when it appears.
+private struct UnfoldIn: ViewModifier {
+    @State private var shown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(x: 1, y: shown || reduceMotion ? 1 : 0.82, anchor: .bottom)
+            .opacity(shown || reduceMotion ? 1 : 0)
+            .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8), value: shown)
+            .onAppear { shown = true }
     }
 }
 

@@ -92,6 +92,7 @@ enum ToolEngine {
         case "generate_image": return "image_gen"
         case "run_command": return "shell"
         case "web_search", "fetch_url": return "web"
+        case MCPManager.findTool, MCPManager.useTool: return "connected"
         default: return "shell"
         }
     }
@@ -229,7 +230,7 @@ enum ToolEngine {
         }
     }
 
-    private static func spec(_ name: String, _ description: String, _ properties: [String: Any], required: [String]) -> [String: Any] {
+    static func spec(_ name: String, _ description: String, _ properties: [String: Any], required: [String]) -> [String: Any] {
         [
             "type": "function",
             "function": [
@@ -1318,7 +1319,7 @@ enum ToolEngine {
 
     // MARK: - Helpers
 
-    private static func truncate(_ text: String, _ limit: Int, workspaceURL: URL? = nil) -> String {
+    static func truncate(_ text: String, _ limit: Int, workspaceURL: URL? = nil) -> String {
         if text.count <= limit { return text }
         let half = limit / 2
         if let ws = workspaceURL {

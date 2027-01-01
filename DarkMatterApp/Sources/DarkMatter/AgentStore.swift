@@ -113,6 +113,7 @@ final class AgentStore: ObservableObject {
     let engine = EngineManager()
     let splashUpdater = SplashUpdateManager()
     let skillManager = SkillManager()
+    let mcp = MCPManager()
     let downloads = DownloadManager()
     @Published var requestedSettingsCategory: String? = nil
     @Published var pinnedSkillIds: Set<String> = []
@@ -1721,6 +1722,9 @@ final class AgentStore: ObservableObject {
         let convTitle = currentConvTitle
         let convWorkspace = workspaceURL
         let wsPath = convWorkspace.path
+        // The cloud chooses connected tools by name; only the local agent runs them and reads their results.
+        let connectedTools = mcp.cloudCatalog(for: text, mode: permissionMode)
+        let namesAConnection = mcp.isMentioned(in: text)
 
         coordinator.ensureSession(
             id: targetConvId,
@@ -1771,7 +1775,9 @@ final class AgentStore: ObservableObject {
                     provider: provider,
                     history: priorHistory,
                     userMessage: text,
-                    workspacePath: wsPath
+                    workspacePath: wsPath,
+                    connectedTools: connectedTools,
+                    namesAConnection: namesAConnection
                 )
                 switch route {
                 case .answer(let reply):
@@ -1824,10 +1830,10 @@ final class AgentStore: ObservableObject {
                     var guide = HybridOrchestrator.guide(routerNote: instruction, original: text)
                     do {
                         let historyText = priorHistory.suffix(12).map { "\($0.role.uppercased()): \($0.text)" }.joined(separator: "\n\n")
-                        let plan = try await provider.plan(userMessage: text, history: historyText)
+                        let plan = try await provider.plan(userMessage: text, history: historyText, connectedTools: connectedTools)
                         print("[HybridOrchestrator] OK — \(plan.steps.count) pasos")
                         if !plan.steps.isEmpty {
-                            guide = HybridOrchestrator.guide(for: plan)
+                            guide = HybridOrchestrator.guide(for: plan) + self.mcp.localGuide(for: plan)
                             self.pendingOrchestratorLabel = "✦ \(provider.name) (\(plan.steps.count) pasos) → Qwen / Local"
                         } else {
                             self.pendingOrchestratorLabel = "\(provider.name) (sin pasos) → Qwen / Local"
@@ -2560,7 +2566,7 @@ final class AgentStore: ObservableObject {
             mode: permissionMode,
             hasActiveClass: turnActiveClass != nil,
             includeImageGen: enableImageGen && Self.promptRequestsImageGen(rawUserText)
-        )
+        ) + mcp.agentSchemas
 
         let toolTokens = ContextBudget.toolSchemaTokens(tools)
 
@@ -3273,18 +3279,41 @@ final class AgentStore: ObservableObject {
                     continue
                 }
 
-                var approved = true
+                // Connected services have their own, stricter permissions.
+                var connectedCall: (server: MCPServerConfig, tool: MCPToolInfo, arguments: [String: Any])? = nil
+                var connectedPermission = MCPPermission.allow
+                if call.function.name == MCPManager.useTool {
+                    switch mcp.resolve(argsObj) {
+                    case .success(let match):
+                        connectedCall = match
+                        connectedPermission = MCPPermission.decide(mode: permissionMode, tool: match.tool)
+                    case .failure(let problem):
+                        mutateSession(turnConvId) { s in
+                            if s.messages.indices.contains(msgIndex), s.messages[msgIndex].toolCalls.indices.contains(tcIndex) {
+                                s.messages[msgIndex].toolCalls[tcIndex].ok = false
+                                s.messages[msgIndex].toolCalls[tcIndex].summary = L10n.t("Tool not found", "Herramienta no encontrada")
+                            }
+                        }
+                        invalidArgsCount += 1
+                        if invalidArgsCount >= 4 { abortReason = call.function.name }
+                        appendToolResult(convID: turnConvId, call: call, content: ToolEngine.jsonString(["error": problem.message]), working: &working)
+                        continue
+                    }
+                }
+
+                var approved = connectedPermission != .block
                 let allowAll = coordinator.session(for: turnConvId)?.allowAllThisTurn ?? false
-                if ToolEngine.needsApproval(call.function.name, mode: permissionMode) && !allowAll {
+                if connectedPermission == .ask || (ToolEngine.needsApproval(call.function.name, mode: permissionMode) && !allowAll) {
                     let approvalItem = PendingApprovalItem(
                         id: UUID().uuidString,
                         callId: call.id,
                         toolName: call.function.name,
-                        argumentsJSON: call.function.arguments
+                        argumentsJSON: call.function.arguments,
+                        connected: connectedCall.map { MCPManager.callInfo($0.server, $0.tool, $0.arguments) }
                     )
                     let decision = await withCheckedContinuation { cont in
                         mutateSession(turnConvId) { s in
-                            s.statusText = L10n.t("Waiting for approval: \(call.function.name)", "Esperando tu permiso: \(call.function.name)")
+                            s.statusText = L10n.t("Waiting for approval: \(MCPManager.shownName(call.function.name, arguments: call.function.arguments))", "Esperando tu permiso: \(MCPManager.shownName(call.function.name, arguments: call.function.arguments))")
                             s.pendingApproval = approvalItem
                             s.approvalContinuation = cont
                         }
@@ -3297,7 +3326,10 @@ final class AgentStore: ObservableObject {
                         pauseHere(afterStep: step)
                         return
                     }
-                    approved = (decision == .allowOnce)
+                    if decision == .allowAlways, let match = connectedCall {
+                        mcp.updateTool(match.server.id, match.tool.name) { $0.alwaysAllow = true }
+                    }
+                    approved = decision == .allowOnce || decision == .allowAlways
                 }
 
                 if !approved {
@@ -3307,13 +3339,13 @@ final class AgentStore: ObservableObject {
                             s.messages[msgIndex].toolCalls[tcIndex].summary = L10n.t("Denied", "Denegado")
                         }
                     }
-                    appendToolResult(convID: turnConvId, call: call, content: #"{"error":"User denied permission to run this tool."}"#, working: &working)
+                    appendToolResult(convID: turnConvId, call: call, content: connectedPermission == .block ? #"{"error":"Blocked: Read mode only allows tools that do not change anything."}"# : #"{"error":"User denied permission to run this tool."}"#, working: &working)
                     continue
                 }
 
                 let isImgGenCall = (call.function.name == "generate_image")
                 mutateSession(turnConvId) { s in
-                    s.statusText = L10n.t("Running \(call.function.name)…", "Ejecutando \(call.function.name)…")
+                    s.statusText = L10n.t("Running \(MCPManager.shownName(call.function.name, arguments: call.function.arguments))…", "Ejecutando \(MCPManager.shownName(call.function.name, arguments: call.function.arguments))…")
                     s.lastModelActivityAt = Date()
                     s.isRunningTool = true
                     if s.modelAlert?.id == "stall-warn" || s.modelAlert?.id == "stall-crit" { s.modelAlert = nil }
@@ -3344,7 +3376,13 @@ final class AgentStore: ObservableObject {
                 }
                 let undoURL = FileCheckpoint.target(tool: call.function.name, args: argsObj, workspace: turnWorkspaceURL)
                 let undoVersion = undoURL.map { url in Result { try FileCheckpoint.Version.read(url) } }
-                let res = await ToolEngine.execute(
+                let res: ToolExecutionResult
+                if let match = connectedCall {
+                    res = await mcp.call(server: match.server, tool: match.tool, arguments: match.arguments, workspace: turnWorkspaceURL)
+                } else if call.function.name == MCPManager.findTool {
+                    res = mcp.find(argsObj)
+                } else {
+                    res = await ToolEngine.execute(
                     name: call.function.name,
                     args: argsObj,
                     workspace: turnWorkspaceURL,
@@ -3355,6 +3393,7 @@ final class AgentStore: ObservableObject {
                     imageGenConfig: imageGenConfig,
                     onImageProgress: progressHandler
                 )
+                }
                 if isImgGenCall {
                     mutateSession(turnConvId) { s in
                         s.isGeneratingImage = false

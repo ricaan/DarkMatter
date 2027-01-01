@@ -207,7 +207,9 @@ final class EngineManager: ObservableObject {
         refreshDiskSpace()
     }
 
-    static func buildServeArgs(modelId: String, port: Int = 8000, preset: EnginePreset = .m4Chat, contextOverride: String? = nil) -> [String] {
+    nonisolated static let saveMemoryKey = "dm_save_memory"
+
+    static func buildServeArgs(modelId: String, port: Int = 8000, preset: EnginePreset = .m4Chat, contextOverride: String? = nil, saveMemory: Bool = false) -> [String] {
         let lower = modelId.lowercased()
         let isQwen4 = lower.contains("qwen4")
         let isFlash = lower.contains("flash-next")
@@ -242,6 +244,8 @@ final class EngineManager: ObservableObject {
             args += ["--persistent-cache", "--cache-dir", promptCacheDir.path]
         }
         if isQwen4 { args += ["--kv-format", "nvfp4"] }
+        // The engine predicts which experts come next and reads the others from the SSD. 2G is the measured balance; 1G halves the speed.
+        if isQwen4 && saveMemory { args += ["--expert-memory", "2G"] }
         if isQwen4 || isFlash { args += ["--ple-memory", "64M"] }
         if preset == .m4Quiet { args += ["--gpu-share", "75"] }
         return args
@@ -260,7 +264,8 @@ final class EngineManager: ObservableObject {
         let py = Self.packagedSplashRoot.appendingPathComponent("python/bin/python3")
         let launcher = Self.packagedSplashRoot.appendingPathComponent("install/launcher.py")
         let resolvedCtx = contextOverride ?? ((preset == .m4Fast) ? "24K" : "32K")
-        let serveArgs = Self.buildServeArgs(modelId: modelId, port: port, preset: preset, contextOverride: resolvedCtx)
+        let serveArgs = Self.buildServeArgs(modelId: modelId, port: port, preset: preset, contextOverride: resolvedCtx,
+                                            saveMemory: UserDefaults.standard.bool(forKey: Self.saveMemoryKey))
 
         let proc = Process()
         proc.executableURL = py

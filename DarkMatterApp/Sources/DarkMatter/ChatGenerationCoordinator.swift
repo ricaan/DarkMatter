@@ -127,6 +127,10 @@ final class ChatGenerationCoordinator: ObservableObject {
         approvalPendingIDs.remove(id)
     }
 
+    /// Which task each chat is on, so a finished one does not clean up after the one that replaced it
+    /// (hybrid mode starts the local agent from inside the cloud task).
+    private var currentTask: [String: UUID] = [:]
+
     /// Registers a generation task for `id`. Returns `false` if `id` already has a running task
     /// (preventing duplicate concurrent generations for the same conversation).
     func beginTask(id: String, operation: @escaping @MainActor () async -> Void) -> Bool {
@@ -143,9 +147,13 @@ final class ChatGenerationCoordinator: ObservableObject {
             state.lastModelActivityAt = Date()
             state.currentTurnStartedAt = Date()
         }
+        let token = UUID()
+        currentTask[id] = token
         let task = Task { @MainActor [weak self] in
             await operation()
-            self?.finishTaskCleanup(id: id)
+            guard let self, self.currentTask[id] == token else { return }
+            self.currentTask[id] = nil
+            self.finishTaskCleanup(id: id)
         }
         updateSession(id) { state in
             state.runTask = task

@@ -7,9 +7,13 @@ let package = Package(
     products: [
         .executable(name: "DarkMatter", targets: ["DarkMatter"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", .upToNextMajor(from: "1.0.0"))
+    ],
     targets: [
         .executableTarget(
             name: "DarkMatter",
+            dependencies: [.product(name: "MCP", package: "swift-sdk")],
             path: "Sources/DarkMatter",
             swiftSettings: [
                 .swiftLanguageMode(.v5)

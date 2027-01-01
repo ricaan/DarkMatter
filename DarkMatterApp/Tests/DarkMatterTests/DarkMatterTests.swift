@@ -81,6 +81,11 @@ final class DarkMatterTests: XCTestCase {
         XCTAssertTrue(fast.contains("--reasoning-effort"))
         XCTAssertFalse(fast.contains("--persistent-cache"), "Splash refuses it without a disk cache")
 
+        XCTAssertFalse(q4.contains("--expert-memory"), "Full speed unless the user asks to save memory")
+        let saving = EngineManager.buildServeArgs(modelId: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL", saveMemory: true)
+        XCTAssertEqual(saving.firstIndex(of: "--expert-memory").map { saving[$0 + 1] }, "2G")
+        XCTAssertFalse(EngineManager.buildServeArgs(modelId: "unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL", saveMemory: true).contains("--expert-memory"))
+
         let ink = EngineManager.buildServeArgs(modelId: "unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL", preset: .m4Quiet)
         XCTAssertFalse(ink.contains("--language-only"))
         XCTAssertTrue(ink.contains("--gpu-share"))

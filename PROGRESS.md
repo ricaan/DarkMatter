@@ -18,7 +18,11 @@
 - [x] Primer arranque y cambio de idioma probados en la ventana real, dentro de un test (sin abrir a mano el menú de idioma).
 - [x] Deshacer y rehacer los cambios del agente; instrucciones del proyecto en todos los chats; caché de prompts que sobrevive a reinicios.
 - [x] Imagen real creada con Qwen4 cargado: nunca están los dos modelos en memoria.
-- [ ] MCP.
+- [x] MCP etapa 1: conexiones locales y web con permisos propios.
+- [x] «Ahorrar memoria» para Qwen4, medido con la configuración real de la app.
+- [x] Híbrido: la nube elige las herramientas conectadas y la Mac las ejecuta (nube simulada en los tests).
+- [ ] MCP etapa 2 (entrar con el navegador) y etapa 3 (pegar configuraciones).
+- [ ] Probar GitHub por MCP con un token real.
 - [x] Pausar y continuar una tarea, también después de cerrar la app; probado con Qwen4.
 - [x] Descargas de modelos de imagen en paralelo y con reanudación; menú de descargas arreglado.
 - [x] App con motor incluido (`package-app.sh`), probada con Splash.app bloqueada.

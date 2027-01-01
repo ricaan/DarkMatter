@@ -221,15 +221,15 @@ enum CloudProvider: String, CaseIterable, Identifiable {
         }
     }
 
-    func plan(userMessage: String, history: String) async throws -> HybridPlan {
+    func plan(userMessage: String, history: String, connectedTools: String = "") async throws -> HybridPlan {
         switch self {
         case .gemini:
             return try await HybridOrchestrator(model: GeminiCloudClient.selectedModel)
-                .plan(userMessage: userMessage, history: history, apiKey: GeminiCloudClient.apiKey ?? "")
+                .plan(userMessage: userMessage, history: history, apiKey: GeminiCloudClient.apiKey ?? "", connectedTools: connectedTools)
         case .claude:
             let text = try await ClaudeCloudClient.send(
                 system: HybridOrchestrator.systemPrompt(),
-                messages: [.init(role: "user", text: HybridOrchestrator.planInput(userMessage: userMessage, history: history))],
+                messages: [.init(role: "user", text: HybridOrchestrator.planInput(userMessage: userMessage, history: history, connectedTools: connectedTools))],
                 schema: ClaudeCloudClient.planSchema
             )
             return try JSONDecoder().decode(HybridPlan.self, from: Data(text.utf8))

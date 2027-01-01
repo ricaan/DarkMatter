@@ -2,6 +2,8 @@
 
 ## [Unreleased] - 2026-12-31
 ### Added
+- Connections (MCP): the agent can use GitHub (with an access token), web services and programs on this Mac from Settings → Connections. Changes are always asked for unless that action was allowed for good; Read mode blocks them. Keys are kept in the Keychain. In hybrid mode the cloud planner chooses the tools from their names and descriptions, and this Mac runs them; keys and results are not sent. Local programs write only in the project and in their own folder by default, and cannot read the chats (`MCPServers.swift`).
+- Save memory (off by default, Qwen4 only): Settings → Engine & Models limits the experts kept in RAM to 2 GB and reads the rest from the SSD. Measured on an M4 16 GB with the app's own settings: 10.1 GB to 7.6 GB, at 18-23 instead of 22-37 tokens/s.
 - Undo: after a task, a card lists the files the agent wrote, edited or deleted and puts them back, or redoes them. It leaves alone files changed since, and does not cover terminal commands (`FileCheckpoint.swift`).
 - Every chat now follows the project's `AGENTS.md` and `CLAUDE.md`; before, only handoffs read them.
 - The engine keeps processed prompts on disk across restarts, encrypted and capped at 2 GB, with a button in Settings to delete them. First answer after a restart with a 3,200-token chat: 10.1 s before, 0.8 s now (Qwen4, M4 16 GB).
@@ -9,7 +11,7 @@
 - Language choice in Settings and on the first-run screen (macOS, Spanish or English), applied to the whole app at once.
 - Auto-continue (off by default): when the model stops with the task half done it goes on by itself, up to 5 times per message, and stops without new progress or when it needs an answer (`AutoContinue.swift`).
 - Language model downloads continue inside a file after an interruption: DarkMatter fetches the large files in segments and Splash prepares the model (`ModelDownloadScript.splash`). Unfinished files are kept for 7 days.
-- Hover animations for buttons, sidebar rows and starter cards (off with Reduce Motion).
+- Hover animations for buttons, sidebar rows and starter cards (off with Reduce Motion). The + turns into an × and unfolds its menu, and the local/hybrid switch slides.
 - Claude (Opus 5.6, Sonnet 5.6, Haiku 5.5) as a direct chat mode and as the hybrid planner. Its API key is stored in the macOS Keychain.
 - Result tables with colored statuses, selectable options to continue, and a reusable text box with copy and expand.
 
@@ -26,6 +28,7 @@
 ### Fixed
 - Image models download over 8 parallel connections, resume after an interruption, verify SHA-256 and no longer stop after 60 minutes (`ModelDownloadScript.swift`).
 - Texts that stayed in English or Spanish whatever the language: cloud settings, welcome cards, updates, tool activity, handoffs, image generation and Gemini errors.
+- In hybrid mode the chat no longer looks finished, without Stop or Pause, while the local agent works after the cloud hands over.
 - Image requests in hybrid mode go to the local agent instead of a cloud model that only answers with text, and more ways of asking for an image are understood.
 - Images only start once the engine confirms the chat model left memory.
 - The thinking button no longer collapses when "Pause now" appears.

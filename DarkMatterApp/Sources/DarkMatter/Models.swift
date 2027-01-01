@@ -158,6 +158,8 @@ enum EnginePreset: String, CaseIterable, Identifiable, Codable {
 enum ApprovalDecision {
     case allowOnce
     case allowTurn
+    /// Connected tools only: do not ask again for this action.
+    case allowAlways
     case deny
 }
 
@@ -206,6 +208,8 @@ struct WebSource: Identifiable, Codable, Equatable {
 }
 
 struct ToolCallItem: Identifiable, Equatable {
+    /// Name for the user. Connected services show their own names instead of the internal ones.
+    var shownName: String { MCPManager.shownName(name, arguments: argumentsJSON) }
     let id: String
     let name: String
     let argumentsJSON: String
@@ -231,6 +235,8 @@ struct PendingApprovalItem: Identifiable {
     let callId: String
     let toolName: String
     let argumentsJSON: String
+    /// Set when the tool belongs to a connected service.
+    var connected: MCPCallInfo? = nil
 }
 
 enum MessageRole: String, Codable {
