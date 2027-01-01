@@ -1396,7 +1396,13 @@ final class AgentStore: ObservableObject {
             "make an image", "draw a ", "draw an ", "generate a photo", "create a photo", "render a photo",
             "imagen realista", "realistic image", "text-to-image", "mflux", "flux"
         ]
-        return triggers.contains { low.contains($0) }
+        if triggers.contains(where: { low.contains($0) }) { return true }
+        // "hazme un dibujo de…", "créame la foto…", "make me a picture of…"
+        let verb = #"(genera|gener[aá]me|crea|cr[eé]a(me)?|haz(me)?|dibuja|make|create|generate|draw|render)"#
+        let noun = #"(imagen|im[aá]genes|foto|fotograf[ií]a|dibujo|ilustraci[oó]n|image|images|picture|photo|drawing|illustration)"#
+        let other = #"(docker|podman|iso|disk|contenedor|container)"#
+        guard low.range(of: #"\b"# + verb + #"\s+((me|una?|unas|unos|la|el|las|los|a|an|the|some|\d+)\s+){0,2}"# + noun + #"\b"#, options: .regularExpression) != nil else { return false }
+        return low.range(of: #"\b"# + noun + #"\s+((de|of|for|para)\s+)?"# + other + #"\b"#, options: .regularExpression) == nil
     }
 
     /// Fast deterministic heuristic choosing the optimal Thinking Level for a turn.
@@ -1682,8 +1688,9 @@ final class AgentStore: ObservableObject {
 
     private func sendHybridPrompt(_ text: String) {
         let provider = CloudProvider.hybridPlanner
-        guard provider.hasKey else {
-            print("[HybridDebug] sendHybridPrompt: hasAPIKey == FALSE → fallback local")
+        // The cloud route only answers with text, so images go straight to the local agent.
+        guard provider.hasKey, !(enableImageGen && Self.promptRequestsImageGen(text)) else {
+            print("[HybridDebug] sendHybridPrompt: local")
             sendPromptWithForceLocal(text)
             return
         }

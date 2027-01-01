@@ -457,16 +457,28 @@ enum ImageGenerator {
         return args
     }
 
-    /// Releases Splash's resident weights (`POST /v1/memory/release`) before spawning local `mflux`.
-    nonisolated static func releaseSplashMemory(splashURL: String) async {
+    /// Takes the chat model out of memory before `mflux` loads its own; Splash loads it again on the next request.
+    /// Returns false when a running engine still holds its weights.
+    nonisolated static func releaseSplashMemory(splashURL: String, attempts: Int = 5) async -> Bool {
         let base = splashURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: "\(base)/v1/memory/release") else { return }
+        guard let url = URL(string: "\(base)/v1/memory/release") else { return true }
         var req = URLRequest(url: url, timeoutInterval: 6.0)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Bearer darkmatter-local", forHTTPHeaderField: "Authorization")
         req.httpBody = Data("{}".utf8)
-        _ = try? await URLSession.shared.data(for: req)
+        for attempt in 1...max(1, attempts) {
+            do {
+                let (data, _) = try await URLSession.shared.data(for: req)
+                let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                if reply?["released"] as? Bool == true { return true }
+            } catch let error as URLError where error.code == .cannotConnectToHost {
+                return true // No engine, so no model in memory.
+            } catch {}
+            if Task.isCancelled { return false }
+            if attempt < attempts { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+        }
+        return false
     }
 
     nonisolated static func generate(
@@ -558,7 +570,11 @@ enum ImageGenerator {
                 )
             }
             onProgress?(ImageGenProgressUpdate(fraction: 0.04, stage: L10n.t("Releasing Splash RAM…", "Liberando la RAM de Splash…")))
-            await releaseSplashMemory(splashURL: splashURL)
+            guard await releaseSplashMemory(splashURL: splashURL) else {
+                let text = L10n.t("The chat model is still in memory, so the image was not started. Try again in a moment.",
+                                  "El modelo de chat sigue en la memoria, así que no empecé la imagen. Inténtalo de nuevo en un momento.")
+                return ToolExecutionResult(ok: false, contentJSON: ToolEngine.jsonString(["error": text]), summary: L10n.t("Memory not released", "Memoria sin liberar"), errorText: text)
+            }
             onProgress?(ImageGenProgressUpdate(fraction: 0.08, stage: L10n.t("Loading \(selectedModel.displayName)…", "Cargando \(selectedModel.displayName)…")))
             let cliArgs = buildMfluxArgs(
                 prompt: prompt,

@@ -422,6 +422,12 @@ final class DarkMatterTests: XCTestCase {
     func testLazyImageGeneratorAndIntentDetection() {
         XCTAssertTrue(AgentStore.promptRequestsImageGen("Genera una imagen de un gato astronauta"))
         XCTAssertTrue(AgentStore.promptRequestsImageGen("Draw a sunset photo over the ocean"))
+        for text in ["Hazme un dibujo de un perro", "Créame la foto de una playa", "genera 3 imágenes de gatos", "Can you make me a picture of a fox?", "crea unas imágenes bonitas"] {
+            XCTAssertTrue(AgentStore.promptRequestsImageGen(text), text)
+        }
+        for text in ["Generate the docker image", "create a disk image", "crea una clase Foto", "explica esta foto"] {
+            XCTAssertFalse(AgentStore.promptRequestsImageGen(text), text)
+        }
         XCTAssertFalse(AgentStore.promptRequestsImageGen("Hola"))
         XCTAssertFalse(AgentStore.promptRequestsImageGen("De que es esta imagen?"))
         XCTAssertFalse(AgentStore.promptRequestsImageGen("Crea un logo SVG minimalista"))

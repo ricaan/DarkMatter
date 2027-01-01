@@ -206,10 +206,10 @@ enum ToolEngine {
             spec("generate_image", "Generate a local/cloud raster PNG/JPG on demand (0 MB idle). Call ONLY when user asks to create/draw a photo or raster image (prefer SVG for logos).", [
                 "prompt": ["type": "string"],
                 "path": ["type": "string"],
-                "width": ["type": "integer"],
-                "height": ["type": "integer"],
-                "steps": ["type": "integer"],
-                "model": ["type": "string", "enum": ["flux2-klein-4b", "z-image-turbo", "schnell"]]
+                "width": ["type": "integer", "description": "Leave out: the user's setting applies. Only when the user asks for a size."],
+                "height": ["type": "integer", "description": "Leave out: the user's setting applies. Only when the user asks for a size."],
+                "steps": ["type": "integer", "description": "Leave out: the user's setting applies. Only when the user asks for a step count."],
+                "model": ["type": "string", "description": "Leave out: the user's setting applies. Only when the user asks for a model.", "enum": ["flux2-klein-4b", "z-image-turbo", "schnell"]]
             ], required: ["prompt"])
         ]
 
