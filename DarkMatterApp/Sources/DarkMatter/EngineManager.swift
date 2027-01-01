@@ -4,6 +4,10 @@ import Foundation
 final class EngineManager: ObservableObject {
     nonisolated static let splashSupportDir = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Splash")
+    nonisolated static let promptCacheDir = AgentStore.isRunningTests
+        ? AgentStore.stateDir.appendingPathComponent("prompt-cache")
+        : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/DarkMatter/prompt-cache")
+    @Published var promptCacheBytes: Int64 = 0
     static let sharedModelsDir = splashSupportDir.appendingPathComponent("models")
     static let hfCacheDir = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".cache/huggingface/hub")
@@ -234,6 +238,8 @@ final class EngineManager: ObservableObject {
             // Multi-turn agent presets: allow a capped 2G SSD cache (20G/day write limit)
             // so checkpoints survive macOS 16GB memory_pressure without 40s re-prefills.
             args += ["--max-cache-disk", "2G", "--max-cache-disk-writes", "20G"]
+            // Kept encrypted across restarts, apart from Splash.app's own cache: a reopened chat answers in ~1 s, not ~10 s.
+            args += ["--persistent-cache", "--cache-dir", promptCacheDir.path]
         }
         if isQwen4 { args += ["--kv-format", "nvfp4"] }
         if isQwen4 || isFlash { args += ["--ple-memory", "64M"] }
@@ -304,6 +310,19 @@ final class EngineManager: ObservableObject {
             lastError = "Failed to launch engine: \(error.localizedDescription)"
             managedRunning = false
         }
+    }
+
+    /// Deletes the chats' processed prompts. The engine keeps them open, so it stops first and starts again with the next message.
+    func clearPromptCache() {
+        if managedRunning { stopEngine() }
+        try? FileManager.default.removeItem(at: Self.promptCacheDir)
+        refreshPromptCacheSize()
+    }
+
+    func refreshPromptCacheSize() {
+        let files = FileManager.default.enumerator(at: Self.promptCacheDir, includingPropertiesForKeys: [.totalFileAllocatedSizeKey])
+        promptCacheBytes = (files?.compactMap { ($0 as? URL).flatMap { try? $0.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize } } ?? [])
+            .reduce(0) { $0 + Int64($1) }
     }
 
     func stopEngine() {

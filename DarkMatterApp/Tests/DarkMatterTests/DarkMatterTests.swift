@@ -62,6 +62,8 @@ final class DarkMatterTests: XCTestCase {
         XCTAssertTrue(q4.contains("--max-image-pixels"))
         XCTAssertTrue(q4.contains("786432"))
         XCTAssertTrue(q4.contains("--max-cache-disk"))
+        XCTAssertTrue(q4.contains("--persistent-cache"))
+        XCTAssertTrue(q4.contains(EngineManager.promptCacheDir.path))
         XCTAssertTrue(q4.contains("nvfp4"))
         XCTAssertTrue(q4.contains("64M"))
         XCTAssertFalse(q4.contains("--reasoning-effort"))
@@ -77,6 +79,7 @@ final class DarkMatterTests: XCTestCase {
         XCTAssertTrue(fast.contains("--language-only"))
         XCTAssertTrue(fast.contains("24K"))
         XCTAssertTrue(fast.contains("--reasoning-effort"))
+        XCTAssertFalse(fast.contains("--persistent-cache"), "Splash refuses it without a disk cache")
 
         let ink = EngineManager.buildServeArgs(modelId: "unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL", preset: .m4Quiet)
         XCTAssertFalse(ink.contains("--language-only"))

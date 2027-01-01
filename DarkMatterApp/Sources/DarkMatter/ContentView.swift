@@ -3342,6 +3342,23 @@ private struct SettingsWorkspaceView: View {
                     .foregroundStyle(DMTheme.accentBlue)
             }
 
+            settingsRow(
+                title: L10n.t("Chat memory on disk", "Memoria de chats en disco"),
+                description: L10n.t("Lets reopened chats answer sooner. Encrypted, up to 2 GB. Deleting it stops the model until your next message; your chats stay.",
+                                    "Hace que los chats reabiertos respondan antes. Cifrada, hasta 2 GB. Al borrarla, el modelo se detiene hasta tu próximo mensaje; tus chats se quedan.")
+            ) {
+                HStack(spacing: 10) {
+                    Text(EngineManager.humanBytes(engine.promptCacheBytes))
+                        .font(DMFont.mono(11.5))
+                        .foregroundStyle(DMTheme.textSecondary)
+                    Button(L10n.t("Delete", "Borrar")) { engine.clearPromptCache() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(engine.promptCacheBytes == 0 || store.coordinator.anyRunning)
+                }
+            }
+            .onAppear { engine.refreshPromptCacheSize() }
+
             if let hit = engine.cacheHitRate {
                 settingsRow(
                     title: L10n.t("Prefix Cache", "Caché de prefijos"),
