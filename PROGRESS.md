@@ -38,3 +38,10 @@
 - [x] Versión 3.5.0: chat nuevo Chat / Trabajo, proyectos sin terminar, barra lateral con secciones fijas y límites según la Mac.
 - [x] Versión 3.5.1: tablas del chat, quitar proyectos, luz bajo el cuadro de mensaje y opciones del motor según la memoria.
 - [ ] Probar los límites grandes en una Mac de 32 GB o más con un modelo real.
+- [x] Arreglos de la auditoría App Review / CPU / memoria, casillas, proyectos solo en Trabajo y animación Chat / Trabajo.
+- [ ] Publicar la sección de DarkMatter en la política de privacidad de la web (preparada, sin desplegar).
+- [ ] Probar el traslado de la key de Gemini y el aviso de la nube con una key real.
+- [x] Auditoría de eficiencia en PDF (`docs/Auditoria-Eficiencia-Apple-DarkMatter.pdf`). Aplicados los puntos 1 (consulta al motor) y 5 (reloj de las respuestas).
+- [ ] Auditoría de eficiencia: puntos 2, 3, 4 y 6 a 12.
+- [x] Ícono nuevo con versión clara y oscura, y el mismo logo dentro de la app.
+- [x] Versión 3.6.0: editar fotos, permiso antes de la nube, menos batería, icono nuevo, arranque de Qwen4 de 15 a 7 s y auditoría de privacidad.

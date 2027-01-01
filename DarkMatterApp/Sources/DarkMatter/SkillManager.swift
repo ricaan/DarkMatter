@@ -189,17 +189,12 @@ final class SkillManager: ObservableObject {
         name.count <= 64 && name.range(of: "^[a-z0-9]+(-[a-z0-9]+)*$", options: .regularExpression) != nil
     }
 
-    /// Installs every skill in a folder, .zip or .skill. Nothing in it runs.
-    @discardableResult
-    func install(from source: URL) throws -> [String] {
-        let fm = FileManager.default
-        var folder = source
-        var temporary: URL?
-        defer { if let temporary { try? fm.removeItem(at: temporary) } }
-        if ["zip", "skill"].contains(source.pathExtension.lowercased()) {
-            let tmp = fm.temporaryDirectory.appendingPathComponent("skill-\(UUID().uuidString)")
-            try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
-            temporary = tmp
+    nonisolated private static func isArchive(_ url: URL) -> Bool { ["zip", "skill"].contains(url.pathExtension.lowercased()) }
+
+    nonisolated private static func unzip(_ source: URL) throws -> URL {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("skill-\(UUID().uuidString)")
+        do {
+            try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
             let unzip = Process()
             unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
             unzip.arguments = ["-x", "-k", source.path, tmp.path]
@@ -209,9 +204,32 @@ final class SkillManager: ObservableObject {
             guard unzip.terminationStatus == 0 else {
                 throw InstallError.failed(L10n.t("The file could not be opened.", "No se pudo abrir el archivo."))
             }
-            folder = tmp
+            return tmp
+        } catch {
+            try? FileManager.default.removeItem(at: tmp)
+            throw error
         }
-        folder = folder.resolvingSymlinksInPath()
+    }
+
+    /// The same, opening the .zip away from the interface.
+    @discardableResult
+    func installInBackground(from source: URL) async throws -> [String] {
+        guard Self.isArchive(source) else { return try install(from: source) }
+        let tmp = try await Task.detached(priority: .userInitiated) { try Self.unzip(source) }.value
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        return try install(from: tmp)
+    }
+
+    /// Installs every skill in a folder, .zip or .skill. Nothing in it runs.
+    @discardableResult
+    func install(from source: URL) throws -> [String] {
+        if Self.isArchive(source) {
+            let tmp = try Self.unzip(source)
+            defer { try? FileManager.default.removeItem(at: tmp) }
+            return try install(from: tmp)
+        }
+        let fm = FileManager.default
+        let folder = source.resolvingSymlinksInPath()
         let roots = Self.skillFolders(in: folder)
         guard !roots.isEmpty else { throw InstallError.noSkill }
         // Everything is checked before anything is copied.

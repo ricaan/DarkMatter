@@ -24,10 +24,13 @@ final class SystemAnimationTests: XCTestCase {
 
     @MainActor
     func testAnimationsRunOnlyWithMotionAllowed() {
+        // The result must not depend on how hot this Mac is.
+        EnergyMonitor.shared.update(EnergyConditions())
+        defer { EnergyMonitor.shared.update(.current) }
         let spinner = FourDotSpinnerView(frame: NSRect(x: 0, y: 0, width: 10.5, height: 10.5))
         let wave = DotWaveView(side: 290)
         let glow = UnderglowView()
-        glow.frame = NSRect(x: 0, y: 0, width: 760, height: UnderglowView.height)
+        glow.frame = NSRect(x: 0, y: 0, width: 760, height: 220)
         glow.layoutSubtreeIfNeeded()
         for (view, expected) in [(spinner as SystemAnimationView, 4), (wave, 1), (glow, 2)] {
             XCTAssertEqual(animated(view.layer), 0, "Nothing moves before it is on screen")
@@ -40,6 +43,33 @@ final class SystemAnimationTests: XCTestCase {
             window.contentView = nil
             XCTAssertEqual(animated(view.layer), 0, "Nothing keeps moving off screen")
         }
+    }
+
+    /// Faint and still at rest, breathing while the model thinks, even while it answers.
+    @MainActor
+    func testTheLightFollowsTheModel() {
+        EnergyMonitor.shared.update(EnergyConditions())
+        defer { EnergyMonitor.shared.update(.current) }
+        let light = UnderglowView()
+        light.frame = NSRect(x: 0, y: 0, width: 760, height: 220)
+        light.layoutSubtreeIfNeeded()
+        let window = host(light)
+        defer { window.contentView = nil }
+        func breathes() -> Bool { light.layer?.sublayers?.first?.animation(forKey: "breath") != nil }
+        XCTAssertFalse(breathes())
+        XCTAssertEqual(UnderglowMood.resting.speed, 0)
+        light.mood = .thinking
+        XCTAssertTrue(breathes())
+        light.mood = .answering
+        XCTAssertFalse(breathes())
+        XCTAssertGreaterThan(light.strength, UnderglowMood.resting.level)
+        light.mood = .resting
+        XCTAssertEqual(light.strength, UnderglowMood.resting.level)
+        // Without movement, its strength still tells the difference.
+        light.reduceMotion = true
+        light.mood = .thinking
+        XCTAssertFalse(breathes())
+        XCTAssertGreaterThan(light.strength, UnderglowMood.answering.level)
     }
 
     /// Set DM_RENDER_DIR to look at the wave and the spinner at two moments.

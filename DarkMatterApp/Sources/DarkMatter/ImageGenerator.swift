@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 enum ImageGenProvider: String, CaseIterable, Identifiable, Codable, Sendable {
@@ -14,6 +15,16 @@ enum ImageGenProvider: String, CaseIterable, Identifiable, Codable, Sendable {
         case .openai: return "OpenAI (ChatGPT)"
         case .gemini: return "Google Gemini"
         case .custom: return "Custom API"
+        }
+    }
+
+    /// Who receives the description of the image, or nil when it stays on this Mac.
+    func service(_ config: ImageGenConfig) -> String? {
+        switch self {
+        case .local: return nil
+        case .openai: return "OpenAI"
+        case .gemini: return "Gemini"
+        case .custom: return URL(string: config.customBaseURL)?.host ?? "Custom API"
         }
     }
 }
@@ -33,13 +44,8 @@ enum LocalImageModel: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
-    var badge: String? {
-        switch self {
-        case .flux2Klein4B: return "Recommended · 4.3 GB"
-        case .zImageTurbo:  return "5.5 GB"
-        case .schnell:      return "9.0 GB"
-        }
-    }
+    /// The size is already in the download button, or in the description once it is here.
+    var badge: String? { self == .flux2Klein4B ? L10n.t("Recommended", "Recomendado") : nil }
 
     var hfRepo: String {
         switch self {
@@ -430,7 +436,8 @@ enum ImageGenerator {
         steps: Int = 4,
         model: String = "flux2-klein-4b",
         localPath: String? = nil,
-        seed: Int? = nil
+        seed: Int? = nil,
+        photo: String? = nil
     ) -> [String] {
         let safeW = max(256, min(1024, (width / 16) * 16))
         let safeH = max(256, min(1024, (height / 16) * 16))
@@ -454,7 +461,20 @@ enum ImageGenerator {
         if let seed, seed >= 0 {
             args += ["--seed", "\(seed)"]
         }
+        if let photo { args += ["--image-paths", photo] }
         return args
+    }
+
+    /// The model that edits photos, and its program.
+    nonisolated static let editModel = LocalImageModel.flux2Klein4B
+    nonisolated static let editBinary = "mflux-generate-flux2-edit"
+
+    /// The size of an edited photo: the same shape, in the multiples of 16 the model needs.
+    nonisolated static func editSize(width: Int, height: Int, longest: Int) -> (width: Int, height: Int) {
+        guard width > 0, height > 0 else { return (longest, longest) }
+        let scale = Double(min(1024, max(768, longest))) / Double(max(width, height))
+        func side(_ value: Int) -> Int { max(256, Int((Double(value) * scale / 16).rounded()) * 16) }
+        return (side(width), side(height))
     }
 
     /// Takes the chat model out of memory before `mflux` loads its own; Splash loads it again on the next request.
@@ -492,9 +512,21 @@ enum ImageGenerator {
         guard !prompt.isEmpty else {
             return ToolExecutionResult(ok: false, contentJSON: #"{"error":"Missing prompt parameter."}"#, summary: "Missing prompt", errorText: "Missing prompt")
         }
+        // Only the app fills in "photo_path". Photos are edited on this Mac, whichever service creates the pictures.
+        let photo = args["photo_path"] as? String
+        if let reason = photo == nil ? ImageSafety.blocked(prompt) : ImageSafety.blockedEdit(prompt) {
+            return ToolExecutionResult(ok: false, contentJSON: ToolEngine.jsonString(["error": reason, "do_not_retry": true]), summary: reason, errorText: reason)
+        }
 
-        let width = (args["width"] as? Int) ?? config.defaultSize
-        let height = (args["height"] as? Int) ?? config.defaultSize
+        var width = (args["width"] as? Int) ?? config.defaultSize
+        var height = (args["height"] as? Int) ?? config.defaultSize
+        if let photo {
+            guard let image = NSImageRep(contentsOf: URL(fileURLWithPath: photo)) else {
+                let text = L10n.t("The photo could not be opened.", "No se pudo abrir la foto.")
+                return ToolExecutionResult(ok: false, contentJSON: ToolEngine.jsonString(["error": text]), summary: text, errorText: text)
+            }
+            (width, height) = editSize(width: image.pixelsWide, height: image.pixelsHigh, longest: config.defaultSize)
+        }
         let steps = (args["steps"] as? Int) ?? config.defaultSteps
         let seed = args["seed"] as? Int
 
@@ -503,7 +535,10 @@ enum ImageGenerator {
         let target: URL
         do {
             let normalized = rawPath.lowercased().hasSuffix(".png") || rawPath.lowercased().hasSuffix(".jpg") ? rawPath : rawPath + ".png"
-            target = try ToolEngine.resolveWorkspaceURL(workspace: workspace, rawPath: normalized)
+            let asked = try ToolEngine.resolveWorkspaceURL(workspace: workspace, rawPath: normalized)
+            let folder = asked.deletingLastPathComponent()
+            // An edit never replaces the original.
+            target = photo == nil ? asked : folder.appendingPathComponent(DirectImage.freeName(asked.lastPathComponent, in: folder))
             try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         } catch {
             return ToolExecutionResult(ok: false, contentJSON: #"{"error":"Invalid output path."}"#, summary: "Invalid path", errorText: error.localizedDescription)
@@ -511,7 +546,7 @@ enum ImageGenerator {
         let rel = ToolEngine.relativePath(workspace: workspace, url: target)
 
         // Cloud API providers (opt-in via Settings → Image Generation)
-        switch config.provider {
+        switch photo == nil ? config.provider : .local {
         case .openai:
             guard let key = KeychainHelper.load(account: keychainOpenAI) else {
                 return ToolExecutionResult(ok: false, contentJSON: #"{"error":"OpenAI API key not configured. Add it in Settings → Image Generation."}"#, summary: "Missing OpenAI key", errorText: "OpenAI API key missing")
@@ -544,14 +579,21 @@ enum ImageGenerator {
 
         // Local Backend 1: ephemeral `mflux` CLI (unloads 100% RAM on exit)
         let selectedModel: LocalImageModel
-        if let reqModel = (args["model"] as? String)?.lowercased(),
+        if photo != nil {
+            selectedModel = editModel
+            guard findMfluxBinary(named: editBinary) != nil, isModelDownloaded(editModel) else {
+                let text = L10n.t("To edit photos, download \(editModel.displayName) in Settings → Image Generation.",
+                                  "Para editar fotos, descarga \(editModel.displayName) en Ajustes → Generar imágenes.")
+                return ToolExecutionResult(ok: false, contentJSON: ToolEngine.jsonString(["error": text, "needs_setup": true, "do_not_retry": true]), summary: text, errorText: text)
+            }
+        } else if let reqModel = (args["model"] as? String)?.lowercased(),
            let parsed = LocalImageModel.allCases.first(where: { $0.rawValue == reqModel }) {
             selectedModel = parsed
         } else {
             selectedModel = config.localModel
         }
 
-        if let mfluxBin = findMfluxBinary(named: selectedModel.binaryName) ?? findMfluxBinary(named: "mflux-generate-flux2") {
+        if let mfluxBin = findMfluxBinary(named: photo == nil ? selectedModel.binaryName : editBinary) ?? findMfluxBinary(named: "mflux-generate-flux2") {
             let localDir = localModelDir(for: selectedModel)
             let useLocal = isModelDownloaded(selectedModel)
             guard useLocal else {
@@ -584,7 +626,8 @@ enum ImageGenerator {
                 steps: steps,
                 model: selectedModel.rawValue,
                 localPath: localDir.path,
-                seed: seed
+                seed: seed,
+                photo: photo
             )
             var extraEnv: [String: String] = ["HF_HUB_CACHE": hfCacheDirPath, "PYTHONUNBUFFERED": "1", "TQDM_DISABLE": "0"]
             if let hfTok = KeychainHelper.load(account: keychainHF) {
@@ -849,11 +892,13 @@ enum ImageGenerator {
         onLog: (@Sendable (String) -> Void)? = nil
     ) async -> (exitCode: Int, stdout: String, stderr: String) {
         await withCheckedContinuation { cont in
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: owner == .agent ? .userInitiated : .utility).async {
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: executable)
                 proc.arguments = args
                 proc.currentDirectoryURL = cwd
+                // A program does not take the priority of the queue that opens it.
+                proc.qualityOfService = owner == .agent ? .userInitiated : .utility
                 var env = ProcessInfo.processInfo.environment
                 env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(FileManager.default.homeDirectoryForCurrentUser.path)/.local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
                 for (k, v) in extraEnv { env[k] = v }

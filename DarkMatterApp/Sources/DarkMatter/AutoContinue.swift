@@ -40,6 +40,6 @@ enum AutoContinue {
 
     /// The choices offered at a stop make no sense once the work goes on.
     static func removingOptions(_ text: String) -> String {
-        text.replacingOccurrences(of: #"(?is)\n*```(options|opciones)\b.*?```"#, with: "", options: .regularExpression)
+        ResponseFormat.removingLooseOptions(text.replacingOccurrences(of: #"(?is)\n*```(options|opciones)\b.*?```"#, with: "", options: .regularExpression))
     }
 }

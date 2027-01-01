@@ -14,7 +14,22 @@ struct SplashReleaseInfo: Equatable {
 
 @MainActor
 final class SplashUpdateManager: ObservableObject {
-    static let splashAppURL = URL(fileURLWithPath: "/Applications/Splash.app")
+    nonisolated static let splashAppURL = URL(fileURLWithPath: "/Applications/Splash.app")
+    /// Updates go here: an app the user installed is never replaced.
+    nonisolated static let ownAppURL = EngineManager.splashSupportDir.appendingPathComponent("DarkMatter/engine/Splash.app")
+
+    /// DarkMatter's own copy, unless Splash.app is newer.
+    nonisolated static var activeAppURL: URL {
+        guard let own = version(of: ownAppURL) else { return splashAppURL }
+        guard let installed = version(of: splashAppURL) else { return ownAppURL }
+        return isVersionNewer(installed, than: own) ? splashAppURL : ownAppURL
+    }
+
+    nonisolated static func version(of app: URL) -> String? {
+        guard let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return nil }
+        return (dict["CFBundleShortVersionString"] as? String) ?? (dict["CFBundleVersion"] as? String)
+    }
     static let latestReleaseAPI = URL(string: "https://api.github.com/repos/incoai/splash/releases/latest")!
 
     @Published var installedVersion: String = "—"
@@ -42,14 +57,7 @@ final class SplashUpdateManager: ObservableObject {
     }
 
     func refreshInstalledVersion() {
-        let plistURL = Self.splashAppURL.appendingPathComponent("Contents/Info.plist")
-        guard let data = try? Data(contentsOf: plistURL),
-              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              let ver = (dict["CFBundleShortVersionString"] as? String) ?? (dict["CFBundleVersion"] as? String) else {
-            installedVersion = L10n.t("Not installed", "No instalado")
-            return
-        }
-        installedVersion = ver
+        installedVersion = Self.version(of: Self.activeAppURL) ?? L10n.t("Not installed", "No instalado")
     }
 
     func checkForUpdates(silent: Bool = false, onAutoInstallReady: (() -> Void)? = nil) async {
@@ -122,8 +130,8 @@ final class SplashUpdateManager: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
-    /// Downloads Splash DMG, verifies SHA-256 against SHA256SUMS when present, safely replaces /Applications/Splash.app.
-    func installLatestUpdate(stopEngineBeforeInstall: @escaping () -> Void) async {
+    /// Downloads Splash DMG, verifies SHA-256 against SHA256SUMS when present, and installs it in DarkMatter's own folder.
+    func installLatestUpdate(stopEngineBeforeInstall: @escaping () async -> Void) async {
         guard !isInstalling,
               let rel = latestRelease,
               let dmgStr = rel.dmgURL,
@@ -164,7 +172,7 @@ final class SplashUpdateManager: ObservableObject {
                let shaText = String(data: shaData, encoding: .utf8),
                let expected = Self.extractExpectedSHA256(for: rel.dmgName ?? "Splash.dmg", from: shaText) {
                 progressText = L10n.t("Verifying SHA-256 checksum…", "Verificando checksum SHA-256…")
-                let actual = try Self.sha256Hex(of: dmgFile)
+                let actual = try await Task.detached(priority: .utility) { try Self.sha256Hex(of: dmgFile) }.value
                 guard actual.lowercased() == expected.lowercased() else {
                     lastError = L10n.t("Checksum mismatch — installation aborted.", "El checksum no coincide — instalación cancelada.")
                     return
@@ -184,17 +192,16 @@ final class SplashUpdateManager: ObservableObject {
                 return
             }
 
-            // Close any running Splash GUI or DarkMatter-managed server before replacing /Applications/Splash.app
+            // The engine must not be running while its files change.
             progressFraction = 0.82
             progressText = L10n.t("Stopping running Splash engine…", "Deteniendo motor Splash…")
-            stopEngineBeforeInstall()
-            _ = Self.run("/usr/bin/killall", args: ["-TERM", "Splash"])
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            await stopEngineBeforeInstall()
 
             progressFraction = 0.90
             progressText = L10n.t("Installing Splash \(rel.version)…", "Instalando Splash \(rel.version)…")
             let backupURL = tmpDir.appendingPathComponent("Splash.old.app")
-            let destApp = Self.splashAppURL
+            let destApp = Self.ownAppURL
+            try FileManager.default.createDirectory(at: destApp.deletingLastPathComponent(), withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: destApp.path) {
                 try FileManager.default.moveItem(at: destApp, to: backupURL)
             }
@@ -203,7 +210,7 @@ final class SplashUpdateManager: ObservableObject {
                 if FileManager.default.fileExists(atPath: backupURL.path) {
                     try? FileManager.default.moveItem(at: backupURL, to: destApp)
                 }
-                lastError = L10n.t("Permission denied updating /Applications/Splash.app. Opening release page.", "Sin permiso para actualizar /Applications/Splash.app. Abriendo página de descarga.")
+                lastError = L10n.t("The engine could not be copied. Opening release page.", "No se pudo copiar el motor. Abriendo página de descarga.")
                 openReleasePage()
                 return
             }
@@ -257,9 +264,17 @@ final class SplashUpdateManager: ObservableObject {
         return nil
     }
 
-    private nonisolated static func sha256Hex(of fileURL: URL) throws -> String {
-        let data = try Data(contentsOf: fileURL)
-        let digest = SHA256.hash(data: data)
+    /// Reads 4 MB at a time, so a large file never fills the memory.
+    nonisolated static func sha256Hex(of fileURL: URL) throws -> String {
+        let file = try FileHandle(forReadingFrom: fileURL)
+        defer { try? file.close() }
+        var hash = SHA256()
+        while try autoreleasepool(invoking: {
+            guard let part = try file.read(upToCount: 4 * 1024 * 1024), !part.isEmpty else { return false }
+            hash.update(data: part)
+            return true
+        }) {}
+        let digest = hash.finalize()
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 

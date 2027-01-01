@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 @MainActor
@@ -8,8 +9,8 @@ final class EngineManager: ObservableObject {
         ? AgentStore.stateDir.appendingPathComponent("prompt-cache")
         : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/DarkMatter/prompt-cache")
     @Published var promptCacheBytes: Int64 = 0
-    static let sharedModelsDir = splashSupportDir.appendingPathComponent("models")
-    static let hfCacheDir = FileManager.default.homeDirectoryForCurrentUser
+    nonisolated static let sharedModelsDir = splashSupportDir.appendingPathComponent("models")
+    nonisolated static let hfCacheDir = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".cache/huggingface/hub")
     nonisolated static let bundledSplashRoot: URL? = {
         guard let root = Bundle.main.resourceURL?.appendingPathComponent("splash"),
@@ -17,9 +18,10 @@ final class EngineManager: ObservableObject {
         else { return nil }
         return root
     }()
-    nonisolated static let packagedSplashRoot = bundledSplashRoot
-        ?? URL(fileURLWithPath: "/Applications/Splash.app/Contents/Resources/splash")
-    nonisolated static let enginePIDFile = splashSupportDir.appendingPathComponent("DarkMatter/engine.pid")
+    /// The engine inside DarkMatter, else the one DarkMatter updated in its own folder, else Splash.app's.
+    nonisolated static var packagedSplashRoot: URL { bundledSplashRoot ?? SplashUpdateManager.activeAppURL.appendingPathComponent("Contents/Resources/splash") }
+    /// Creating an `EngineManager` closes the engine named here, so tests need their own file or they close the user's.
+    nonisolated static let enginePIDFile = AgentStore.stateDir.appendingPathComponent("engine.pid")
 
     @Published var splashURL: String = "http://127.0.0.1:8000"
     @Published var isConnected: Bool = false
@@ -38,7 +40,14 @@ final class EngineManager: ObservableObject {
     private var process: Process?
     private var outputPipe: Pipe?
     private var pollTimer: Timer?
+    /// The previous process while it closes. A new one waits for it: both need the port and the memory.
+    private var closing: (pid: pid_t, task: Task<Void, Never>)?
+    private var starting: Task<Void, Never>?
+    @Published private(set) var isReleasing = false
     private var activePort: Int = 8000
+    /// The process ended without anyone stopping it, so opening it again is what the user would want.
+    private(set) var exitedByItself = false
+    private var offline = false
 
     var runtimeAvailable: Bool {
         let py = Self.packagedSplashRoot.appendingPathComponent("python/bin/python3")
@@ -50,14 +59,15 @@ final class EngineManager: ObservableObject {
     init() {
         Self.cleanupStaleEnginePIDFile()
         refreshSharedModels()
-        refreshDiskSpace()
         Task { await probe() }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 3.5, repeats: true) { [weak self] _ in
+        schedulePoll()
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 await self?.probe()
+                self?.schedulePoll()
             }
         }
-    
+
         NotificationCenter.default.addObserver(
             forName: NSNotification.Name("dm.stopLocalAgent"),
             object: nil,
@@ -67,30 +77,62 @@ final class EngineManager: ObservableObject {
         }
     }
 
+    /// With no engine there is little to watch, and less with DarkMatter in the background. Half as often while the Mac saves battery or is hot.
+    nonisolated static func pollInterval(engineOn: Bool, appActive: Bool, saving: Bool = false) -> TimeInterval {
+        (engineOn ? (appActive ? 3.5 : 7) : (appActive ? 10 : 30)) * (saving ? 2 : 1)
+    }
+
+    private var isShutDown = false
+
+    private func schedulePoll() {
+        pollTimer?.invalidate()
+        guard !isShutDown else { return }
+        let wait = Self.pollInterval(engineOn: managedRunning || isConnected, appActive: NSApplication.shared.isActive,
+                                     saving: EnergyMonitor.shared.conditions.shouldSave)
+        let timer = Timer(timeInterval: wait, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                await self?.probe()
+                self?.schedulePoll()
+            }
+        }
+        // macOS may group it with other wakeups.
+        timer.tolerance = wait * 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
+    }
+
     func shutdown() {
         shutdownSync()
     }
 
     /// Synchronously stops any Splash engine tree launched by DarkMatter so port 8000 is always freed on quit.
     func shutdownSync() {
+        isShutDown = true
         pollTimer?.invalidate()
         pollTimer = nil
-        stopEngine()
+        stopEngine(waiting: true)
+        // One that was still closing must not outlive the app.
+        if let closing { Self.terminateProcessTree(rootPID: closing.pid, graceSeconds: 1.5) }
         Self.cleanupStaleEnginePIDFile()
     }
 
-    func refreshDiskSpace() {
-        if let vals = try? FileManager.default.homeDirectoryForCurrentUser.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
-           let free = vals.volumeAvailableCapacityForImportantUsage {
-            diskFreeGiB = Double(free) / (1024 * 1024 * 1024)
-        }
+    private nonisolated static func freeDiskGiB() -> Double? {
+        let vals = try? FileManager.default.homeDirectoryForCurrentUser.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return vals?.volumeAvailableCapacityForImportantUsage.map { Double($0) / (1024 * 1024 * 1024) }
+    }
+
+    /// Setting a published value redraws the views even when it is the same one.
+    private func update<Value: Equatable>(_ key: ReferenceWritableKeyPath<EngineManager, Value>, _ value: Value) {
+        if self[keyPath: key] != value { self[keyPath: key] = value }
     }
 
     func probe() async {
+        // The process that is closing may still answer.
+        guard closing == nil else { return }
         let base = splashURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: "\(base)/v1/models") else {
-            isConnected = false
-            liveModels = []
+            update(\.isConnected, false)
+            update(\.liveModels, [])
             return
         }
         var req = URLRequest(url: url, timeoutInterval: 1.8)
@@ -100,12 +142,13 @@ final class EngineManager: ObservableObject {
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let items = json["data"] as? [[String: Any]] else {
-                isConnected = false
-                liveModels = []
+                update(\.isConnected, false)
+                update(\.liveModels, [])
                 return
             }
-            isConnected = true
-            liveModels = items.compactMap { m in
+            guard closing == nil else { return }
+            update(\.isConnected, true)
+            update(\.liveModels, items.compactMap { m in
                 guard let id = m["id"] as? String else { return nil }
                 let hasReasoning = (m["reasoning"] as? [String: Any]) != nil || (m["reasoning"] as? Bool) == true
                 return LiveModelInfo(
@@ -114,23 +157,23 @@ final class EngineManager: ObservableObject {
                     vision: (m["vision"] as? Bool) ?? false,
                     reasoning: hasReasoning
                 )
-            }
+            })
             // Pull live memory pressure & cache hit rate from /status for M4 16GB visibility
             if let stURL = URL(string: "\(base)/status") {
                 var sreq = URLRequest(url: stURL, timeoutInterval: 1.5)
                 sreq.setValue("Bearer darkmatter-local", forHTTPHeaderField: "Authorization")
                 if let (sdata, _) = try? await URLSession.shared.data(for: sreq),
                    let sjson = try? JSONSerialization.jsonObject(with: sdata) as? [String: Any] {
-                    memoryPressure = (sjson["memory_pressure"] as? String) ?? ""
+                    update(\.memoryPressure, (sjson["memory_pressure"] as? String) ?? "")
                     if let cache = sjson["cache"] as? [String: Any],
                        let rate = cache["token_hit_rate"] as? Double {
-                        cacheHitRate = rate
+                        update(\.cacheHitRate, rate)
                     }
                 }
             }
         } catch {
-            isConnected = false
-            liveModels = []
+            update(\.isConnected, false)
+            update(\.liveModels, [])
         }
     }
 
@@ -146,7 +189,31 @@ final class EngineManager: ObservableObject {
         return blocked.contains { lower.contains($0) }
     }
 
-    func refreshSharedModels() {
+    private var modelScan: Task<Void, Never>?
+    private var modelScanIsWaiting = false
+
+    /// Reads the installed models and the free space away from the window. Await the task's `value` to use the new list right away.
+    @discardableResult
+    func refreshSharedModels() -> Task<Void, Never> {
+        // One that has not started yet will also see what just changed.
+        if let modelScan, modelScanIsWaiting { return modelScan }
+        let previous = modelScan
+        modelScanIsWaiting = true
+        let scan = Task {
+            await previous?.value
+            modelScanIsWaiting = false
+            let (models, free) = await Task.detached(priority: .userInitiated) { (Self.scanSharedModels(), Self.freeDiskGiB()) }.value
+            update(\.sharedModels, models)
+            if let free { update(\.diskFreeGiB, free) }
+        }
+        modelScan = scan
+        return scan
+    }
+
+    /// Only for the first launch, where the model is chosen before the window appears.
+    func loadSharedModelsNow() { update(\.sharedModels, Self.scanSharedModels()) }
+
+    private nonisolated static func scanSharedModels() -> [SharedModelInfo] {
         let fm = FileManager.default
         var found: [SharedModelInfo] = []
         var seen = Set<String>()
@@ -203,14 +270,17 @@ final class EngineManager: ObservableObject {
                 ))
             }
         }
-        sharedModels = found
-        refreshDiskSpace()
+        return found
     }
 
     nonisolated static let saveMemoryKey = "dm_save_memory"
+    nonisolated static let idleReleaseKey = "dm_idle_release_minutes"
+    /// What `splash serve` does on its own.
+    nonisolated static let idleReleaseDefault = 10
+    nonisolated static let idleReleaseChoices = [2, 10, 30]
 
     static func buildServeArgs(modelId: String, port: Int = 8000, preset: EnginePreset = .m4Chat, contextOverride: String? = nil, saveMemory: Bool = false,
-                               memoryGB: Int = SplashCatalog.hostMemoryGB) -> [String] {
+                               idleReleaseMinutes: Int = idleReleaseDefault, memoryGB: Int = SplashCatalog.hostMemoryGB, offline: Bool = false) -> [String] {
         let room = MacPower.engineRoom(memoryGB: memoryGB)
         let lower = modelId.lowercased()
         let isQwen4 = lower.contains("qwen4")
@@ -249,7 +319,9 @@ final class EngineManager: ObservableObject {
         // The engine predicts which experts come next and reads the others from the SSD. On 16GB, 2G is the measured balance; 1G halves the speed.
         if isQwen4 && saveMemory { args += ["--expert-memory", "\(room.expertGB)G"] }
         if isQwen4 || isFlash, let table = saveMemory ? "64M" : room.tableMemory { args += ["--ple-memory", table] }
+        if idleReleaseMinutes != idleReleaseDefault, idleReleaseChoices.contains(idleReleaseMinutes) { args += ["--idle-release", "\(idleReleaseMinutes)m"] }
         if preset == .m4Quiet { args += ["--gpu-share", "75"] }
+        if offline { args.append("--offline") }
         return args
     }
 
@@ -263,15 +335,36 @@ final class EngineManager: ObservableObject {
             return
         }
         lastError = nil
+        // An installed model opens without asking Hugging Face: about 1 s sooner, and nothing leaves the Mac. If it closed, the next try may use the network.
+        offline = !exitedByItself && sharedModels.contains { $0.id == modelId && $0.ready }
+        exitedByItself = false
+        let resolvedCtx = contextOverride ?? ((preset == .m4Fast) ? "24K" : "32K")
+        managedRunning = true
+        activeManagedModel = modelId
+        activeManagedPreset = preset
+        activeManagedContext = resolvedCtx
+        splashURL = "http://127.0.0.1:\(port)"
+        schedulePoll()
+        guard let closing else { return launch(modelId: modelId, preset: preset, port: port, resolvedCtx: resolvedCtx) }
+        starting = Task { [weak self] in
+            await closing.task.value
+            guard !Task.isCancelled, let self else { return }
+            self.starting = nil
+            self.launch(modelId: modelId, preset: preset, port: port, resolvedCtx: resolvedCtx)
+        }
+    }
+
+    private func launch(modelId: String, preset: EnginePreset, port: Int, resolvedCtx: String) {
         let py = Self.packagedSplashRoot.appendingPathComponent("python/bin/python3")
         let launcher = Self.packagedSplashRoot.appendingPathComponent("install/launcher.py")
-        let resolvedCtx = contextOverride ?? ((preset == .m4Fast) ? "24K" : "32K")
+        let idle = UserDefaults.standard.object(forKey: Self.idleReleaseKey) as? Int ?? Self.idleReleaseDefault
         let serveArgs = Self.buildServeArgs(modelId: modelId, port: port, preset: preset, contextOverride: resolvedCtx,
-                                            saveMemory: UserDefaults.standard.bool(forKey: Self.saveMemoryKey))
+                                            saveMemory: UserDefaults.standard.bool(forKey: Self.saveMemoryKey), idleReleaseMinutes: idle, offline: offline)
 
         let proc = Process()
         proc.executableURL = py
         proc.arguments = ["-I", "-B", "-u", launcher.path] + serveArgs
+        proc.qualityOfService = .userInitiated
 
         var env = ProcessInfo.processInfo.environment
         // Share exact same directories as regular Splash.app (zero duplication).
@@ -284,10 +377,6 @@ final class EngineManager: ObservableObject {
         proc.standardError = pipe
         outputPipe = pipe
         logs = ["$ splash " + serveArgs.joined(separator: " ")]
-        activeManagedModel = modelId
-        activeManagedPreset = preset
-        activeManagedContext = resolvedCtx
-        splashURL = "http://127.0.0.1:\(port)"
 
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
@@ -300,10 +389,14 @@ final class EngineManager: ObservableObject {
         proc.terminationHandler = { [weak self] p in
             Self.removePIDFile(matching: p.processIdentifier)
             Task { @MainActor in
-                self?.managedRunning = false
-                self?.appendLog("[engine exited with status \(p.terminationStatus)]")
-                self?.outputPipe?.fileHandleForReading.readabilityHandler = nil
-                self?.process = nil
+                // One that was stopped on purpose says nothing about the one running now.
+                guard let self, self.process === p else { return }
+                self.exitedByItself = true
+                self.managedRunning = false
+                self.update(\.isConnected, false)
+                self.appendLog("[engine exited with status \(p.terminationStatus)]")
+                self.outputPipe?.fileHandleForReading.readabilityHandler = nil
+                self.process = nil
             }
         }
 
@@ -311,7 +404,6 @@ final class EngineManager: ObservableObject {
             try proc.run()
             process = proc
             activePort = port
-            managedRunning = true
             Self.writePIDFile(pid: proc.processIdentifier, port: port)
         } catch {
             lastError = "Failed to launch engine: \(error.localizedDescription)"
@@ -322,9 +414,25 @@ final class EngineManager: ObservableObject {
     /// Deletes the chats' processed prompts. The engine keeps them open, so it stops first and starts again with the next message.
     func clearPromptCache() {
         if managedRunning { stopEngine() }
-        try? FileManager.default.removeItem(at: Self.promptCacheDir)
-        refreshPromptCacheSize()
+        Task {
+            await waitUntilClosed()
+            try? FileManager.default.removeItem(at: Self.promptCacheDir)
+            refreshPromptCacheSize()
+        }
     }
+
+    /// The model leaves memory now and loads again with the next message.
+    @discardableResult
+    func releaseMemory() async -> Bool {
+        guard !isReleasing else { return false }
+        isReleasing = true
+        defer { isReleasing = false }
+        let ok = await ImageGenerator.releaseSplashMemory(splashURL: splashURL, attempts: 2)
+        lastError = ok ? nil : L10n.t("The memory could not be freed. Try again in a moment.", "No se pudo liberar la memoria. Inténtalo de nuevo en un momento.")
+        return ok
+    }
+
+    func waitUntilClosed() async { await closing?.task.value }
 
     func refreshPromptCacheSize() {
         let files = FileManager.default.enumerator(at: Self.promptCacheDir, includingPropertiesForKeys: [.totalFileAllocatedSizeKey])
@@ -332,18 +440,38 @@ final class EngineManager: ObservableObject {
             .reduce(0) { $0 + Int64($1) }
     }
 
-    func stopEngine() {
+    /// The process closes in the background, up to 1.5 s, so the window never freezes. Only quitting waits for it.
+    func stopEngine(waiting: Bool = false) {
+        starting?.cancel()
+        starting = nil
+        exitedByItself = false
         outputPipe?.fileHandleForReading.readabilityHandler = nil
         outputPipe = nil
         if let proc = process {
             let pid = proc.processIdentifier
             let port = activePort
+            let before = closing?.task
             process = nil
-            if proc.isRunning || Self.isPIDAlive(pid) {
-                Self.terminateProcessTree(rootPID: pid, graceSeconds: 1.5)
+            let close: @Sendable () -> Void = {
+                if proc.isRunning || Self.isPIDAlive(pid) { Self.terminateProcessTree(rootPID: pid, graceSeconds: 1.5) }
+                Self.removePIDFile(matching: pid)
+                Self.removeStaleServeLock(port: port, ownedBy: pid)
             }
-            Self.removePIDFile(matching: pid)
-            Self.removeStaleServeLock(port: port, ownedBy: pid)
+            if waiting {
+                close()
+            } else {
+                let task = Task.detached(priority: .userInitiated) {
+                    await before?.value
+                    await withCheckedContinuation { done in
+                        DispatchQueue.global(qos: .userInitiated).async { close(); done.resume() }
+                    }
+                }
+                closing = (pid, task)
+                Task { [weak self] in
+                    await task.value
+                    if self?.closing?.pid == pid { self?.closing = nil }
+                }
+            }
         }
         managedRunning = false
         activeManagedModel = ""
@@ -366,8 +494,10 @@ final class EngineManager: ObservableObject {
         let modelsDir = Self.sharedModelsDir.path
         let supportDir = Self.splashSupportDir.path
         let hfCache = Self.hfCacheDir.path
+        let stopped = closing?.task
 
         Task.detached(priority: .userInitiated) { [weak self] in
+            await stopped?.value
             var ok = false
             var msg = ""
             if FileManager.default.isExecutableFile(atPath: py.path),
@@ -403,11 +533,8 @@ final class EngineManager: ObservableObject {
             }
             let finalOK = ok
             let finalMsg = msg
-            await MainActor.run { [weak self] in
-                self?.refreshSharedModels()
-                self?.refreshDiskSpace()
-                completion?(finalOK, finalMsg)
-            }
+            await self?.refreshSharedModels().value
+            await MainActor.run { completion?(finalOK, finalMsg) }
         }
     }
 
@@ -523,16 +650,10 @@ final class EngineManager: ObservableObject {
         if !forceRestart && activeManagedPreset == preset && sameContext && liveModels.contains(where: { $0.id == modelId }) {
             return
         }
-        Task { @MainActor in
-            if managedRunning {
-                stopEngine()
-                // Give the previous Splash process a moment to release port 8000 and unified memory.
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-            }
-            isConnected = false
-            liveModels = []
-            startEngine(modelId: modelId, preset: preset, port: port, contextOverride: contextOverride)
-        }
+        if managedRunning { stopEngine() }
+        isConnected = false
+        liveModels = []
+        startEngine(modelId: modelId, preset: preset, port: port, contextOverride: contextOverride)
     }
 
     private func appendLog(_ chunk: String) {
@@ -546,7 +667,7 @@ final class EngineManager: ObservableObject {
 
     /// Computes unique on-disk size by deduplicating `(st_dev, st_ino)` across symlinks
     /// so HF cache `blobs/` + `snapshots/` are never double-counted.
-    private static func directorySize(_ root: URL) -> Int64 {
+    private nonisolated static func directorySize(_ root: URL) -> Int64 {
         let fm = FileManager.default
         guard let en = fm.enumerator(at: root.resolvingSymlinksInPath(), includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey]) else { return 0 }
         var seenPaths = Set<String>()

@@ -72,7 +72,7 @@ final class HybridOrchestrator {
         connectedTools: String = "",
         localModelName: String = "the selected local model"
     ) async throws -> HybridPlan {
-        let urlString = "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(apiKey)"
+        let urlString = "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent"
         guard let url = URL(string: urlString) else {
             throw HybridOrchestratorError.invalidURL
         }
@@ -122,6 +122,7 @@ final class HybridOrchestrator {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (data, response) = try await session.data(for: request)

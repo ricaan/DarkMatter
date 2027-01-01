@@ -63,6 +63,7 @@ struct ContentView: View {
             .frame(minWidth: 640, minHeight: 520)
             .modifier(DeletionNotices(center: store.deletions, store: store))
             .modifier(MemoryOffer(watch: store.memoryWatch, store: store))
+            .modifier(CloudNotice(consent: store.cloudConsent))
             .onChange(of: store.showSettings, initial: true) { _, wanted in
                 guard wanted else { return }
                 store.showSettings = false
@@ -275,6 +276,7 @@ private struct ChatMainView: View {
     var composerFocused: FocusState<Bool>.Binding
     @Environment(\.controlActiveState) private var windowState
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var headerInset: CGFloat = 0
     @AppStorage(ClassesFeature.key) private var usesClasses = true
     @State private var showAddContext = false
@@ -329,6 +331,8 @@ private struct ChatMainView: View {
                 SplashUpdateBanner(updater: store.splashUpdater, engine: engine)
             }
 
+            SaveMemoryTip(engine: engine, store: store)
+
             // Messages stream
             ScrollViewReader { proxy in
                 ScrollView {
@@ -377,7 +381,7 @@ private struct ChatMainView: View {
                                     if let connected = apr.connected {
                                         ConnectedApprovalCard(call: connected, resolve: store.resolveApproval)
                                     } else {
-                                        ApprovalCardView(item: apr, store: store)
+                                        ApprovalCardView(item: apr, resolve: store.resolveApproval)
                                     }
                                 }
                                     .frame(maxWidth: 760)
@@ -487,7 +491,7 @@ private struct ChatMainView: View {
                                                 .controlSize(.mini)
                                                 .tint(DMTheme.actionBlue)
                                                 .frame(width: 14, height: 14)
-                                        } else if let td = att.thumbnailData, let nsImg = NSImage(data: td) {
+                                        } else if let nsImg = ChatImageCache.thumbnail(att) {
                                             Image(nsImage: nsImg)
                                                 .resizable()
                                                 .scaledToFill()
@@ -704,14 +708,19 @@ private struct ChatMainView: View {
                 .background(DMTheme.canvas.opacity(reduceTransparency ? 1 : 0.4), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .strokeBorder(composerFocused.wrappedValue ? DMTheme.borderFocused : DMTheme.borderStrong))
-                .modifier(Underglow(isOn: composerFocused.wrappedValue && windowState != .inactive))
+                .modifier(Underglow(isOn: (composerFocused.wrappedValue || store.isRunning) && windowState != .inactive, mood: store.glowMood))
                 .frame(maxWidth: 760)
                 if store.messages.isEmpty, store.startKind == .work {
                     WorkBar(store: store, skills: store.skillManager, mcp: store.mcp)
                         .frame(maxWidth: 760)
                         .padding(.top, 8)
+                        // It appears once the box has made room for it.
+                        .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.18).delay(reduceMotion ? 0 : 0.16)), removal: .opacity.animation(.easeOut(duration: 0.08))))
                 }
             }
+            .animation(StartKind.change(reduceMotion), value: store.startKind)
+            .onChange(of: store.returnedDraft) { _, text in takeBack(text) }
+            .onChange(of: draft) { _, text in store.prepareEngine(for: text) }
             .padding(.horizontal, 28)
             .padding(.top, 6)
             .padding(.bottom, 18)
@@ -788,6 +797,14 @@ private struct ChatMainView: View {
     private func followUp(for msg: UIMessage) -> ((String) -> Void)? {
         guard !store.isRunning, msg.id == store.messages.last?.id else { return nil }
         return { store.sendPrompt($0) }
+    }
+
+    /// A message that was not sent to the cloud goes back to the box.
+    private func takeBack(_ text: String?) {
+        guard let text else { return }
+        store.returnedDraft = nil
+        if draft.isEmpty { draft = text }
+        composerFocused.wrappedValue = true
     }
 
     private func send() {
@@ -1200,6 +1217,10 @@ private struct MessageRow: View {
                         .background(Color.clear)
                 }
 
+                ForEach(parts.flatMap(\.toolCalls).filter { $0.ok == true && $0.imagePath?.isEmpty == false }) { call in
+                    CreatedImage(path: call.imagePath ?? "")
+                }
+
                 if let err = msg.errorText {
                     HStack(spacing: 7) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DMTheme.danger)
@@ -1452,13 +1473,14 @@ struct PausedTaskCard: View {
     private var line: some View { Rectangle().fill(DMTheme.divider).frame(height: 1) }
 }
 
-private struct CompactActivityView: View {
+struct CompactActivityView: View {
     @Binding var msg: UIMessage
     var earlier: [Binding<UIMessage>] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TimelineView(.periodic(from: .now, by: 1.0)) { context in
+            // The clock only runs while the answer does.
+            TimelineView(.animation(minimumInterval: 1, paused: !msg.isStreaming)) { context in
                 let secs = computeSeconds(now: context.date)
                 Button(action: {
                     withAnimation(.easeInOut(duration: 0.14)) {
@@ -1576,6 +1598,35 @@ private struct CompactActivityView: View {
     }
 }
 
+/// A picture the agent made, in the answer itself and not inside the folded list of tools.
+private struct CreatedImage: View {
+    let path: String
+
+    var body: some View {
+        if let image = ChatImageCache.image(at: path) {
+            let url = URL(fileURLWithPath: path)
+            VStack(alignment: .leading, spacing: 8) {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 420, maxHeight: 420, alignment: .leading)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.borderStrong))
+                    .accessibilityLabel(L10n.t("Created image: \(url.lastPathComponent)", "Imagen creada: \(url.lastPathComponent)"))
+                HStack(spacing: 8) {
+                    Button(L10n.open) { NSWorkspace.shared.open(url) }
+                    Button(L10n.showInFinder) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    Button(L10n.t("Report a Problem…", "Reportar un problema…")) { ImageSafety.report() }
+                        .help(L10n.t("Opens an email to DarkMatter's developer. Nothing is sent until you send it", "Abre un correo para el desarrollador de DarkMatter. No se envía nada hasta que tú lo envíes"))
+                }
+                .font(DMFont.regular(12))
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+    }
+}
+
 private struct CompactToolRow: View {
     @Binding var call: ToolCallItem
 
@@ -1612,37 +1663,7 @@ private struct CompactToolRow: View {
 
             if call.expanded {
                 VStack(alignment: .leading, spacing: 6) {
-                    if let imgPath = call.imagePath, !imgPath.isEmpty, let nsImg = NSImage(contentsOfFile: imgPath) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Image(nsImage: nsImg)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(maxWidth: 320, maxHeight: 280)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DMTheme.borderStrong))
-                            HStack(spacing: 8) {
-                                Text(URL(fileURLWithPath: imgPath).lastPathComponent)
-                                    .font(DMFont.mono(10.5))
-                                    .foregroundStyle(DMTheme.textSecondary)
-                                    .lineLimit(1)
-                                Spacer()
-                                Button(L10n.open) {
-                                    NSWorkspace.shared.open(URL(fileURLWithPath: imgPath))
-                                }
-                                .font(DMFont.demi(11))
-                                .buttonStyle(.borderedProminent)
-                                .tint(DMTheme.actionBlue)
-                                .controlSize(.small)
-                                Button(L10n.showInFinder) {
-                                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: imgPath)])
-                                }
-                                .font(DMFont.regular(11))
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        }
-                        .padding(6)
-                    } else if let pdf = call.pdfPath, !pdf.isEmpty {
+                    if let pdf = call.pdfPath, !pdf.isEmpty {
                         HStack(spacing: 8) {
                             Image(systemName: "doc.fill")
                                 .font(.system(size: 14))
@@ -2118,16 +2139,7 @@ private struct ContextMenuRow: View {
                     .font(DMFont.regular(13))
                     .foregroundStyle(DMTheme.textPrimary)
                     .lineLimit(1)
-                if let badge {
-                    Text(badge)
-                        .font(DMFont.demi(10))
-                        .textCase(.uppercase)
-                        .tracking(0.5)
-                        .foregroundStyle(DMTheme.accentOrange)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(DMTheme.accentOrange.opacity(0.13), in: Capsule())
-                }
+                if let badge { TagPill(text: badge) }
                 Spacer(minLength: 6)
                 if let hint = trailingText {
                     Text(hint)
@@ -2217,6 +2229,7 @@ struct SettingsWorkspaceView: View {
     @AppStorage(L10n.languageKey) private var languageRaw: String = AppLanguage.system.rawValue
     @AppStorage(AutoContinue.key) private var autoContinue: Bool = false
     @AppStorage(EngineManager.saveMemoryKey) private var saveMemory: Bool = false
+    @AppStorage(EngineManager.idleReleaseKey) private var idleRelease = EngineManager.idleReleaseDefault
     @AppStorage(ClassesFeature.key) private var usesClasses = true
 
     /// Reopens on the page used last.
@@ -2292,7 +2305,7 @@ struct SettingsWorkspaceView: View {
                                     Text(selected.subtitle)
                                         .font(DMFont.regular(13))
                                         .foregroundStyle(DMTheme.textMuted)
-                                    TagPill(text: "BETA", color: DMTheme.accentOrange)
+                                    TagPill(text: "Beta")
                                 }
                                 .padding(.top, 4)
                             } else {
@@ -2397,7 +2410,7 @@ struct SettingsWorkspaceView: View {
                                 .minimumScaleFactor(0.85)
                             Spacer()
                             if cat == .imageGen {
-                                TagPill(text: "BETA", color: DMTheme.accentOrange)
+                                TagPill(text: "Beta")
                             }
                         }
                         .padding(.horizontal, 10)
@@ -2505,6 +2518,31 @@ struct SettingsWorkspaceView: View {
                     }
             }
 
+            settingsRow(
+                title: L10n.t("Free memory when idle", "Liberar memoria sin uso"),
+                description: L10n.t("The model leaves memory after this time without a message. The next answer takes a little longer to start.",
+                                    "El modelo sale de la memoria después de este tiempo sin mensajes. La siguiente respuesta tarda un poco más en empezar.")
+            ) {
+                HStack(spacing: 8) {
+                    Picker("", selection: $idleRelease) {
+                        ForEach(EngineManager.idleReleaseChoices, id: \.self) { m in
+                            Text(L10n.t("After \(m) minutes", "A los \(m) minutos")).tag(m)
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .accessibilityLabel(L10n.t("Free memory when idle", "Liberar memoria sin uso"))
+                    .disabled(store.coordinator.anyRunning)
+                    .onChange(of: idleRelease) { _, _ in
+                        if engine.managedRunning { engine.stopEngine() }
+                    }
+                    Button(engine.isReleasing ? L10n.t("Freeing…", "Liberando…") : L10n.t("Free Now", "Liberar ahora")) {
+                        Task { await engine.releaseMemory() }
+                    }
+                    .disabled(!engine.isConnected || engine.isReleasing || store.coordinator.anyRunning)
+                }
+            }
+
             if let err = engine.lastError {
                 Text(err)
                     .font(DMFont.regular(12))
@@ -2515,7 +2553,7 @@ struct SettingsWorkspaceView: View {
             }
             .padding(0)
 
-            CloudSettingsCard()
+            CloudSettingsCard(consent: store.cloudConsent)
 
             HStack(spacing: 8) {
                 settingsSectionHeading(L10n.installedModels)
@@ -2608,7 +2646,7 @@ struct SettingsWorkspaceView: View {
                 title: L10n.modelsLabel,
                 description: EngineManager.sharedModelsDir.path
             ) {
-                TagPill(text: L10n.t("Shared", "Compartida"), color: DMTheme.accentBlue)
+                TagPill(text: L10n.t("Shared", "Compartida"))
             }
 
             settingsRow(
@@ -2617,7 +2655,7 @@ struct SettingsWorkspaceView: View {
             ) {
                 Text(String(format: L10n.t("%.1f GiB free", "%.1f GiB libres"), engine.diskFreeGiB))
                     .font(DMFont.mono(11.5))
-                    .foregroundStyle(DMTheme.accentBlue)
+                    .foregroundStyle(DMTheme.textSecondary)
             }
 
             settingsRow(
@@ -2643,8 +2681,8 @@ struct SettingsWorkspaceView: View {
                     description: L10n.t("Share of earlier text that did not have to be processed again.", "Parte del texto anterior que no hubo que procesar otra vez.")
                 ) {
                     Text(String(format: "%.0f%%", hit * 100))
-                        .font(DMFont.mono(12, weight: .semibold))
-                        .foregroundStyle(DMTheme.accentOrangeLight)
+                        .font(DMFont.mono(11.5))
+                        .foregroundStyle(DMTheme.textSecondary)
                 }
             }
 
@@ -2782,6 +2820,15 @@ struct SettingsWorkspaceView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+            }
+
+            settingsSectionHeading(L10n.t("Privacy", "Privacidad"))
+            settingsRow(
+                title: L10n.t("Privacy Policy", "Política de privacidad"),
+                description: L10n.t("What stays on this Mac and what is sent when you use the cloud, the web or a connection.",
+                                    "Qué se queda en esta Mac y qué se envía cuando usas la nube, la web o una conexión.")
+            ) {
+                Link(L10n.t("Read", "Leer"), destination: CloudConsent.policyURL)
             }
         }
     }
@@ -3048,6 +3095,13 @@ struct MarkdownBlockView: View {
                 continue
             }
 
+            if let loose = ResponseFormat.readLooseOptions(lines, at: i) {
+                flushPara()
+                result.append(.options(OptionsBlock.parse(loose.body)))
+                i = loose.nextLine
+                continue
+            }
+
             // 3. Horizontal rule (---, ***, ___)
             if let c = trimmed.first, "-*_".contains(c), trimmed.range(of: #"^([-*_])(?:\s*\1){2,}$"#, options: .regularExpression) != nil {
                 flushPara()
@@ -3208,96 +3262,18 @@ private struct DiffView: View {
 }
 
 /// One clear answer, Esc to deny, and the widest permission apart. Return works only when the change can be undone.
-struct ApprovalButtons: View {
-    var always: (title: String, decision: ApprovalDecision)?
-    let canUndo: Bool
-    let resolve: (ApprovalDecision) -> Void
-
-    var body: some View {
-        HStack(spacing: 10) {
-            if let always {
-                Button(always.title) { resolve(always.decision) }
-                    .buttonStyle(.plain)
-                    .font(DMFont.medium(12))
-                    .foregroundStyle(DMTheme.textSecondary)
-            }
-            Spacer(minLength: 8)
-            Button(L10n.deny) { resolve(.deny) }
-                .buttonStyle(.bordered)
-                .keyboardShortcut(.cancelAction)
-                .help("Esc")
-            Button(L10n.allowOnce) { resolve(.allowOnce) }
-                .buttonStyle(.borderedProminent)
-                .tint(DMTheme.actionBlue)
-                .keyboardShortcut(canUndo ? .defaultAction : nil)
-        }
-    }
-}
-
-private struct ApprovalCardView: View {
-    let item: PendingApprovalItem
-    @ObservedObject var store: AgentStore
-
-    private var skill: [String: Any]? {
-        guard item.toolName == "propose_skill" else { return nil }
-        return item.argumentsJSON.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-    }
-
-    /// The whole skill: the agent will follow this text in later chats.
-    private func skillText(_ skill: [String: Any]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(skill["name"] as? String ?? "").font(DMFont.demi(13.5)).foregroundStyle(DMTheme.textPrimary)
-            Text(skill["description"] as? String ?? "").font(DMFont.regular(12.5)).foregroundStyle(DMTheme.textSecondary)
-            ScrollView {
-                Text(skill["instructions"] as? String ?? "")
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(DMTheme.textPrimary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-            }
-            .frame(height: 180)
-            .background(DMTheme.canvas, in: RoundedRectangle(cornerRadius: 6))
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.shield.fill").foregroundStyle(DMTheme.accentOrangeLight)
-                Text(skill == nil ? L10n.permissionRequired(item.toolName) : L10n.t("The agent wants to save this skill", "El agente quiere guardar esta skill"))
-                    .font(DMFont.demi(12.5))
-                    .foregroundStyle(DMTheme.accentOrangeLight)
-            }
-            if let skill { skillText(skill) } else {
-                Text(item.argumentsJSON)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(DMTheme.textSecondary)
-                    .lineLimit(5)
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(DMTheme.canvas, in: RoundedRectangle(cornerRadius: 6))
-            }
-
-            ApprovalButtons(always: item.alwaysAsks ? nil : (L10n.allowTurn, .allowTurn), canUndo: FileCheckpoint.covers(item.toolName), resolve: store.resolveApproval)
-        }
-        .padding(12)
-        .background(DMTheme.accentOrange.opacity(0.08), in: RoundedRectangle(cornerRadius: 11))
-        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(DMTheme.accentOrange.opacity(0.35)))
-    }
-}
-
+/// A small label. Neutral on purpose: color is kept for what the user has to notice.
 struct TagPill: View {
     let text: String
-    let color: Color
 
     var body: some View {
         Text(text)
-            .font(DMFont.demi(10))
-            .foregroundStyle(color)
-            .padding(.horizontal, 6)
+            .font(DMFont.medium(10.5))
+            .foregroundStyle(DMTheme.textSecondary)
+            .padding(.horizontal, 7)
             .padding(.vertical, 2)
-            .background(color.opacity(0.12), in: Capsule())
+            .background(DMTheme.elevated, in: Capsule())
+            .fixedSize()
     }
 }
 
@@ -3333,7 +3309,7 @@ private struct SplashUpdateBanner: View {
                         .controlSize(.small)
                     Button(L10n.installUpdate) {
                         Task {
-                            await updater.installLatestUpdate { engine.stopEngine() }
+                            await updater.installLatestUpdate { engine.stopEngine(); await engine.waitUntilClosed() }
                         }
                     }
                     .font(DMFont.demi(11))
@@ -3396,7 +3372,7 @@ private struct SplashUpdatesSettingsBlock: View {
 
                     if updater.updateAvailable {
                         Button(L10n.t("Install update", "Instalar actualización")) {
-                            Task { await updater.installLatestUpdate { engine.stopEngine() } }
+                            Task { await updater.installLatestUpdate { engine.stopEngine(); await engine.waitUntilClosed() } }
                         }
                         .buttonStyle(.plain)
                         .font(DMFont.demi(12.5))

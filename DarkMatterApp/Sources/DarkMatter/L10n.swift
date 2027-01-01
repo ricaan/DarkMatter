@@ -88,9 +88,6 @@ enum L10n {
     }
 
     // Approvals
-    static func permissionRequired(_ tool: String) -> String {
-        t("Permission required for \(tool)", "Permiso requerido para \(tool)")
-    }
     static var allowOnce: String { t("Allow Once", "Permitir una vez") }
     static var allowTurn: String { t("Allow All This Turn", "Permitir todo en este turno") }
     static var deny: String { t("Deny", "Denegar") }

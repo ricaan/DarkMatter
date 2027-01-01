@@ -294,11 +294,12 @@ final class MCPTests: XCTestCase {
     private static let plan = #"{"summaryForUser":"Crear","steps":[{"step":1,"objective":"Crear el item","allowedTools":["Prueba/create_item","Prueba/inventada"],"contextSummary":"title: Uno","doneCriteria":"creado"}]}"#
 
     @MainActor
-    private func hybrid(_ replies: [String]) {
+    private func hybrid(_ store: AgentStore, _ replies: [String]) {
         let defaults = UserDefaults.standard
-        let old = defaults.string(forKey: CloudProvider.plannerKey), key = defaults.string(forKey: "dm_gemini_api_key_local")
+        let old = defaults.string(forKey: CloudProvider.plannerKey)
         defaults.set(CloudProvider.gemini.rawValue, forKey: CloudProvider.plannerKey)
         GeminiCloudClient.saveAPIKey("fake")
+        store.cloudConsent.resolve(store.cloudConsent.request("Gemini", .hybridChat) { _ in }, true)
         defaults.set(ChatProviderMode.hybrid.rawValue, forKey: ChatProviderMode.defaultsKey)
         FakeGemini.replies = replies
         FakeGemini.sent = []
@@ -306,7 +307,8 @@ final class MCPTests: XCTestCase {
         addTeardownBlock {
             URLProtocol.unregisterClass(FakeGemini.self)
             defaults.set(old, forKey: CloudProvider.plannerKey)
-            defaults.set(key, forKey: "dm_gemini_api_key_local")
+            GeminiCloudClient.deleteAPIKey()
+            defaults.removeObject(forKey: CloudConsent.key)
             defaults.set(ChatProviderMode.local.rawValue, forKey: ChatProviderMode.defaultsKey)
         }
     }
@@ -317,7 +319,7 @@ final class MCPTests: XCTestCase {
         let engine = try ScriptedEngine([Reply(text: "", calls: [use("list_items", [:]), use("create_item", ["title": "Uno"])]), Reply(text: "Hecho.")])
         let store = try await agent(engine, p, mode: .auto)
         // The service is not named: the router delegates because it knows the tools.
-        hybrid(["[[DELEGATE_LOCAL]]\nCrea el item", Self.plan])
+        hybrid(store, ["[[DELEGATE_LOCAL]]\nCrea el item", Self.plan])
         store.sendPrompt("Agrega un item llamado Uno")
         try await wait("approval") { store.pendingApproval != nil }
         XCTAssertTrue(store.isRunning, "Stop and Pause stay available after the cloud hands over")
@@ -332,7 +334,7 @@ final class MCPTests: XCTestCase {
             XCTAssertFalse(body.contains("created Uno"))
             XCTAssertFalse(body.contains("one\\ntwo"))
         }
-        let system = engine.requests.first?.first?["content"] as? String ?? ""
+        let system = (engine.requests.first ?? []).prefix(2).compactMap { $0["content"] as? String }.joined(separator: "\n")
         XCTAssertTrue(system.contains(#"server "Prueba", tool "create_item", arguments schema: {"#), system)
         XCTAssertFalse(system.contains(#"tool "inventada""#))
         for s in store.mcp.servers { store.mcp.remove(s.id) }
@@ -343,7 +345,7 @@ final class MCPTests: XCTestCase {
         let p = try place()
         let engine = try ScriptedEngine([Reply(text: "", calls: [use("list_items", [:])]), Reply(text: "Hay dos.")])
         let store = try await agent(engine, p, mode: .auto)
-        hybrid([])
+        hybrid(store, [])
         store.sendPrompt("¿Qué items hay en Prueba?")
         try await wait("end") { !store.isRunning }
         XCTAssertEqual(store.messages.last?.text, "Hay dos.")
@@ -380,7 +382,7 @@ final class MCPTests: XCTestCase {
         let store = try await agent(try ScriptedEngine([]), p, mode: .auto)
         store.engine.splashURL = url
         store.selectedModel = ProcessInfo.processInfo.environment["DM_LIVE_MODEL"] ?? ""
-        if let cloudPlan { hybrid([cloudPlan]) }
+        if let cloudPlan { hybrid(store, [cloudPlan]) }
         store.sendPrompt("Usa el servicio conectado Prueba: dime qué items hay y luego crea uno llamado Tres.")
         let limit = Date().addingTimeInterval(90)
         var asked: [String] = []

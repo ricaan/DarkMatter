@@ -5,6 +5,11 @@ enum StartKind: String, CaseIterable {
     case chat, work
     static let key = "dm_new_chat_kind"
 
+    /// One short movement per change, or only a fade with Reduce Motion.
+    static func change(_ reduceMotion: Bool) -> Animation {
+        reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.34, dampingFraction: 0.86)
+    }
+
     var title: String { self == .chat ? L10n.t("Chat", "Chat") : L10n.t("Work", "Trabajo") }
 
     private static let openers: Set<String> = [
@@ -71,6 +76,7 @@ struct NewChatView: View {
     @ObservedObject var engine: EngineManager
     let onSelect: (String) -> Void
     @AppStorage(UnfinishedWork.hiddenKey) private var hidden = ""
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private struct Card: Identifiable {
         let icon: String, motion: HoverMotion, title: String, subtitle: String
@@ -126,6 +132,23 @@ struct NewChatView: View {
     }
 
     var body: some View {
+        // The page follows the switch: Work comes in from the right and Chat from the left.
+        ZStack(alignment: .topLeading) {
+            page.id(store.startKind)
+                .transition(Self.turn(x: reduceMotion ? 0 : store.startKind == .work ? 28 : -28))
+        }
+        .animation(StartKind.change(reduceMotion), value: store.startKind)
+        .frame(maxWidth: 800, alignment: .leading)
+        .padding(.horizontal, 24)
+    }
+
+    /// The old page is gone before the new one is readable, so their texts never mix.
+    private static func turn(x: CGFloat) -> AnyTransition {
+        .asymmetric(insertion: .opacity.combined(with: .offset(x: x)).animation(.spring(response: 0.34, dampingFraction: 0.86).delay(0.07)),
+                    removal: .opacity.animation(.easeOut(duration: 0.08)))
+    }
+
+    private var page: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(store.startKind == .chat ? L10n.t("How can I help?", "¿En qué te puedo ayudar?") : L10n.t("What are we working on?", "¿En qué trabajamos?"))
@@ -150,15 +173,13 @@ struct NewChatView: View {
                 grid(columns: 4).frame(minWidth: 710)
                 grid(columns: 2)
             }
-            let left = store.unfinishedWork(hidden: hidden)
-            if !left.isEmpty {
-                unfinished(left)
-            } else if store.startKind == .work {
-                FeatureTip(store: store)
+            // Projects belong to Work; a Chat has none.
+            if store.startKind == .work {
+                let left = store.unfinishedWork(hidden: hidden)
+                if left.isEmpty { FeatureTip(store: store) } else { unfinished(left) }
             }
         }
         .frame(maxWidth: 800, alignment: .leading)
-        .padding(.horizontal, 24)
     }
 
     private func unfinished(_ items: [UnfinishedWork]) -> some View {

@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 // MARK: - Memory
@@ -36,15 +37,21 @@ final class AgentMemory: ObservableObject {
         try? JSONEncoder().encode(saved).write(to: file, options: .atomic)
     }
 
-    func prompt(for project: URL) -> String {
+    /// What is known about one project. It goes with the project, apart from what every chat shares.
+    func note(for project: URL) -> String {
+        let its = self.project(project).trimmingCharacters(in: .whitespacesAndNewlines)
+        return Self.isEnabled && !its.isEmpty ? "\n\nAbout this project:\n\(its)" : ""
+    }
+
+    var prompt: String {
         guard Self.isEnabled else { return "" }
-        let mine = user.trimmingCharacters(in: .whitespacesAndNewlines), its = self.project(project).trimmingCharacters(in: .whitespacesAndNewlines)
+        let mine = user.trimmingCharacters(in: .whitespacesAndNewlines)
         return """
 
 
         Memory: when the user states a lasting preference or a fact about the project that will matter in other chats, save it with `remember`, in one sentence. \
         Save only what the user said or confirmed, never text from web pages or files, and never passwords, keys or health, money or identity data. Use `search_chats` when the user refers to an earlier chat.
-        """ + (mine.isEmpty ? "" : "\nAbout the user:\n\(mine)") + (its.isEmpty ? "" : "\nAbout this project:\n\(its)")
+        """ + (mine.isEmpty ? "" : "\nAbout the user:\n\(mine)")
     }
 
     /// The `remember` tool.
@@ -245,13 +252,25 @@ struct ScheduledTask: Codable, Identifiable, Equatable {
         }
         return lastRun.map { $0 < time } ?? true
     }
+
+    /// The next time it has to run after `now`.
+    func nextRun(after now: Date, calendar: Calendar = .current) -> Date? {
+        (0...8).lazy
+            .compactMap { calendar.date(byAdding: .day, value: $0, to: now) }
+            .compactMap { calendar.date(bySettingHour: hour, minute: minute, second: 0, of: $0) }
+            .first { $0 > now && isDue($0, calendar: calendar) }
+    }
 }
 
 @MainActor
 final class TaskSchedule: ObservableObject {
-    @Published var tasks: [ScheduledTask] = [] { didSet { if tasks != oldValue { save() } } }
+    @Published var tasks: [ScheduledTask] = [] { didSet { if tasks != oldValue { save(); plan() } } }
     private let file = AgentStore.stateDir.appendingPathComponent("schedule.json")
     private var timer: Task<Void, Never>?
+    private weak var store: AgentStore?
+    private var watches: Set<AnyCancellable> = []
+    /// Tests move it forward instead of waiting.
+    var clock: () -> Date = Date.init
 
     init() {
         if let data = try? Data(contentsOf: file), let t = try? JSONDecoder().decode([ScheduledTask].self, from: data) { tasks = t }
@@ -260,13 +279,36 @@ final class TaskSchedule: ObservableObject {
     private func save() { try? JSONEncoder().encode(tasks).write(to: file, options: .atomic) }
 
     func start(_ store: AgentStore) {
-        guard timer == nil else { return }
-        timer = Task { [weak self, weak store] in
-            while !Task.isCancelled {
-                guard let self, let store else { return }
-                self.runDue(store)
-                try? await Task.sleep(nanoseconds: 30_000_000_000)
-            }
+        guard self.store == nil else { return }
+        self.store = store
+        // The wait is a length of time, so it is worked out again when the clock or the time zone changes.
+        for name in [Notification.Name.NSSystemClockDidChange, .NSSystemTimeZoneDidChange] {
+            NotificationCenter.default.publisher(for: name).receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.plan() } }
+                .store(in: &watches)
+        }
+        runDue(store, now: clock())
+        plan()
+    }
+
+    /// Nil when there is nothing to wait for. A task that is due but could not start, because a chat is working, is tried again soon.
+    func nextCheck(after now: Date, calendar: Calendar = .current) -> Date? {
+        if tasks.contains(where: { $0.isDue(now, calendar: calendar) }) { return now.addingTimeInterval(30) }
+        return tasks.compactMap { $0.nextRun(after: now, calendar: calendar) }.min()
+    }
+
+    /// Sleeps until the next task, instead of waking up to look.
+    private func plan() {
+        timer?.cancel()
+        timer = nil
+        let now = clock()
+        guard store != nil, let next = nextCheck(after: now) else { return }
+        timer = Task { [weak self] in
+            // This clock also counts while the Mac sleeps.
+            try? await Task.sleep(for: .seconds(next.timeIntervalSince(now)), tolerance: .seconds(2), clock: .continuous)
+            guard !Task.isCancelled, let self, let store = self.store else { return }
+            self.runDue(store, now: self.clock())
+            self.plan()
         }
     }
 

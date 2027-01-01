@@ -79,7 +79,7 @@ final class ResponseBlocksTests: XCTestCase {
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             let views: [(String, AnyView)] = [
                 ("answer", AnyView(MarkdownBlockView(text: text).environment(\.sendFollowUp, { _ in }))),
-                ("settings", AnyView(CloudSettingsCard())),
+                ("settings", AnyView(CloudSettingsCard(consent: CloudConsent()))),
                 ("firstboot", AnyView(firstBoot(step: 0))),
                 ("firstboot-models", AnyView(firstBoot(step: 1)))
             ]

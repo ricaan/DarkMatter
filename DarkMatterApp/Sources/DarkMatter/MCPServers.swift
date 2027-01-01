@@ -211,6 +211,7 @@ private final class MCPConnection: @unchecked Sendable {
         env.merge(secrets) { $1 }
         proc.environment = env
         proc.currentDirectoryURL = workspace
+        proc.qualityOfService = .userInitiated
         let input = Pipe(), output = Pipe()
         proc.standardInput = input
         proc.standardOutput = output

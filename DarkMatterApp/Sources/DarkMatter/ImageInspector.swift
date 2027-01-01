@@ -24,10 +24,24 @@ enum ImageInspector {
         supportedExtensions.contains(url.pathExtension.lowercased())
     }
 
+    /// The picture as it is seen. Phones save vertical photos lying down, with a note on how to turn them.
+    private nonisolated static func upright(_ src: CGImageSource) -> CGImage? {
+        let info = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+        guard let turn = info?[kCGImagePropertyOrientation] as? Int, turn != 1,
+              let width = info?[kCGImagePropertyPixelWidth] as? Int, let height = info?[kCGImagePropertyPixelHeight] as? Int else {
+            return CGImageSourceCreateImageAtIndex(src, 0, nil)
+        }
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(width, height)
+        ] as CFDictionary)
+    }
+
     /// Fast thumbnail + resized JPEG encoding without invoking ANE/Vision OCR (typically <25ms).
     nonisolated static func encodeOnly(url: URL, maxEdge: CGFloat = 896) -> (width: Int, height: Int, format: String, jpegDataURL: String?, thumbnailData: Data?)? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let cgImage = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+              let cgImage = upright(src) else {
             return nil
         }
         let width = cgImage.width
@@ -45,7 +59,7 @@ enum ImageInspector {
     /// (especially under macOS Low Power Mode); `.accurate` is reserved for explicit tool calls.
     nonisolated static func inspect(url: URL, maxEdge: CGFloat = 896, accurateOCR: Bool = false) -> ImageInspectionResult? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let cgImage = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+              let cgImage = upright(src) else {
             return nil
         }
 

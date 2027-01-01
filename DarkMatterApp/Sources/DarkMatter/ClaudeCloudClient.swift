@@ -134,13 +134,19 @@ enum ClaudeCloudClient {
 
 /// One secret in the real macOS Keychain. The value is cached so macOS asks for access at most once per launch.
 final class SecureKeyStore: @unchecked Sendable {
-    static let claude = SecureKeyStore(account: "claude_api_key")
+    // Tests never touch the user's own keys.
+    static let claude = SecureKeyStore(account: "claude_api_key", inMemory: AgentStore.isRunningTests)
+    static let gemini = SecureKeyStore(account: "gemini_api_key", inMemory: AgentStore.isRunningTests)
 
     private let account: String
+    private let inMemory: Bool
     private let lock = NSLock()
     private var cached: String?
 
-    init(account: String) { self.account = account }
+    init(account: String, inMemory: Bool = false) {
+        self.account = account
+        self.inMemory = inMemory
+    }
 
     private var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
@@ -150,6 +156,7 @@ final class SecureKeyStore: @unchecked Sendable {
 
     /// Looks up attributes only, which never triggers an access prompt.
     var hasKey: Bool {
+        if inMemory { return load() != nil }
         var q = query
         q[kSecReturnAttributes as String] = true
         return SecItemCopyMatching(q as CFDictionary, nil) == errSecSuccess
@@ -158,6 +165,7 @@ final class SecureKeyStore: @unchecked Sendable {
     func load() -> String? {
         lock.lock()
         defer { lock.unlock() }
+        if inMemory { return cached }
         if let cached { return cached }
         var q = query
         q[kSecReturnData as String] = true
@@ -173,6 +181,7 @@ final class SecureKeyStore: @unchecked Sendable {
         guard !value.isEmpty else { return false }
         lock.lock()
         defer { lock.unlock() }
+        if inMemory { cached = value; return true }
         let data = [kSecValueData as String: Data(value.utf8)]
         var status = SecItemUpdate(query as CFDictionary, data as CFDictionary)
         if status == errSecItemNotFound {
@@ -185,6 +194,7 @@ final class SecureKeyStore: @unchecked Sendable {
     func delete() -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        if inMemory { cached = nil; return true }
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { return false }
         cached = nil

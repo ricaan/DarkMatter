@@ -238,56 +238,35 @@ extension Color {
     }
 }
 
-/// Vector exacto del logo Gravitational D de DarkMatter.
-struct GravitationalDShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let sx = rect.width / 256.0
-        let sy = rect.height / 256.0
-        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy)
-        }
-
-        var path = Path()
-        path.move(to: pt(48, 66))
-        path.addQuadCurve(to: pt(68, 46), control: pt(48, 46))
-        path.addLine(to: pt(126, 46))
-        path.addArc(
-            center: pt(126, 128),
-            radius: 82 * min(sx, sy),
-            startAngle: .degrees(-90),
-            endAngle: .degrees(90),
-            clockwise: false
-        )
-        path.addLine(to: pt(68, 210))
-        path.addQuadCurve(to: pt(48, 190), control: pt(48, 210))
-        path.closeSubpath()
-
-        let voidRect = CGRect(
-            x: rect.minX + (140 - 48) * sx,
-            y: rect.minY + (128 - 48) * sy,
-            width: 96 * sx,
-            height: 96 * sy
-        )
-        path.addEllipse(in: voidRect)
-        return path
-    }
-}
-
+/// El ícono de la app (`assets/DarkMatter.icon`) dibujado en la interfaz: mismas medidas y los mismos
+/// colores en modo claro y oscuro.
 struct DarkMatterLogoBadge: View {
     var size: CGFloat = 26
+    @Environment(\.colorScheme) private var scheme
+
+    private static let ink = Color(hex: 0x14171A)
 
     var body: some View {
+        let dark = scheme == .dark
+        let tile = RoundedRectangle(cornerRadius: size * 0.226, style: .continuous)
         ZStack {
-            RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                .fill(Color(hex: 0x09090C))
-                .overlay(
-                    RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                        .strokeBorder(DMTheme.brandGradient.opacity(0.55), lineWidth: 1)
-                )
-            GravitationalDShape()
-                .fill(DMTheme.brandGradient, style: FillStyle(eoFill: true))
-                .frame(width: size, height: size)
+            tile.fill(dark ? AnyShapeStyle(Self.ink)
+                           : AnyShapeStyle(LinearGradient(colors: [.white, Color(hex: 0xEDEDEB)], startPoint: .top, endPoint: .bottom)))
+            disc(dark ? .white : Color(hex: 0xFFCDBD), x: 512, y: 512, radius: 288)
+            disc(Self.ink, x: 476, y: 548, radius: 206)
+            disc(Color(hex: 0xE85D3F), x: 670, y: 354, radius: 52)
+            tile.strokeBorder(dark ? Color.white.opacity(0.14) : Color.black.opacity(0.1), lineWidth: 1)
         }
         .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+
+    /// Posición y radio en el lienzo del ícono, cuyo cuadro mide 824 y tiene el centro en 512.
+    private func disc(_ color: Color, x: CGFloat, y: CGFloat, radius: CGFloat) -> some View {
+        let unit = size / 824
+        return Circle()
+            .fill(color)
+            .frame(width: radius * 2 * unit, height: radius * 2 * unit)
+            .offset(x: (x - 512) * unit, y: (y - 512) * unit)
     }
 }

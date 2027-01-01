@@ -261,8 +261,9 @@ enum ToolEngine {
             spec("delegate", "Give a helper a read-only investigation that needs many files or pages. It starts without this chat's context and returns only a summary.", [
                 "task": ["type": "string", "description": "Complete instructions: what to find, where, and what to report."]
             ], required: ["task"]),
-            spec("generate_image", "Generate a local/cloud raster PNG/JPG on demand (0 MB idle). Call ONLY when user asks to create/draw a photo or raster image (prefer SVG for logos).", [
-                "prompt": ["type": "string"],
+            spec("generate_image", "Generate a local/cloud raster PNG/JPG on demand (0 MB idle). Call ONLY when user asks to create/draw a photo or raster image (prefer SVG for logos). With edit=true it changes a photo the user attached or a picture created here.", [
+                "prompt": ["type": "string", "description": "What to draw. With edit=true, only what to change."],
+                "edit": ["type": "boolean", "description": "True to change the last picture of this chat. It is found for you, and the original file is kept."],
                 "path": ["type": "string"],
                 "width": ["type": "integer", "description": "Leave out: the user's setting applies. Only when the user asks for a size."],
                 "height": ["type": "integer", "description": "Leave out: the user's setting applies. Only when the user asks for a size."],
@@ -793,6 +794,7 @@ enum ToolEngine {
         return await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 let proc = Process()
+                proc.qualityOfService = .userInitiated
                 let realWS = realpath(workspace.path, nil).map { ptr -> String in
                     defer { free(ptr) }
                     return String(cString: ptr)
@@ -942,7 +944,7 @@ enum ToolEngine {
         var req = URLRequest(url: url, timeoutInterval: 15)
         req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
         req.setValue(accept, forHTTPHeaderField: "Accept")
-        let (data, resp) = try await URLSession.shared.data(for: req, delegate: SafeRedirect())
+        let (data, resp) = try await PrivateNetwork.web.data(for: req, delegate: SafeRedirect())
         if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
             throw NSError(domain: "HTTP", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
         }
@@ -1232,6 +1234,7 @@ enum ToolEngine {
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 let proc = Process()
+                proc.qualityOfService = .userInitiated
                 proc.executableURL = URL(fileURLWithPath: executable)
                 proc.arguments = args
                 var handle: FileHandle? = nil

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct CloudSettingsCard: View {
+    @ObservedObject var consent: CloudConsent
     @AppStorage(ChatProviderMode.defaultsKey) private var modeRaw = ChatProviderMode.local.rawValue
     @AppStorage(CloudProvider.plannerKey) private var plannerRaw = CloudProvider.gemini.rawValue
     @AppStorage(ClaudeCloudClient.modelKey) private var claudeModel = ClaudeCloudClient.availableModels[0].id
@@ -33,7 +34,7 @@ struct CloudSettingsCard: View {
                 divider
                 CloudKeyRow(
                     provider: "Gemini",
-                    savedText: L10n.t("✓ Saved on this Mac", "✓ Guardada en esta Mac"),
+                    savedText: L10n.t("✓ Saved in Keychain", "✓ Guardada en el Llavero"),
                     hasKey: { GeminiCloudClient.hasAPIKey },
                     save: { GeminiCloudClient.saveAPIKey($0) },
                     remove: { GeminiCloudClient.deleteAPIKey() }
@@ -50,6 +51,8 @@ struct CloudSettingsCard: View {
                     save: { SecureKeyStore.claude.save($0) },
                     remove: { SecureKeyStore.claude.delete() }
                 )
+                divider
+                permissionRow
             }
             .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
@@ -57,6 +60,29 @@ struct CloudSettingsCard: View {
                     .strokeBorder(DMTheme.border.opacity(0.55), lineWidth: 1)
             )
         }
+    }
+
+    /// What was allowed in the notice shown before the first message, and how to take it back.
+    private var permissionRow: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(L10n.t("Permission to send", "Permiso para enviar"))
+                    .font(DMFont.medium(13.5))
+                    .foregroundStyle(DMTheme.textPrimary)
+                Text(consent.allowed.isEmpty
+                     ? L10n.t("DarkMatter asks before the first message to each service.", "DarkMatter pregunta antes del primer mensaje a cada servicio.")
+                     : L10n.t("Allowed: \(consent.allowedText)", "Permitido: \(consent.allowedText)"))
+                    .font(DMFont.regular(12.5))
+                    .foregroundStyle(DMTheme.textSecondary)
+            }
+            Spacer()
+            if !consent.allowed.isEmpty {
+                Button(L10n.t("Withdraw", "Retirar")) { consent.withdraw() }
+                    .help(L10n.t("DarkMatter asks again before sending anything", "DarkMatter vuelve a preguntar antes de enviar algo"))
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 62)
     }
 
     private var divider: some View {

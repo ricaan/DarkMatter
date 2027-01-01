@@ -175,7 +175,7 @@ struct SkillsSettingsView: View {
         panel.allowedContentTypes = [.zip, .folder] + (UTType(filenameExtension: "skill").map { [$0] } ?? [])
         panel.prompt = L10n.t("Install", "Instalar")
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        attempt { try skills.install(from: url) }
+        Task { do { try await skills.installInBackground(from: url) } catch { problem = error.localizedDescription } }
     }
 
     private func attempt(_ work: () throws -> Void) {

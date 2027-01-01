@@ -335,30 +335,10 @@ struct ConnectedApprovalCard: View {
     let resolve: (ApprovalDecision) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.shield.fill")
-                Text(L10n.t("\(call.serverName) wants to run: \(call.toolTitle)", "\(call.serverName) quiere usar: \(call.toolTitle)")).font(DMFont.demi(12.5))
-            }
-            .foregroundStyle(DMTheme.accentOrangeLight)
-            Text(explanation).font(DMFont.regular(12)).foregroundStyle(DMTheme.textSecondary)
-            if !call.argumentsText.isEmpty {
-                ScrollView {
-                    Text(call.argumentsText)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(DMTheme.textSecondary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                }
-                .frame(height: min(160, 18 + 14 * CGFloat(call.argumentsText.reduce(1) { $1 == "\n" ? $0 + 1 : $0 } + call.argumentsText.count / 95)))
-                .background(DMTheme.canvas, in: RoundedRectangle(cornerRadius: 6))
-            }
-            ApprovalButtons(always: (L10n.t("Always allow this action", "Permitir siempre esta acción"), .allowAlways), canUndo: false, resolve: resolve)
+        ApprovalCard(icon: "powerplug", title: L10n.t("\(call.serverName) wants to run: \(call.toolTitle)", "\(call.serverName) quiere usar: \(call.toolTitle)"),
+                     note: explanation, always: (L10n.t("Always allow this action", "Permitir siempre esta acción"), .allowAlways), canUndo: false, resolve: resolve) {
+            if !call.argumentsText.isEmpty { ApprovalCode(text: call.argumentsText) }
         }
-        .padding(12)
-        .background(DMTheme.accentOrange.opacity(0.08), in: RoundedRectangle(cornerRadius: 11))
-        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(DMTheme.accentOrange.opacity(0.35)))
     }
 
     private var explanation: String {

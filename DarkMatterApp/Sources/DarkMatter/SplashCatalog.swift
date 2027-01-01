@@ -173,11 +173,13 @@ enum SplashCatalog {
         onLog: @escaping @Sendable (String) -> Void
     ) async -> (ok: Bool, message: String) {
         await withCheckedContinuation { cont in
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .utility).async {
                 let proc = Process()
                 proc.executableURL = executable
                 proc.arguments = arguments
                 proc.environment = environment
+                // A program does not take the priority of the queue that opens it.
+                proc.qualityOfService = .utility
                 let outPipe = Pipe(), errPipe = Pipe()
                 proc.standardOutput = outPipe
                 proc.standardError = errPipe

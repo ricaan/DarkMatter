@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 
 /// Animations that run while a model works. They are handed to Core Animation once and the system plays them, so the
 /// app does no work per frame: a `TimelineView` redrawing 12 times a second kept a whole CPU core busy.
@@ -7,10 +8,21 @@ class SystemAnimationView: NSView {
     var reduceMotion = false {
         didSet { if reduceMotion != oldValue { restart() } }
     }
+    /// Decoration stays still while the Mac saves battery or is hot. What shows progress keeps moving.
+    var isDecoration: Bool { false }
+    private var savesEnergy = false {
+        didSet { if savesEnergy != oldValue { restart() } }
+    }
+    private var energyWatch: AnyCancellable?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
+        guard isDecoration else { return }
+        savesEnergy = EnergyMonitor.shared.conditions.shouldSave
+        energyWatch = EnergyMonitor.shared.$conditions.sink { [weak self] new in
+            MainActor.assumeIsolated { self?.savesEnergy = new.shouldSave }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -36,7 +48,7 @@ class SystemAnimationView: NSView {
     func restart() {
         stop()
         applyColors()
-        if window != nil, !reduceMotion { start() }
+        if window != nil, !reduceMotion, !savesEnergy { start() }
     }
 
     private func applyColors() {
@@ -200,18 +212,46 @@ final class DotWaveView: SystemAnimationView {
 
 // MARK: - Light under the message box
 
-/// A soft light under the bottom edge that moves slowly while the user writes. Still with "Reduce motion".
+/// What the light under the message box tells.
+enum UnderglowMood {
+    /// Nothing is running: faint and still.
+    case resting
+    /// The model thinks or uses a tool: it breathes and moves.
+    case thinking
+    /// The answer is being written: even, with a slow movement.
+    case answering
+
+    var level: Float {
+        switch self {
+        case .resting: return 0.38
+        case .thinking: return 0.45
+        case .answering: return 0.55
+        }
+    }
+
+    /// How fast the two lights move.
+    var speed: Float {
+        switch self {
+        case .resting: return 0
+        case .thinking: return 2.5
+        case .answering: return 1
+        }
+    }
+}
+
+/// A soft light behind the whole message box that follows the model. Still with "Reduce motion", in Low Power Mode and when the Mac is hot; then only its strength changes.
 struct Underglow: ViewModifier {
     let isOn: Bool
+    var mood = UnderglowMood.resting
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        content.background(alignment: .bottom) {
+        content.background {
             ZStack {
-                if isOn { UnderglowLight(reduceMotion: reduceMotion).transition(.opacity) }
+                if isOn { UnderglowLight(mood: mood, reduceMotion: reduceMotion).transition(.opacity) }
             }
-            .frame(height: UnderglowView.height)
-            .offset(y: UnderglowView.height / 2 - UnderglowView.rise)
+            .padding(.horizontal, -UnderglowView.sides)
+            .padding(.vertical, -UnderglowView.aboveAndBelow)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: isOn)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -220,37 +260,110 @@ struct Underglow: ViewModifier {
 }
 
 private struct UnderglowLight: NSViewRepresentable {
+    let mood: UnderglowMood
     let reduceMotion: Bool
     func makeNSView(context: Context) -> UnderglowView { UnderglowView() }
-    func updateNSView(_ view: UnderglowView, context: Context) { view.reduceMotion = reduceMotion }
+    func updateNSView(_ view: UnderglowView, context: Context) {
+        view.reduceMotion = reduceMotion
+        view.mood = mood
+    }
 }
 
-/// Two soft ellipses. They fade out by themselves, so nothing is blurred while they move.
+/// A still halo with the shape of the message box, and two soft ellipses that move over it. They fade out by themselves, so nothing is blurred while they move.
 final class UnderglowView: SystemAnimationView {
-    static let height: CGFloat = 84
-    /// How far its center is above the bottom edge, so the light is also seen through the message box.
-    static let rise: CGFloat = 5
+    /// How far the light goes past the message box. On the sides, no more than the margin the box always has.
+    static let sides: CGFloat = 28
+    static let aboveAndBelow: CGFloat = 60
+    override var isDecoration: Bool { true }
+    var mood = UnderglowMood.resting {
+        didSet { if mood != oldValue { follow() } }
+    }
+    private var moves = false
+    /// Holds everything; its opacity is the strength of the light.
+    private let glow = CALayer()
+    /// Holds the two lights; its speed is theirs, so they slow down or stop where they are, without a jump.
+    private let drift = CALayer()
+    private let halo = CALayer()
+    private static let haloReach: CGFloat = 44
+    private static let haloScale: CGFloat = 2
+
+    /// A blurred rounded rectangle, a little larger than its corners and its blur.
+    private static func haloImage(_ color: CGColor) -> CGImage? {
+        let side = (haloReach + 30) * 2 * haloScale
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: Int(side), height: Int(side), bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        // The shape is drawn outside the picture and only its shadow falls inside.
+        context.setShadow(offset: CGSize(width: side * 2, height: 0), blur: haloReach * haloScale, color: color)
+        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        let box = CGRect(x: -side * 2, y: 0, width: side, height: side).insetBy(dx: haloReach * haloScale, dy: haloReach * haloScale)
+        context.addPath(CGPath(roundedRect: box, cornerWidth: 18 * haloScale, cornerHeight: 18 * haloScale, transform: nil))
+        context.fillPath()
+        return context.makeImage()
+    }
+
     private let lights = [CAGradientLayer(), CAGradientLayer()]
 
     init() {
         super.init(frame: .zero)
+        // Only its middle stretches, so the blur is drawn once whatever the size of the box.
+        halo.contentsCenter = CGRect(x: 0.49, y: 0.49, width: 0.02, height: 0.02)
+        halo.contentsScale = Self.haloScale
+        glow.opacity = mood.level
+        drift.speed = mood.speed
+        layer?.addSublayer(glow)
+        glow.addSublayer(halo)
+        glow.addSublayer(drift)
         for light in lights {
             light.type = .radial
             light.startPoint = CGPoint(x: 0.5, y: 0.5)
             light.endPoint = CGPoint(x: 1, y: 1)
             light.locations = [0, 0.25, 0.5, 0.75, 1]
-            layer?.addSublayer(light)
+            drift.addSublayer(light)
         }
+    }
+
+    /// Where nothing may move, a stronger light says that the model is thinking.
+    var strength: Float { mood == .thinking && !moves ? 0.7 : mood.level }
+
+    /// Goes from the light on screen to the one of the new mood.
+    private func follow() {
+        let shown = glow.presentation()?.opacity ?? glow.opacity
+        glow.removeAnimation(forKey: "breath")
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glow.opacity = strength
+        let time = drift.convertTime(CACurrentMediaTime(), from: nil)
+        drift.beginTime = CACurrentMediaTime()
+        drift.timeOffset = time
+        drift.speed = mood.speed
+        CATransaction.commit()
+        if window != nil {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = shown
+            fade.duration = 0.7
+            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            glow.add(fade, forKey: "fade")
+        }
+        breathe(after: 0.7)
+    }
+
+    private func breathe(after delay: Double = 0) {
+        guard moves, mood == .thinking else { return }
+        add(to: glow, "opacity", key: "breath", from: CGFloat(mood.level), to: 0.8, seconds: 1.5, after: delay)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     override func layout() {
         super.layout()
-        let size = CGSize(width: bounds.width * 0.72, height: bounds.height)
+        let size = CGSize(width: bounds.width * 0.84, height: bounds.height)
         guard lights[0].bounds.size != size else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        glow.frame = bounds
+        drift.frame = bounds
+        halo.frame = bounds.insetBy(dx: Self.sides - Self.haloReach, dy: Self.aboveAndBelow - Self.haloReach)
         lights[0].frame = CGRect(origin: .zero, size: size)
         lights[1].frame = CGRect(origin: CGPoint(x: bounds.width - size.width, y: 0), size: size)
         CATransaction.commit()
@@ -258,6 +371,8 @@ final class UnderglowView: SystemAnimationView {
     }
 
     override func recolor() {
+        glow.opacity = strength
+        halo.contents = Self.haloImage(NSColor(DMTheme.glow).cgColor)
         for (light, color) in zip(lights, [DMTheme.glow, DMTheme.glowSecond]) {
             let base = NSColor(color).cgColor
             // Fades like a real light, without a visible edge.
@@ -266,14 +381,20 @@ final class UnderglowView: SystemAnimationView {
     }
 
     override func start() {
+        moves = true
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glow.opacity = strength
+        CATransaction.commit()
+        breathe()
         for (i, light) in lights.enumerated() {
             let sign: CGFloat = i == 0 ? 1 : -1
-            add(to: light, "transform.translation.x", from: 0, to: sign * bounds.width * 0.24, seconds: 9)
+            add(to: light, "transform.translation.x", from: 0, to: sign * bounds.width * 0.14, seconds: 9)
             add(to: light, "opacity", from: i == 0 ? 1 : 0.55, to: i == 0 ? 0.55 : 1, seconds: 7)
         }
     }
 
-    private func add(to light: CALayer, _ path: String, from: CGFloat, to: CGFloat, seconds: Double) {
+    private func add(to light: CALayer, _ path: String, key: String? = nil, from: CGFloat, to: CGFloat, seconds: Double, after delay: Double = 0) {
         let move = CABasicAnimation(keyPath: path)
         move.fromValue = from
         move.toValue = to
@@ -283,8 +404,13 @@ final class UnderglowView: SystemAnimationView {
         move.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         move.isRemovedOnCompletion = false
         move.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 24)
-        light.add(move, forKey: path)
+        if delay > 0 { move.beginTime = light.convertTime(CACurrentMediaTime(), from: nil) + delay }
+        light.add(move, forKey: key ?? path)
     }
 
-    override func stop() { lights.forEach { $0.removeAllAnimations() } }
+    override func stop() {
+        moves = false
+        glow.removeAllAnimations()
+        lights.forEach { $0.removeAllAnimations() }
+    }
 }

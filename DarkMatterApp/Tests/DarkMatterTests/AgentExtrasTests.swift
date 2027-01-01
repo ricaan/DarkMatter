@@ -87,8 +87,8 @@ final class AgentExtrasTests: XCTestCase {
         store.newChat()
         store.sendPrompt("Hola")
         try await help.wait("second chat") { engine.requests.count == 3 && !store.isRunning }
-        XCTAssertTrue((engine.requests[2].first?["content"] as? String ?? "").contains("Usa tabuladores."))
-        XCTAssertFalse(store.memory.prompt(for: URL(fileURLWithPath: "/otro")).contains("tabuladores"))
+        XCTAssertTrue((engine.requests[2][1]["content"] as? String ?? "").contains("Usa tabuladores."))
+        XCTAssertFalse(store.memory.note(for: URL(fileURLWithPath: "/otro")).contains("tabuladores"))
 
         let m = store.memory
         XCTAssertTrue(m.remember(["about": "project", "fact": "Usa espacios.", "replaces": "Usa tabuladores."], project: ws).ok)

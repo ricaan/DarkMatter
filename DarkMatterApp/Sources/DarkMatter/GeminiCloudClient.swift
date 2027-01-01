@@ -42,12 +42,18 @@ enum GeminiCloudClient {
         "gemini-2.5-pro"
     ]
 
-    private static let defaultsKey = "dm_gemini_api_key_local"
+    /// Until 3.5.1 the key was kept here, readable by any program of the user.
+    static let oldDefaultsKey = "dm_gemini_api_key_local"
+
+    /// Moves an old key to the Keychain. The readable copy goes only once the key is safe there.
+    static func moveOldKey(from defaults: UserDefaults = .standard, to store: SecureKeyStore = .gemini) {
+        guard let old = defaults.string(forKey: oldDefaultsKey) else { return }
+        let key = old.trimmingCharacters(in: .whitespacesAndNewlines)
+        if key.isEmpty || store.hasKey || store.save(key) { defaults.removeObject(forKey: oldDefaultsKey) }
+    }
 
     static var apiKey: String? {
-        if let stored = UserDefaults.standard.string(forKey: defaultsKey), !stored.isEmpty {
-            return stored
-        }
+        if let stored = SecureKeyStore.gemini.load() { return stored }
         if let env = ProcessInfo.processInfo.environment["GEMINI_API_KEY"], !env.isEmpty {
             return env
         }
@@ -55,23 +61,14 @@ enum GeminiCloudClient {
     }
 
     static var hasAPIKey: Bool {
-        if let key = apiKey, !key.isEmpty { return true }
-        return false
+        SecureKeyStore.gemini.hasKey || ProcessInfo.processInfo.environment["GEMINI_API_KEY"]?.isEmpty == false
     }
 
     @discardableResult
-    static func saveAPIKey(_ key: String) -> Bool {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        UserDefaults.standard.set(trimmed, forKey: defaultsKey)
-        return !trimmed.isEmpty
-    }
+    static func saveAPIKey(_ key: String) -> Bool { SecureKeyStore.gemini.save(key) }
 
     @discardableResult
-    static func deleteAPIKey() -> Bool {
-        let existed = UserDefaults.standard.string(forKey: defaultsKey) != nil
-        UserDefaults.standard.removeObject(forKey: defaultsKey)
-        return existed
-    }
+    static func deleteAPIKey() -> Bool { SecureKeyStore.gemini.delete() }
 
     static var selectedModel: String {
         get {
@@ -106,7 +103,7 @@ enum GeminiCloudClient {
 
         let targetModel = (model?.isEmpty == false) ? model! : selectedModel
         guard let url = URL(
-            string: "https://generativelanguage.googleapis.com/v1beta/models/\(targetModel):generateContent?key=\(key)"
+            string: "https://generativelanguage.googleapis.com/v1beta/models/\(targetModel):generateContent"
         ) else {
             throw NSError(
                 domain: "GeminiCloudClient",
@@ -136,6 +133,7 @@ enum GeminiCloudClient {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
         request.timeoutInterval = 90
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 

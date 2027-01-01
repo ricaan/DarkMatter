@@ -23,6 +23,7 @@ struct ImageGenSettingsView: View {
     @State private var geminiKeyDraft: String = ""
     @State private var customKeyDraft: String = ""
     @State private var hfTokenDraft: String = ""
+    @State private var confirmInstall = false
     @State private var savedFlags: [String: Bool] = [:]
 
     var body: some View {
@@ -36,14 +37,11 @@ struct ImageGenSettingsView: View {
                     "0 MB en reposo. El esquema de la tool solo se carga cuando pides generar o dibujar una foto o imagen."
                 )
             ) {
-                HStack(spacing: 8) {
-                    TagPill(text: "BETA", color: DMTheme.accentOrange)
-                    Toggle("", isOn: $store.enableImageGen)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .tint(DMTheme.actionBlue)
-                        .onChange(of: store.enableImageGen) { _, _ in store.saveConfig() }
-                }
+                Toggle(L10n.t("On-Demand Image Generation", "Generación de imágenes bajo demanda"), isOn: $store.enableImageGen)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(DMTheme.actionBlue)
+                    .onChange(of: store.enableImageGen) { _, _ in store.saveConfig() }
             }
 
             row(
@@ -79,7 +77,14 @@ struct ImageGenSettingsView: View {
                     if !mfluxInstalled {
                         let installing = downloads.isDownloading("mflux-runtime")
                         Button(installing ? L10n.t("Installing…", "Instalando…") : L10n.t("Install", "Instalar")) {
-                            downloads.startMfluxInstall()
+                            confirmInstall = true
+                        }
+                        .confirmationDialog(L10n.t("Install mflux on this Mac?", "¿Instalar mflux en esta Mac?"), isPresented: $confirmInstall) {
+                            Button(L10n.t("Install", "Instalar")) { downloads.startMfluxInstall() }
+                            Button(L10n.t("Cancel", "Cancelar"), role: .cancel) {}
+                        } message: {
+                            Text(L10n.t("DarkMatter downloads mflux, MLX and Python 3.12 from the internet into its own folder. If uv is missing, it is installed with Homebrew.",
+                                        "DarkMatter descarga mflux, MLX y Python 3.12 de internet en su propia carpeta. Si falta uv, se instala con Homebrew."))
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(DMTheme.actionBlue)
@@ -109,14 +114,20 @@ struct ImageGenSettingsView: View {
                         badge: model.badge
                     ) {
                         HStack(spacing: 6) {
-                            Button(isSelected ? L10n.t("Default", "Activo") : L10n.t("Use", "Usar")) {
-                                store.imageGenConfig.localModel = model
-                                store.imageGenConfig.provider = .local
-                                store.saveConfig()
+                            if isSelected {
+                                Label(L10n.t("Default", "Activo"), systemImage: "checkmark")
+                                    .font(DMFont.medium(12))
+                                    .foregroundStyle(DMTheme.textSecondary)
+                                    .padding(.trailing, 2)
+                            } else {
+                                Button(L10n.t("Use", "Usar")) {
+                                    store.imageGenConfig.localModel = model
+                                    store.imageGenConfig.provider = .local
+                                    store.saveConfig()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
                             }
-                            .buttonStyle(.bordered)
-                            .tint(isSelected ? DMTheme.accentOrange : nil)
-                            .controlSize(.small)
 
                             if downloaded {
                                 Menu {
@@ -195,7 +206,7 @@ struct ImageGenSettingsView: View {
                                 if let p = dlItem.progress {
                                     Text("\(Int((p * 100).rounded()))%")
                                         .font(DMFont.mono(10, weight: .semibold))
-                                        .foregroundStyle(DMTheme.accentOrange)
+                                        .foregroundStyle(DMTheme.textSecondary)
                                 }
                             }
                         }
@@ -380,14 +391,7 @@ struct ImageGenSettingsView: View {
                     Text(title)
                         .font(DMFont.medium(13.5))
                         .foregroundStyle(DMTheme.textPrimary)
-                    if let badge {
-                        Text(badge)
-                            .font(DMFont.demi(10))
-                            .foregroundStyle(DMTheme.accentOrange)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(DMTheme.accentOrange.opacity(0.14), in: Capsule())
-                    }
+                    if let badge { TagPill(text: badge) }
                 }
                 Text(description)
                     .font(DMFont.regular(11.5))

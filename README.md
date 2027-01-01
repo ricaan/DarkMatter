@@ -16,10 +16,13 @@
 - **MCP connections:** GitHub, web services and local programs as tools. Changes ask for your approval.
 - **Made for 16 GB Macs:** "Save memory" limits how much of Qwen4 stays in RAM. On an M4 with 16 GB the engine went from 10.1 GB to 7.6 GB, and from 22–37 to 18–23 tokens per second.
 - **Uses the memory of larger Macs:** from 32 GB, it asks for up to 256K tokens of context when the model leaves room.
-- **Hybrid mode (optional):** Claude or Gemini plans with your own API key and your Mac does the work.
-- **Vision, web search, image generation (beta) and PDF creation.**
+- **Hybrid mode (optional):** Claude or Gemini plans with your own API key and your Mac does the work. DarkMatter says what is sent and asks before the first message.
+- **Create and edit pictures on your Mac (beta):** describe a picture, or attach a photo and write what to change. Edits run locally with FLUX.2 klein and keep the original.
+- **Vision, web search with sources and PDF creation.**
 - **Study tools:** ask about your PDFs, slides and Word documents, and make flashcards with spaced repetition, practice exams, a study plan and essay feedback. Each card keeps the sentence and page it comes from.
 - English and Spanish, light and dark mode.
+
+See every feature with screenshots in the [feature guide (PDF)](https://andersslabs.com/assets/docs/darkmatter-features-en.pdf).
 
 ## Requirements
 
@@ -38,7 +41,9 @@ To check the download, put the `.sha256` file in the same folder and run `shasum
 
 ## Privacy
 
-In local mode your chats and files stay on your Mac. Web search, connections, downloads and the cloud modes use the internet. In hybrid mode, Claude or Gemini receives your message and earlier messages in the chat. The Claude key and connection keys are stored in the macOS Keychain; the Gemini key is stored in the app's preferences.
+DarkMatter has no account, analytics, telemetry or ads. Read the [privacy audit (PDF)](https://andersslabs.com/assets/docs/darkmatter-privacy-audit-en.pdf).
+
+In local mode your chats and files stay on your Mac. Web search, connections, downloads and the cloud modes use the internet. In hybrid mode, Claude or Gemini receives your message and earlier messages in the chat. DarkMatter asks for your permission before the first message to each service. API keys and connection keys are stored in the macOS Keychain.
 
 ## Build from source
 
@@ -46,7 +51,7 @@ In local mode your chats and files stay on your Mac. Web search, connections, do
 cd DarkMatterApp && swift build && swift test
 ```
 
-`./package-app.sh` packages the app with the Splash engine from your installed `Splash.app`.
+`./package-app.sh` packages the app with the Splash engine from your installed `Splash.app` and installs it in `/Applications`, replacing the copy there. `./package-app.sh <folder>` only makes the ZIP.
 
 ## License
 
@@ -59,11 +64,12 @@ Apache License 2.0. DarkMatter uses [Splash](https://github.com/incoai/splash) b
 **DarkMatter es un agente de IA local, gratuito y de código abierto para Mac con Apple Silicon.** Usa modelos como Qwen4 en tu propia Mac, trabaja con los archivos de tu proyecto, ejecuta comandos con tu permiso, busca en la web, crea PDF y se conecta a otras herramientas con MCP.
 
 - **Para estudiar:** tarjetas con repaso espaciado, exámenes de práctica, tutor, plan de estudio y revisión de ensayos a partir de tus PDF, diapositivas y documentos de Word.
-- **Para empezar:** elige Chat para preguntas o Trabajo para tareas con su propio proyecto, y sigue con un clic los proyectos sin terminar.
+- **Para empezar:** elige Chat para preguntas o Trabajo para tareas con su propio proyecto, y en Trabajo sigue con un clic los proyectos sin terminar.
+- **Imágenes (beta):** crea imágenes o edita tus fotos con palabras, en tu Mac.
 - **Para programar:** comprueba su trabajo con tus comandos, usa skills, recuerda datos entre chats y ejecuta tareas programadas.
 
 - **Requisitos:** Mac con Apple Silicon, macOS 15 o posterior y 16 GB de memoria recomendados para Qwen4.
 - **Instalar:** descarga el ZIP de [Releases](https://github.com/ricaan/DarkMatter/releases/latest), descomprímelo y mueve `DarkMatter.app` a Aplicaciones. La primera vez, macOS la bloquea porque no está notarizada: ve a **Ajustes del Sistema → Privacidad y seguridad** y haz clic en **Abrir de todos modos**.
-- **Privacidad:** en modo local, tus chats y archivos se quedan en tu Mac. La búsqueda web, las conexiones, las descargas y los modos en la nube usan internet.
+- **Privacidad:** en modo local, tus chats y archivos se quedan en tu Mac. La búsqueda web, las conexiones, las descargas y los modos en la nube usan internet. Lee la [auditoría de privacidad (PDF)](https://andersslabs.com/assets/docs/darkmatter-auditoria-de-privacidad-es.pdf) y la [guía de funciones (PDF)](https://andersslabs.com/assets/docs/darkmatter-funciones-es.pdf).
 
 Más información en [andersslabs.com](https://andersslabs.com/es/apps/darkmatter/).

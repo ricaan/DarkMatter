@@ -45,6 +45,8 @@ struct DarkMatterApp: App {
     @AppStorage(WindowLayout.sidebarHiddenKey) private var sidebarHidden = false
     @AppStorage(L10n.languageKey) private var languageRaw: String = AppLanguage.system.rawValue
 
+    init() { PrivateNetwork.start() }
+
     var body: some Scene {
         WindowGroup("DarkMatter") {
             ContentView(store: store)

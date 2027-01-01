@@ -6,6 +6,7 @@ import SwiftUI
 struct PerformanceWorkspaceView: View {
     @ObservedObject var store: AgentStore
     @ObservedObject var engine: EngineManager
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
     private var avgTokPerSec: Double {
         guard !store.performanceRuns.isEmpty else { return 0 }
@@ -60,7 +61,7 @@ struct PerformanceWorkspaceView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    if ProcessInfo.processInfo.isLowPowerModeEnabled {
+                    if lowPower {
                         HStack(spacing: 10) {
                             Image(systemName: "battery.25percent")
                                 .font(.system(size: 13, weight: .semibold))
@@ -233,6 +234,9 @@ struct PerformanceWorkspaceView: View {
             }
         }
         .background(DMTheme.canvas)
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: RunLoop.main)) { _ in
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
     }
 }
 

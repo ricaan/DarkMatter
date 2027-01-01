@@ -6,7 +6,7 @@ enum ResponseFormat {
     static let instructions = """
     Answer formats (write labels in the user's language):
     - When reporting results with several areas or checks, use a Markdown table whose last column is the status, with only one of: Aprobado, En evaluación, Pendiente, No aprobado (or Passed, In progress, Pending, Failed).
-    - When a task ends and there are real next steps, finish with one block like this. `( )` = pick one, `[ ]` = pick several, `(x)`/`[x]` = recommended. Never use it for a finished chat with nothing left to do.
+    - When a task ends and there are real next steps, finish with one block like this. `( )` = pick one, `[ ]` = pick several, `(x)`/`[x]` = recommended. Never use it for a finished chat with nothing left to do. Always write the ```options line before it and ``` after it, also later in the chat.
     ```options
     # ¿Cómo seguimos?
     Siguiente paso:
@@ -53,6 +53,66 @@ enum ResponseFormat {
             i += 1
         }
         return Fence(lang: lang, body: body.joined(separator: "\n"), closed: false, nextLine: i)
+    }
+
+    private static func isOption(_ line: String) -> Bool {
+        line.range(of: #"^([-*•]\s+)?(\([ xX]?\)|\[[ xX]?\])\s+(?!=>)\S"#, options: .regularExpression) != nil
+    }
+
+    /// Models often forget the fence. Reads the choices that start at `start`, with their titles, when it is clear
+    /// that they are choices: round marks, or boxes under a question. A plain task list stays a list.
+    static func readLooseOptions(_ lines: [String], at start: Int) -> (body: String, nextLine: Int)? {
+        func line(_ i: Int) -> String { lines[i].trimmingCharacters(in: .whitespaces) }
+        func isHeading(_ t: String) -> Bool { t.range(of: #"^#{1,6}\s+\S"#, options: .regularExpression) != nil }
+        func isTitle(_ t: String) -> Bool {
+            let bare = t.replacingOccurrences(of: "*", with: "")
+            return t.count <= 90 && !t.hasPrefix("- ") && !t.hasPrefix("* ") && (bare.hasSuffix(":") || (bare.hasPrefix("¿") && bare.hasSuffix("?")))
+        }
+        let first = line(start)
+        guard isOption(first) || isHeading(first) || isTitle(first) else { return nil }
+        var body: [String] = [], end = start, options = 0, round = false, asks = false, kept = 0, i = start
+        while i < lines.count {
+            let t = line(i)
+            if isOption(t) {
+                options += 1
+                round = round || t.contains(where: { $0 == "(" }) && t.range(of: #"^([-*•]\s+)?\("#, options: .regularExpression) != nil
+                body.append(t)
+                end = i + 1
+                kept = body.count
+            } else if isHeading(t) {
+                guard options == 0, body.isEmpty else { break }
+                asks = t.hasSuffix("?")
+                body.append(t)
+            } else if isTitle(t) {
+                asks = asks || t.replacingOccurrences(of: "*", with: "").hasSuffix("?")
+                body.append(t.replacingOccurrences(of: "**", with: ""))
+            } else if !t.isEmpty {
+                break
+            }
+            i += 1
+        }
+        guard options >= 2, round || asks else { return nil }
+        return (body.prefix(kept).joined(separator: "\n"), end)
+    }
+
+    /// The same text without the choices written outside a fence.
+    static func removingLooseOptions(_ text: String) -> String {
+        let lines = text.components(separatedBy: "\n")
+        var kept: [String] = [], i = 0, found = false
+        while i < lines.count {
+            if lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                let next = readFence(lines, at: i).nextLine
+                kept += lines[i..<next]
+                i = next
+            } else if let loose = readLooseOptions(lines, at: i) {
+                found = true
+                i = loose.nextLine
+            } else {
+                kept.append(lines[i])
+                i += 1
+            }
+        }
+        return found ? kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines) : text
     }
 }
 
@@ -323,10 +383,14 @@ extension EnvironmentValues {
 }
 
 struct OptionsCardView: View {
+    private let written: OptionsBlock
     @State private var block: OptionsBlock
     @Environment(\.sendFollowUp) private var sendFollowUp
 
-    init(block: OptionsBlock) { _block = State(initialValue: block) }
+    init(block: OptionsBlock) {
+        written = block
+        _block = State(initialValue: block)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -370,6 +434,8 @@ struct OptionsCardView: View {
             .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
         }
+        // The same card stays on screen while the answer grows or another one takes its place.
+        .onChange(of: written) { _, new in block = new }
     }
 
     private func row(_ g: Int, _ i: Int) -> some View {

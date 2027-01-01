@@ -140,6 +140,11 @@ final class AgentStore: ObservableObject {
     let splashUpdater = SplashUpdateManager()
     let skillManager = SkillManager()
     let memoryWatch = MemoryWatch()
+    let cloudConsent = CloudConsent()
+    /// Tests create pictures without the image model.
+    var imageMaker: ((_ arguments: [String: Any], _ workspace: URL) async -> ToolExecutionResult)?
+    /// A message that was written but not sent, to go back to the message box.
+    @Published var returnedDraft: String?
     let mcp = MCPManager()
     let downloads = DownloadManager()
     @Published var requestedSettingsCategory: String? = nil
@@ -184,6 +189,7 @@ final class AgentStore: ObservableObject {
         }
         try? FileManager.default.createDirectory(at: Self.convsDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: Self.classesRootDir, withIntermediateDirectories: true)
+        if !Self.isRunningTests { GeminiCloudClient.moveOldKey() }
         loadConfig()
         let savedKind = Self.isRunningTests ? nil : UserDefaults.standard.string(forKey: StartKind.key).flatMap(StartKind.init)
         startKind = savedKind ?? (isGeneralFolder ? .chat : .work)
@@ -195,6 +201,7 @@ final class AgentStore: ObservableObject {
         scanWorkspaceDocuments()
         refreshConversations()
         if selectedModel.isEmpty {
+            engine.loadSharedModelsNow()
             let preferred = Self.preferredDefaultModel(shared: engine.sharedModels, live: engine.liveModels)
             if !preferred.isEmpty {
                 selectedModel = preferred
@@ -203,7 +210,10 @@ final class AgentStore: ObservableObject {
         if splashUpdater.autoCheck {
             Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
+                let atLaunch = await QuietMoment.wait()
                 await self?.splashUpdater.checkForUpdates(silent: true) {
+                    // Installing stops the engine. Later than launch there may be a chat using it, so only the notice is shown.
+                    guard atLaunch else { return }
                     Task { @MainActor in
                         await self?.splashUpdater.installLatestUpdate {
                             self?.engine.stopEngine()
@@ -1096,13 +1106,15 @@ final class AgentStore: ObservableObject {
     }
 
     private var deletedConvIds: Set<String> = []
+    private let chatWriter = ConversationWriter()
 
     /// Writes a conversation snapshot atomically under its explicit ID so switching chats
     /// during generation can never overwrite another conversation or lose messages.
-    func saveConversationSnapshot(id: String, title: String, workspacePath: String, messages: [SavedMessage], bumpDate: Bool = true) {
+    func saveConversationSnapshot(id: String, title: String, workspacePath: String, messages: [SavedMessage], bumpDate: Bool = true, inBackground: Bool = false) {
         guard !messages.isEmpty, !deletedConvIds.contains(id) else { return }
         let fileURL = Self.convsDir.appendingPathComponent("\(id).json")
         var effectiveDate = Date()
+        if !bumpDate { chatWriter.flush() }
         if !bumpDate,
            let existingData = try? Data(contentsOf: fileURL),
            let existingRec = try? {
@@ -1122,14 +1134,13 @@ final class AgentStore: ObservableObject {
             paused: coordinator.session(for: id)?.paused,
             tutor: coordinator.session(for: id)?.tutor == true ? true : nil
         )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted]
-        encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(rec) {
-            try? data.write(to: Self.convsDir.appendingPathComponent("\(id).json"), options: .atomic)
+        let job = ConversationWriter.Job(record: rec, file: fileURL, transcript: transcriptURL(rec))
+        if inBackground {
+            chatWriter.later(job) { [weak self] in Task { @MainActor in self?.refreshConversations() } }
+        } else {
+            chatWriter.now(job)
+            refreshConversations()
         }
-        exportTranscript(rec)
-        refreshConversations()
     }
 
     private func commitActiveViewToCoordinator() {
@@ -1214,7 +1225,8 @@ final class AgentStore: ObservableObject {
         return previous + "\n\n" + text
     }
 
-    private func parseMessages(from saved: [SavedMessage]) -> [UIMessage] {
+    private func parseMessages(from saved: [SavedMessage], workspace: URL) -> [UIMessage] {
+        let results = Dictionary(saved.compactMap { m in m.tool_call_id.map { ($0, m) } }, uniquingKeysWith: { $1 })
         var grouped: [UIMessage] = []
         var activeAssistant: UIMessage? = nil
         for m in saved {
@@ -1227,7 +1239,9 @@ final class AgentStore: ObservableObject {
                 grouped.append(UIMessage(role: .user, text: m.content ?? "", timestamp: m.timestamp))
             case "assistant":
                 let tcs = (m.tool_calls ?? []).map {
-                    ToolCallItem(id: $0.id, name: $0.function.name, argumentsJSON: $0.function.arguments, ok: true, summary: "Done")
+                    var item = ToolCallItem(id: $0.id, name: $0.function.name, argumentsJSON: $0.function.arguments, ok: true, summary: "Done")
+                    item.imagePath = Self.picture($0, result: results[$0.id], workspace: workspace)
+                    return item
                 }
                 if var cur = activeAssistant {
                     if let rc = m.reasoning_content, !rc.isEmpty {
@@ -1276,6 +1290,7 @@ final class AgentStore: ObservableObject {
             return
         }
 
+        chatWriter.flush()
         let url = Self.convsDir.appendingPathComponent("\(id).json")
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -1289,7 +1304,7 @@ final class AgentStore: ObservableObject {
         let tempBefore: URL? = (recWorkspace.resolvingSymlinksInPath().path != baseWorkspace.resolvingSymlinksInPath().path)
             ? baseWorkspace
             : nil
-        var grouped = earlierMessages(before: rec) + parseMessages(from: rec.messages)
+        var grouped = earlierMessages(before: rec) + parseMessages(from: rec.messages, workspace: recWorkspace)
         if rec.paused != nil, let last = grouped.indices.last {
             // Tools that wait for the task to continue have not run yet.
             let waiting = Set(TaskPause.unansweredCalls(in: rec.messages).map(\.id))
@@ -1339,6 +1354,7 @@ final class AgentStore: ObservableObject {
 
     private func deleteConversationPart(_ id: String) {
         deletedConvIds.insert(id)
+        chatWriter.discard(id)
         let wasActiveSlot = coordinator.isActiveSlot(id)
         coordinator.removeSession(id)
         if wasActiveSlot {
@@ -1472,6 +1488,7 @@ final class AgentStore: ObservableObject {
         guard !didShutDown else { return }
         didShutDown = true
         coordinator.cancelAll()
+        chatWriter.flush()
         ActiveSubprocessRegistry.terminateAll()
         engine.shutdownSync()
     }
@@ -1916,7 +1933,8 @@ final class AgentStore: ObservableObject {
     private func sendHybridPrompt(_ text: String) {
         let provider = CloudProvider.hybridPlanner
         // The cloud route only answers with text, so images go straight to the local agent.
-        guard provider.hasKey, !(enableImageGen && Self.promptRequestsImageGen(text)) else {
+        let editsPicture = DirectImage.mentionsEdit(text) && currentConvId.map { lastPicture(in: $0, workspace: workspaceURL) != nil } == true
+        guard provider.hasKey, !(enableImageGen && (Self.promptRequestsImageGen(text) || editsPicture)) else {
             print("[HybridDebug] sendHybridPrompt: local")
             sendPromptWithForceLocal(text)
             return
@@ -2217,9 +2235,28 @@ final class AgentStore: ObservableObject {
         }
     }
 
+    /// The service that would receive this message, if any. Files and paused tasks belong to the local agent.
+    private func cloudDestination(_ text: String) -> (CloudProvider, CloudConsent.Content)? {
+        guard attachedFiles.isEmpty, coordinator.session(for: currentConvId ?? "")?.paused == nil else { return nil }
+        switch ChatProviderMode.current {
+        case .local: return nil
+        case .geminiDirect: return CloudProvider.gemini.hasKey ? (.gemini, .chat) : nil
+        case .claudeDirect: return CloudProvider.claude.hasKey ? (.claude, .chat) : nil
+        case .hybrid:
+            let planner = CloudProvider.hybridPlanner
+            return planner.hasKey && !(enableImageGen && Self.promptRequestsImageGen(text)) ? (planner, .hybridChat) : nil
+        }
+    }
+
     func sendPrompt(_ rawText: String) {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachedFiles.isEmpty else { return }
+        if let (provider, content) = cloudDestination(text), !cloudConsent.isAllowed(provider.name, content) {
+            cloudConsent.request(provider.name, content) { [weak self] yes in
+                if yes { self?.sendPrompt(rawText) } else { self?.returnedDraft = rawText }
+            }
+            return
+        }
         if !isResumingHandoff {
             handoffState.resetForNewTask()
             stallCountForCurrentTask = 0
@@ -2348,31 +2385,12 @@ final class AgentStore: ObservableObject {
         }
     }
 
-    private func systemPrompt(
-        workspaceOverride: URL? = nil,
-        activeClassOverride: ClassFolder? = nil,
-        activeSubfolderOverride: String? = nil,
-        mode: PermissionMode,
-        tutor: Bool = false
-    ) -> String {
-        let permissionMode = mode
-        let effectiveWorkspace = workspaceOverride ?? workspaceURL
-        let effectiveClass = activeClassOverride ?? activeClass
-        let effectiveSub = activeSubfolderOverride ?? activeClassSubfolder
-        var caps: [String] = []
-        if enableFiles {
-            caps.append(permissionMode == .readonly ? "inspect/search workspace files (read-only)" : "create, read, edit, search, and delete workspace files")
-        }
-        if enableShell && permissionMode != .readonly {
-            caps.append("run zsh commands inside the workspace")
-        }
-        if enableWeb {
-            caps.append("search the live internet (web_search) and fetch pages (fetch_url)")
-        }
-        let capText = caps.isEmpty ? "chat only" : caps.joined(separator: "; ")
+    /// What belongs to one project or class. It goes after the system prompt and the tools, which are the same in every
+    /// chat: that way the engine reuses them and a new chat does not read some 2,700 tokens again (about 9 s on an M4).
+    private func projectContext(workspace: URL, activeClass cls: ClassFolder?, subfolder: String, guide: String) -> String {
         var classBlock = ""
-        if let cls = effectiveClass {
-            let scopedSub = effectiveSub.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if let cls {
+            let scopedSub = subfolder.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let relevantMaterials: [ClassMaterial]
             if scopedSub.isEmpty {
                 relevantMaterials = cls.materials
@@ -2388,6 +2406,7 @@ final class AgentStore: ObservableObject {
                 : "Pinned Subfolder Skill: Focus directly on '\(cls.name)/\(scopedSub)' (only pull from other subfolders if explicitly asked)."
             classBlock = """
 
+
             Active Class Context: \(cls.name)\(cls.code.isEmpty ? "" : " (\(cls.code))")
             \(scopeLine)
             Dedicated folder: \(cls.folderPath)
@@ -2396,8 +2415,41 @@ final class AgentStore: ObservableObject {
             When answering questions about this class/folder, ALWAYS call search_class_materials or read_class_material first and cite exact filenames and page/slide numbers.
             """
         }
+        return """
+        [DarkMatter: context of this chat. The user's request comes in the next messages.]
+        Workspace: \(workspace.path)\(classBlock)\(ProjectContext.instructions(in: workspace))\(memory.note(for: workspace))\(guide)
+        """
+    }
 
-        // Keep systemPrompt() byte-stable across turns to preserve Splash KV prefix caching!
+    /// Always in the same order. Swift orders the fields differently each time the app opens, and the engine then took
+    /// the same tools for new ones and read everything again.
+    nonisolated static func requestBody(_ payload: [String: Any]) -> Data? {
+        try? JSONSerialization.data(withJSONObject: payload, options: .sortedKeys)
+    }
+
+    /// Puts that context right after the system prompt. It is added when sending, so shortening a long chat never drops it.
+    nonisolated static func withContext(_ messages: [[String: Any]], _ context: String) -> [[String: Any]] {
+        var all = messages
+        all.insert(["role": "user", "content": context], at: all.first?["role"] as? String == "system" ? 1 : 0)
+        return all
+    }
+
+    private func systemPrompt(mode: PermissionMode, tutor: Bool = false) -> String {
+        let permissionMode = mode
+        var caps: [String] = []
+        if enableFiles {
+            caps.append(permissionMode == .readonly ? "inspect/search workspace files (read-only)" : "create, read, edit, search, and delete workspace files")
+        }
+        if enableShell && permissionMode != .readonly {
+            caps.append("run zsh commands inside the workspace")
+        }
+        if enableWeb {
+            caps.append("search the live internet (web_search) and fetch pages (fetch_url)")
+        }
+        let capText = caps.isEmpty ? "chat only" : caps.joined(separator: "; ")
+
+        // Keep systemPrompt() byte-stable across turns and projects to preserve Splash KV prefix caching!
+        // Anything of one project or class goes in projectContext().
         // Inline full instructions only when explicitly pinned; otherwise list skill names compactly.
         let pinnedSkills = skillManager.enabled
             .filter { pinnedSkillIds.contains($0.id) }
@@ -2408,8 +2460,8 @@ final class AgentStore: ObservableObject {
 
         return """
         You are DarkMatter, a local macOS agentic coding, design & research assistant.
-        OS: macOS | Workspace: \(effectiveWorkspace.path) | Mode: \(permissionMode.rawValue) | Tools: \(capText)
-        \(classBlock)\(skillBlock)\(ProjectContext.instructions(in: effectiveWorkspace))\(memory.prompt(for: effectiveWorkspace))\(tutor ? StudyPrompts.tutor : "")
+        OS: macOS | Mode: \(permissionMode.rawValue) | Tools: \(capText)
+        \(skillBlock)\(memory.prompt)\(tutor ? StudyPrompts.tutor : "")
 
         Rules:
         - If something unclear would change the result, ask first and stop: no tool calls until the user answers.
@@ -2725,57 +2777,24 @@ final class AgentStore: ObservableObject {
                 saveConfig()
             }
         }
-        if !engine.isConnected {
-            engine.refreshSharedModels()
-            let targetModel = selectedModel.isEmpty
-                ? Self.preferredDefaultModel(shared: engine.sharedModels, live: engine.liveModels)
-                : selectedModel
-            if !targetModel.isEmpty && engine.runtimeAvailable {
-                selectedModel = targetModel
-                saveConfig()
-                let shortName = L10n.compactModelName(targetModel)
-                if !engine.managedRunning {
-                    mutateSession(turnConvId) { s in
-                        s.statusText = L10n.t("Starting \(shortName)…", "Iniciando \(shortName)…")
-                    }
-                    let ctxOverride: String?
-                    if selectedPreset == .m4Fast {
-                        ctxOverride = nil
-                    } else if autoThinking && reasoningLevel.stepIndex < ReasoningLevel.medium.stepIndex {
-                        ctxOverride = contextLabel(.medium, model: targetModel)
-                    } else {
-                        ctxOverride = contextLabel(reasoningLevel, model: targetModel)
-                    }
-                    engine.startEngine(modelId: targetModel, preset: selectedPreset, contextOverride: ctxOverride)
-                } else {
-                    mutateSession(turnConvId) { s in
-                        s.statusText = L10n.t("Waiting for \(shortName)…", "Esperando a \(shortName)…")
-                    }
-                }
-                // A model of 100 GB takes minutes to load: while its process lives, keep waiting.
-                let startedLoading = Date()
-                var triedSmaller = false
-                while !engine.isConnected && !Task.isCancelled {
-                    let waited = Date().timeIntervalSince(startedLoading)
-                    guard waited < (engine.managedRunning ? 900 : 90) else { break }
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                    await engine.probe()
-                    mutateSession(turnConvId) { s in s.lastModelActivityAt = Date() }
-                    // It closed on a context larger than the usual one: once more with the usual one.
-                    let asked = ContextBudget.parseLabel(engine.activeManagedContext) ?? 0
-                    if !engine.isConnected, !engine.managedRunning, !triedSmaller, SplashCatalog.hostMemoryGB >= 32, asked > max(49_152, reasoningLevel.serverContextTokens) {
-                        triedSmaller = true
-                        engine.startEngine(modelId: targetModel, preset: selectedPreset, contextOverride: reasoningLevel.stepIndex < ReasoningLevel.medium.stepIndex ? "48K" : reasoningLevel.serverContextLabel)
-                    }
-                }
+        let pictureInChat = lastPicture(in: turnConvId, workspace: turnWorkspaceURL)
+        var directImage: DirectImage?
+        if resuming == nil, enableImageGen, turnMode != .readonly {
+            if pendingAttachments.isEmpty {
+                directImage = DirectImage.read(rawUserText, earlier: (coordinator.session(for: turnConvId)?.apiHistory ?? []).dropLast().filter { $0.role == "user" }.compactMap(\.content))
+            }
+            if directImage == nil, pictureInChat != nil, pendingAttachments.isEmpty || (pendingAttachments.count == 1 && pendingAttachments[0].isImage) {
+                directImage = DirectImage.edit(rawUserText)
             }
         }
+        if directImage == nil { await openEngine(for: turnConvId) }
         if Task.isCancelled { return }
-        if !engine.isConnected {
+        if directImage == nil, !engine.isConnected {
+            let reason = engine.exitedByItself ? engine.logs.last { !$0.hasPrefix("[") }.map { "\n(\($0.prefix(300)))" } ?? "" : ""
             appendError(L10n.t(
                 "Could not connect to Splash at \(engine.splashURL). Start a model from Settings.",
                 "No se pudo conectar con Splash en \(engine.splashURL). Inicia un modelo desde Ajustes."
-            ), to: turnConvId)
+            ) + reason, to: turnConvId)
             mutateSession(turnConvId) { s in s.statusText = L10n.offline }
             return
         }
@@ -2790,25 +2809,19 @@ final class AgentStore: ObservableObject {
             enableWeb: enableWeb,
             mode: turnMode,
             hasActiveClass: turnActiveClass != nil,
-            includeImageGen: enableImageGen && Self.promptRequestsImageGen(rawUserText),
+            includeImageGen: enableImageGen && (Self.promptRequestsImageGen(rawUserText) || (pictureInChat != nil && DirectImage.mentionsEdit(rawUserText))),
             hasMemory: AgentMemory.isEnabled
         ) + mcp.agentSchemas
-
-        let toolTokens = ContextBudget.toolSchemaTokens(tools)
 
         let modelHasVision = engine.liveModels.first(where: { $0.id == selectedModel })?.vision ?? false
         let activeModelSupportsVision = modelHasVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision == true)
         let guide = hybridGuides.removeValue(forKey: turnConvId).map { "\n\n" + $0 } ?? ""
         var working: [[String: Any]] = [[
             "role": "system",
-            "content": systemPrompt(
-                workspaceOverride: turnWorkspaceURL,
-                activeClassOverride: turnActiveClass,
-                activeSubfolderOverride: turnActiveSubfolder,
-                mode: turnMode,
-                tutor: initialSession.tutor
-            ) + guide
+            "content": systemPrompt(mode: turnMode, tutor: initialSession.tutor)
         ]]
+        let context = projectContext(workspace: turnWorkspaceURL, activeClass: turnActiveClass, subfolder: turnActiveSubfolder, guide: guide)
+        let toolTokens = ContextBudget.toolSchemaTokens(tools) + ContextBudget.textTokens(context)
         let seedHistory = coordinator.session(for: turnConvId)?.apiHistory ?? []
         for m in seedHistory {
             var dict: [String: Any] = ["role": m.role]
@@ -2836,6 +2849,24 @@ final class AgentStore: ObservableObject {
         // Tools the pause left waiting run first, without asking the model again.
         let changedInPause = resuming.map { TaskPause.changedFiles(since: $0.files, workspace: turnWorkspaceURL) } ?? []
         var waitingCalls = resuming == nil ? [] : TaskPause.unansweredCalls(in: seedHistory)
+        if let directImage {
+            // The same tool the model would use, with its permission, its progress and its place in the history.
+            var arguments: [String: Any] = ["prompt": directImage.prompt]
+            if directImage.isEdit {
+                arguments["edit"] = true
+                arguments["path"] = DirectImage.freeName(DirectImage.editName(of: pendingAttachments.first?.name ?? pictureInChat?.name), in: turnWorkspaceURL)
+            } else {
+                arguments["path"] = directImage.fileName(in: turnWorkspaceURL)
+            }
+            let call = SavedToolCall(id: "image_\(UUID().uuidString.prefix(10))", type: "function", function: .init(
+                name: "generate_image",
+                arguments: ToolEngine.jsonString(arguments)
+            ))
+            mutateSession(turnConvId) { s in
+                s.apiHistory.append(SavedMessage(role: "assistant", content: "", tool_calls: [call], timestamp: Date(), started_at: Date()))
+            }
+            waitingCalls = [call]
+        }
         if var checkpoint = coordinator.session(for: turnConvId)?.checkpoint, checkpoint.needsNote {
             // Right before the user's message, so it stays the last thing the model reads.
             let at = working.lastIndex { $0["role"] as? String == "user" } ?? working.count
@@ -2934,7 +2965,7 @@ final class AgentStore: ObservableObject {
             // El relevo debe poder dispararse antes de que la compactación lo oculte
             let softBudget = max(min(level.softCompactionTokens, Int(Double(liveMaxCtx) * 0.78)),
                                  Int(Double(liveMaxCtx) * min(0.92, handoffState.thresholdRatio + 0.03)))
-            if step == effectiveMaxSteps, AutoContinue.isEnabled, continuations < AutoContinue.limit, workKeys.count > workAtLastContinuation {
+            if step == effectiveMaxSteps, AutoContinue.isEnabled, !EnergyMonitor.shared.conditions.isHot, continuations < AutoContinue.limit, workKeys.count > workAtLastContinuation {
                 continuations += 1
                 workAtLastContinuation = workKeys.count
                 effectiveMaxSteps += stepBlock
@@ -2946,10 +2977,10 @@ final class AgentStore: ObservableObject {
                 }
                 let close = await askIfCloseToDone(
                     endpoint: endpoint,
-                    messages: ContextBudget.fit(
-                        working, window: liveMaxCtx, maxOutput: 1024, toolTokens: 256,
+                    messages: Self.withContext(ContextBudget.fit(
+                        working, window: liveMaxCtx, maxOutput: 1024, toolTokens: toolTokens,
                         scale: tokenScale, currentRequest: rawUserText
-                    ).messages
+                    ).messages, context)
                 )
                 if close {
                     let extra = max(1, Int((Double(stepBlock) * 0.25).rounded()))
@@ -3005,10 +3036,10 @@ final class AgentStore: ObservableObject {
                     }
                     let notes = await askModel(
                         HandoffController.notesQuestion(words: liveMaxCtx >= MacPower.largeWindow ? 700 : 350), endpoint: endpoint,
-                        messages: ContextBudget.fit(
-                            working, window: liveMaxCtx, maxOutput: 1024, toolTokens: 256,
+                        messages: Self.withContext(ContextBudget.fit(
+                            working, window: liveMaxCtx, maxOutput: 1024, toolTokens: toolTokens,
                             scale: tokenScale, currentRequest: rawUserText
-                        ).messages,
+                        ).messages, context),
                         maxTokens: liveMaxCtx >= MacPower.largeWindow ? 1800 : 900
                     )?.trimmingCharacters(in: .whitespacesAndNewlines)
                     if Task.isCancelled { continue }
@@ -3140,6 +3171,7 @@ final class AgentStore: ObservableObject {
             }
 
             var compactRetries = 0
+            var reopenedEngine = false
             var tStart = Date()
             var tFirst: Date? = nil
             var reasoningBuf = ""
@@ -3156,7 +3188,7 @@ final class AgentStore: ObservableObject {
 
             while !stepFinished {
                 var payload: [String: Any] = [
-                    "messages": working,
+                    "messages": Self.withContext(working, context),
                     "stream": true,
                     "stream_options": ["include_usage": true],
                     "temperature": 0.2,
@@ -3178,7 +3210,7 @@ final class AgentStore: ObservableObject {
                 req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                 req.setValue("Bearer darkmatter-local", forHTTPHeaderField: "Authorization")
-                req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+                req.httpBody = Self.requestBody(payload)
 
                 tStart = Date()
                 tFirst = nil
@@ -3342,6 +3374,16 @@ final class AgentStore: ObservableObject {
                     stepFinished = true
                 } catch {
                     if Task.isCancelled { stepFinished = true; break }
+                    // The engine closed by itself before saying anything: open it and ask again, once per step.
+                    if !reopenedEngine, contentBuf.isEmpty, reasoningBuf.isEmpty, toolChunks.isEmpty, error is URLError {
+                        reopenedEngine = true
+                        // Its end is announced a moment after the connection drops.
+                        try? await Task.sleep(nanoseconds: 500_000_000)
+                        if engine.exitedByItself {
+                            await openEngine(for: turnConvId)
+                            if engine.isConnected { continue }
+                        }
+                    }
                     mutateSession(turnConvId) { s in
                         if s.messages.indices.contains(msgIndex) {
                             s.messages[msgIndex].isStreaming = false
@@ -3454,12 +3496,16 @@ final class AgentStore: ObservableObject {
                     mutateSession(turnConvId) { s in s.statusText = L10n.t("Checking what is left…", "Revisando qué falta…") }
                     let answer = await askModel(
                         AutoContinue.question, endpoint: endpoint,
-                        messages: ContextBudget.fit(
-                            working, window: liveMaxCtx, maxOutput: 1024, toolTokens: 256,
+                        messages: Self.withContext(ContextBudget.fit(
+                            working, window: liveMaxCtx, maxOutput: 1024, toolTokens: toolTokens,
                             scale: tokenScale, currentRequest: rawUserText
-                        ).messages
+                        ).messages, context)
                     )
                     goOn = AutoContinue.saysContinue(answer ?? "")
+                }
+                if goOn, !Task.isCancelled, EnergyMonitor.shared.conditions.isHot {
+                    goOn = false
+                    showTooHotToContinue(in: turnConvId)
                 }
                 if goOn, !Task.isCancelled {
                     continuations += 1
@@ -3652,6 +3698,18 @@ final class AgentStore: ObservableObject {
                 }
 
                 let isImgGenCall = (call.function.name == "generate_image")
+                let isPhotoEdit = isImgGenCall && argsObj["edit"] as? Bool == true
+                var imageArgs = argsObj
+                imageArgs["photo_path"] = nil
+                var photoCopy: URL?
+                defer { if let photoCopy { try? FileManager.default.removeItem(at: photoCopy) } }
+                if isPhotoEdit, let photo = lastPicture(in: turnConvId, workspace: turnWorkspaceURL)?.data {
+                    let copy = FileManager.default.temporaryDirectory.appendingPathComponent("darkmatter-edit-\(UUID().uuidString).jpg")
+                    if (try? photo.write(to: copy)) != nil {
+                        photoCopy = copy
+                        imageArgs["photo_path"] = copy.path
+                    }
+                }
                 mutateSession(turnConvId) { s in
                     s.statusText = L10n.t("Running \(MCPManager.shownName(call.function.name, arguments: call.function.arguments))…", "Ejecutando \(MCPManager.shownName(call.function.name, arguments: call.function.arguments))…")
                     s.lastModelActivityAt = Date()
@@ -3691,10 +3749,18 @@ final class AgentStore: ObservableObject {
                     res = mcp.find(argsObj)
                 } else if let own = await runAppTool(call.function.name, argsObj, convID: turnConvId, endpoint: endpoint, workspace: turnWorkspaceURL, cls: turnActiveClass, subfolder: turnActiveSubfolder) {
                     res = own
+                } else if isPhotoEdit, photoCopy == nil {
+                    let text = L10n.t("There is no photo in this chat to edit. Attach one.", "No hay ninguna foto en este chat para editar. Adjunta una.")
+                    res = ToolExecutionResult(ok: false, contentJSON: ToolEngine.jsonString(["error": text, "do_not_retry": true]), summary: text, errorText: text)
+                } else if isImgGenCall, !isPhotoEdit, let service = imageGenConfig.provider.service(imageGenConfig), !(await cloudConsent.ask(service, .image)) {
+                    let text = L10n.t("You did not allow sending the image to \(service).", "No permitiste enviar la imagen a \(service).")
+                    res = ToolExecutionResult(ok: false, contentJSON: ToolEngine.jsonString(["error": text, "do_not_retry": true]), summary: text, errorText: text)
+                } else if isImgGenCall, let imageMaker {
+                    res = await imageMaker(imageArgs, turnWorkspaceURL)
                 } else {
                     res = await ToolEngine.execute(
                     name: call.function.name,
-                    args: argsObj,
+                    args: isImgGenCall ? imageArgs : argsObj,
                     workspace: turnWorkspaceURL,
                     activeClass: turnActiveClass,
                     activeSubfolder: turnActiveSubfolder,
@@ -3838,7 +3904,7 @@ final class AgentStore: ObservableObject {
                 }
                 mutateSession(turnConvId) { s in s.lastModelActivityAt = Date() }
                 if let snap = coordinator.session(for: turnConvId) {
-                    saveConversationSnapshot(id: turnConvId, title: turnTitle, workspacePath: turnWorkspacePath, messages: snap.apiHistory)
+                    saveConversationSnapshot(id: turnConvId, title: turnTitle, workspacePath: turnWorkspacePath, messages: snap.apiHistory, inBackground: true)
                 }
                 if step == effectiveMaxSteps { finishedWithMaxSteps = true }
                 if res.ok { workKeys.insert(call.function.name + call.function.arguments) }
@@ -3854,6 +3920,18 @@ final class AgentStore: ObservableObject {
                         pendingDiagnostic = "You ran the same \(call.function.name) 3 times with the same arguments and edited no file in between. Unless something else changed, the result will be the same: use what you already know and take the next step, or tell the user what blocks you."
                     }
                 }
+            }
+
+            if let directImage {
+                // The picture is the answer: nothing is left for the chat model.
+                mutateSession(turnConvId) { s in
+                    guard s.messages.indices.contains(msgIndex), let call = s.messages[msgIndex].toolCalls.last, call.ok != nil else { return }
+                    let text = call.ok == true ? directImage.done : directImage.failed + (call.errorText.map { "\n\n" + $0 } ?? "")
+                    s.messages[msgIndex].text = text
+                    s.apiHistory.append(SavedMessage(role: "assistant", content: text, timestamp: Date(), started_at: turnStart))
+                    s.statusText = L10n.t("Ready", "Listo")
+                }
+                break
             }
 
             if let failed = abortReason {
@@ -3909,6 +3987,114 @@ final class AgentStore: ObservableObject {
                 )
             }
         }
+    }
+
+    /// The pictures a saved chat created, when their files are still there.
+    private nonisolated static func picture(_ call: SavedToolCall, result: SavedMessage?, workspace: URL) -> String? {
+        guard call.function.name == "generate_image", let text = result?.content,
+              let reply = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any], reply["ok"] as? Bool == true,
+              let path = reply["path"] as? String, let url = try? ToolEngine.resolveWorkspaceURL(workspace: workspace, rawPath: path),
+              FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return url.path
+    }
+
+    /// What the light under the message box shows for the open chat.
+    var glowMood: UnderglowMood {
+        guard isRunning else { return .resting }
+        guard let answer = messages.last, answer.role == .assistant, !answer.text.isEmpty, !isGeneratingImage,
+              answer.toolCalls.allSatisfy({ $0.ok != nil }) else { return .thinking }
+        return .answering
+    }
+
+    /// The newest picture of a chat, attached by the user or created here. This is the one an edit changes.
+    private func lastPicture(in convID: String, workspace: URL) -> (name: String?, data: Data)? {
+        let history = coordinator.session(for: convID)?.apiHistory ?? []
+        for (i, message) in history.enumerated().reversed() {
+            if message.role == "user", let url = message.image_data_urls?.last, let comma = url.firstIndex(of: ","),
+               let data = Data(base64Encoded: String(url[url.index(after: comma)...])) {
+                return (nil, data)
+            }
+            guard message.role == "tool", let id = message.tool_call_id,
+                  let call = history[..<i].reversed().lazy.compactMap({ $0.tool_calls?.first { $0.id == id } }).first,
+                  let path = Self.picture(call, result: message, workspace: workspace),
+                  let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { continue }
+            return ((path as NSString).lastPathComponent, data)
+        }
+        return nil
+    }
+
+    private func engineContext(for model: String) -> String? {
+        if selectedPreset == .m4Fast { return nil }
+        return contextLabel(autoThinking && reasoningLevel.stepIndex < ReasoningLevel.medium.stepIndex ? .medium : reasoningLevel, model: model)
+    }
+
+    /// Opens the chosen model when no engine answers, and waits until it does.
+    private func openEngine(for convID: String) async {
+        guard !engine.isConnected else { return }
+        await engine.refreshSharedModels().value
+        let targetModel = selectedModel.isEmpty
+            ? Self.preferredDefaultModel(shared: engine.sharedModels, live: engine.liveModels)
+            : selectedModel
+        guard !targetModel.isEmpty, engine.runtimeAvailable else { return }
+        selectedModel = targetModel
+        saveConfig()
+        let shortName = L10n.compactModelName(targetModel)
+        let opening = L10n.t("Starting \(shortName)…", "Iniciando \(shortName)…")
+        if !engine.managedRunning {
+            mutateSession(convID) { s in s.statusText = opening }
+            engine.startEngine(modelId: targetModel, preset: selectedPreset, contextOverride: engineContext(for: targetModel))
+        } else {
+            mutateSession(convID) { s in s.statusText = L10n.t("Waiting for \(shortName)…", "Esperando a \(shortName)…") }
+        }
+        // A model of 100 GB takes minutes to load: while its process lives, keep waiting.
+        let startedLoading = Date()
+        var triedSmaller = false
+        var reopened = false
+        var closedAt: Date?
+        while !engine.isConnected && !Task.isCancelled {
+            guard Date().timeIntervalSince(startedLoading) < 900 else { break }
+            if engine.managedRunning {
+                closedAt = nil
+            } else if engine.exitedByItself, !triedSmaller, SplashCatalog.hostMemoryGB >= 32,
+                      (ContextBudget.parseLabel(engine.activeManagedContext) ?? 0) > max(49_152, reasoningLevel.serverContextTokens) {
+                // It closed on a context larger than the usual one: once more with the usual one.
+                triedSmaller = true
+                engine.startEngine(modelId: targetModel, preset: selectedPreset, contextOverride: reasoningLevel.stepIndex < ReasoningLevel.medium.stepIndex ? "48K" : reasoningLevel.serverContextLabel)
+            } else if engine.exitedByItself, !reopened {
+                reopened = true
+                mutateSession(convID) { s in s.statusText = opening }
+                engine.startEngine(modelId: targetModel, preset: selectedPreset, contextOverride: engineContext(for: targetModel))
+            } else {
+                // Nothing is loading any more. A few seconds, in case Splash.app is the one using the port.
+                let since = closedAt ?? Date()
+                closedAt = since
+                guard Date().timeIntervalSince(since) < 8 else { break }
+            }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            await engine.probe()
+            mutateSession(convID) { s in s.lastModelActivityAt = Date() }
+        }
+    }
+
+    /// Loads the model while the user writes, so the answer does not wait for it. Only when this message will surely use it.
+    /// Low Power Mode does not stop it: the message needs the model anyway, so waiting would only make the answer late.
+    func prepareEngine(for draft: String) {
+        guard !Self.isRunningTests, Self.surelyNeedsModel(draft, images: enableImageGen), ChatProviderMode.current == .local,
+              !engine.managedRunning, !engine.isConnected, !engine.isReleasing, engine.runtimeAvailable,
+              !coordinator.anyRunning, !EnergyMonitor.shared.conditions.isHot,
+              engine.sharedModels.contains(where: { $0.id == selectedModel }) else { return }
+        engine.startEngine(modelId: selectedModel, preset: selectedPreset, contextOverride: engineContext(for: selectedModel))
+    }
+
+    /// From the third letter, "Hol" is enough. "Haz…" or "Create…" can end in a picture, which uses another model, so those wait for more text.
+    nonisolated static func surelyNeedsModel(_ draft: String, images: Bool) -> Bool {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard text.count >= 3 else { return false }
+        guard images else { return true }
+        let first = String(text.prefix { !$0.isWhitespace })
+        let starts = ["haz", "hac", "gen", "cre", "cré", "dib", "ren", "ilu", "edi", "pon", "qui", "agr", "cam", "mak", "dra", "add", "rem", "cha", "ima", "una", "ahora", "can", "ple", "por", "pue"]
+        if starts.contains(where: first.hasPrefix), text.count < 24 { return false }
+        return !promptRequestsImageGen(draft) && DirectImage.edit(draft) == nil
     }
 
     /// Tools that work with what the app keeps, instead of the project.
@@ -3972,7 +4158,7 @@ final class AgentStore: ObservableObject {
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.setValue("Bearer darkmatter-local", forHTTPHeaderField: "Authorization")
-            req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+            req.httpBody = Self.requestBody(payload)
             guard let (data, _) = try? await URLSession.shared.data(for: req),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let message = (json["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any] else {
@@ -4048,6 +4234,7 @@ final class AgentStore: ObservableObject {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let start = rec.messages.first?.timestamp ?? Date.distantFuture
+        chatWriter.flush()
         let parts = conversations.filter { chainKey($0.id) == chain && $0.id != rec.id }.compactMap { c -> ConversationRecord? in
             guard let data = try? Data(contentsOf: Self.convsDir.appendingPathComponent("\(c.id).json")) else { return nil }
             return try? decoder.decode(ConversationRecord.self, from: data)
@@ -4055,19 +4242,13 @@ final class AgentStore: ObservableObject {
         return parts
             .filter { ($0.messages.first?.timestamp ?? Date.distantPast) < start }
             .sorted { ($0.messages.first?.timestamp ?? Date.distantPast) < ($1.messages.first?.timestamp ?? Date.distantPast) }
-            .flatMap { parseMessages(from: $0.messages) }
+            .flatMap { parseMessages(from: $0.messages, workspace: URL(fileURLWithPath: $0.workspacePath)) }
     }
 
     /// Copia legible de cada parte en <proyecto>/Chats/<cadena>/<id>.md
-    private func exportTranscript(_ rec: ConversationRecord) {
-        guard let project = projects.first(where: { $0.path == rec.workspacePath }) else { return }
-        let dir = project.url.appendingPathComponent("Chats/\(chainKey(rec.id))", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        var out = "# \(rec.title)\n"
-        for m in rec.messages where m.role == "user" || m.role == "assistant" {
-            if let text = m.content, !text.isEmpty { out += "\n## \(m.role)\n\n\(text)\n" }
-        }
-        try? out.write(to: dir.appendingPathComponent("\(rec.id).md"), atomically: true, encoding: .utf8)
+    private func transcriptURL(_ rec: ConversationRecord) -> URL? {
+        guard let project = projects.first(where: { $0.path == rec.workspacePath }) else { return nil }
+        return project.url.appendingPathComponent("Chats/\(chainKey(rec.id))/\(rec.id).md")
     }
 
     private func showAutoContinue(_ count: Int, in convID: String) {
@@ -4078,6 +4259,17 @@ final class AgentStore: ObservableObject {
                 title: L10n.t("Continuing by itself (\(count)/\(AutoContinue.limit))", "Continuando solo (\(count)/\(AutoContinue.limit))"),
                 message: L10n.t("The model stopped with work left. Stop it whenever you want.", "El modelo se detuvo con trabajo pendiente. Puedes detenerlo cuando quieras."),
                 action: .stop
+            )
+        }
+    }
+
+    private func showTooHotToContinue(in convID: String) {
+        mutateSession(convID) { s in
+            s.modelAlert = ModelAlert(
+                id: "too-hot",
+                severity: .warning,
+                title: L10n.t("Your Mac is hot", "Tu Mac está caliente"),
+                message: L10n.t("There is work left. Let it cool down, then write “continue”.", "Queda trabajo pendiente. Deja que se enfríe y escribe «continúa».")
             )
         }
     }
@@ -4102,7 +4294,7 @@ final class AgentStore: ObservableObject {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Bearer darkmatter-local", forHTTPHeaderField: "Authorization")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        req.httpBody = Self.requestBody(payload)
         guard let (data, _) = try? await URLSession.shared.data(for: req),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = json["choices"] as? [[String: Any]],
