@@ -360,7 +360,7 @@ struct DownloadsToolbarButton: View {
                             .frame(width: 19, height: 19)
                     }
                     Image(systemName: "arrow.down")
-                        .font(.system(size: 8.5, weight: .bold))
+                        .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(DMTheme.accentBlue)
                 } else {
                     Image(systemName: "arrow.down.circle")
@@ -408,10 +408,11 @@ struct DownloadsDropdownOverlay: View {
     var body: some View {
         GeometryReader { geo in
             if downloads.showPopover {
-                Color.clear
-                    .contentShape(Rectangle())
+                Button { downloads.showPopover = false } label: { Color.clear.contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityLabel(L10n.t("Close downloads", "Cerrar descargas"))
                     .ignoresSafeArea()
-                    .onTapGesture { downloads.showPopover = false }
 
                 let origin = Self.origin(button: anchor.map { geo[$0] }, in: geo.size)
                 DownloadsDropdownCard(downloads: downloads, openImageSettings: openImageSettings)
@@ -547,7 +548,7 @@ struct DownloadsDropdownCard: View {
                     }
                     Button(action: { downloads.cancel(item.id) }) {
                         Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
+                            .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(DMTheme.textMuted)
                             .frame(width: 20, height: 20)
                     }
@@ -567,11 +568,11 @@ struct DownloadsDropdownCard: View {
                 if let p = item.progress {
                     ProgressView(value: max(0.01, min(1.0, p)))
                         .progressViewStyle(.linear)
-                        .tint(DMTheme.accentBlue)
+                        .tint(DMTheme.actionBlue)
                 } else {
                     ProgressView()
                         .progressViewStyle(.linear)
-                        .tint(DMTheme.accentBlue)
+                        .tint(DMTheme.actionBlue)
                 }
             }
 
@@ -593,7 +594,7 @@ struct DownloadsDropdownCard: View {
     private func statusIcon(_ state: DownloadState) -> some View {
         switch state {
         case .running:
-            ProgressView().controlSize(.mini).tint(DMTheme.accentBlue)
+            ProgressView().controlSize(.mini).tint(DMTheme.actionBlue)
         case .completed:
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 12))

@@ -62,6 +62,32 @@ enum ProjectContext {
         try content.write(to: url, atomically: true, encoding: .utf8)
     }
 
+    static let historyFile = "HANDOFF-history.md"
+    private static let autoStart = "<!-- darkmatter:handoff -->"
+    private static let autoEnd = "<!-- /darkmatter:handoff -->"
+
+    /// Keeps one automatic note in HANDOFF.md, the latest. Adding one per chat made the file grow until
+    /// reading it filled the next chat. What the user or the model wrote outside the note stays.
+    static func replaceAutoNote(_ note: String, in workspace: URL, date: Date = Date()) {
+        ensureProjectFiles(in: workspace)
+        let url = workspace.appendingPathComponent("HANDOFF.md")
+        guard let old = try? String(contentsOf: url, encoding: .utf8) else { return }
+        var text = old
+        if let start = text.range(of: autoStart), let end = text.range(of: autoEnd, range: start.upperBound..<text.endIndex) {
+            text.removeSubrange(start.lowerBound..<end.upperBound)
+        }
+        // Notes piled up by earlier versions: kept whole in another file before taking them out.
+        let piled = text.replacingOccurrences(of: #"(?ms)^## Auto-handoff \d{4}-.*?(?=^#{1,2} |\z)"#, with: "", options: .regularExpression)
+        if piled != text {
+            let history = workspace.appendingPathComponent(historyFile)
+            let before = (try? String(contentsOf: history, encoding: .utf8)).map { $0 + "\n\n" } ?? ""
+            guard (try? (before + old).write(to: history, atomically: true, encoding: .utf8)) != nil else { return }
+            text = piled
+        }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        try? (text + "\n\n\(autoStart)\n## Auto-handoff \(date)\n\n\(note)\n\(autoEnd)\n").write(to: url, atomically: true, encoding: .utf8)
+    }
+
     /// The rules the user wrote for this project, for every chat. Only changes when the files do.
     static func instructions(in workspace: URL, limit: Int = 6000) -> String {
         var texts: [String] = []

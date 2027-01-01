@@ -439,11 +439,9 @@ final class MCPTests: XCTestCase {
         try await shoot(ContentView(store: store), "permiso", big, dark: true)
         try await shoot(ContentView(store: store), "toggle", big, dark: false, change: { defaults.set(ChatProviderMode.hybrid.rawValue, forKey: ChatProviderMode.defaultsKey) }, frames: [("-1", 90), ("-2", 90), ("-3", 700)])
         store.requestedSettingsCategory = "connections"
-        store.showSettings = true
-        try await shoot(ContentView(store: store), "conexiones", big, dark: true)
+        try await shoot(SettingsWindow(store: store), "conexiones", big, dark: true)
         store.requestedSettingsCategory = "engine"
-        try await shoot(ContentView(store: store), "motor", big, dark: false)
-        store.showSettings = false
+        try await shoot(SettingsWindow(store: store), "motor", big, dark: false)
         let small = NSSize(width: 500, height: 470)
         try await shoot(AddConnectionSheet(mcp: store.mcp, workspace: store.workspaceURL), "agregar-github", NSSize(width: 500, height: 330), dark: false)
         try await shoot(AddConnectionSheet(mcp: store.mcp, workspace: store.workspaceURL, preset: .local, name: "Base de datos", target: "npx -y servidor-de-ejemplo", localKeys: [("DB_KEY", "x")]), "agregar-programa", small, dark: true)

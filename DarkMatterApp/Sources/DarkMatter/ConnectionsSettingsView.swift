@@ -322,7 +322,7 @@ struct ConnectionToolsSheet: View {
             }
             .labelsHidden().frame(width: 130).controlSize(.small)
             Toggle("", isOn: Binding(get: { tool.enabled }, set: { value in mcp.updateTool(server.id, tool.name) { $0.enabled = value } }))
-                .labelsHidden().toggleStyle(.switch).controlSize(.mini).tint(DMTheme.actionBlue)
+                .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(DMTheme.actionBlue)
                 .accessibilityLabel(tool.title)
         }
         .padding(.vertical, 9)
@@ -354,11 +354,7 @@ struct ConnectedApprovalCard: View {
                 .frame(height: min(160, 18 + 14 * CGFloat(call.argumentsText.reduce(1) { $1 == "\n" ? $0 + 1 : $0 } + call.argumentsText.count / 95)))
                 .background(DMTheme.canvas, in: RoundedRectangle(cornerRadius: 6))
             }
-            HStack(spacing: 8) {
-                Button(L10n.allowOnce) { resolve(.allowOnce) }.buttonStyle(.borderedProminent).tint(DMTheme.accentOrange)
-                Button(L10n.t("Always allow this action", "Permitir siempre esta acción")) { resolve(.allowAlways) }.buttonStyle(.bordered)
-                Button(L10n.deny, role: .destructive) { resolve(.deny) }.buttonStyle(.bordered)
-            }
+            ApprovalButtons(always: (L10n.t("Always allow this action", "Permitir siempre esta acción"), .allowAlways), canUndo: false, resolve: resolve)
         }
         .padding(12)
         .background(DMTheme.accentOrange.opacity(0.08), in: RoundedRectangle(cornerRadius: 11))

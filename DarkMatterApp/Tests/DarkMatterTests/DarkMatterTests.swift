@@ -355,9 +355,9 @@ final class DarkMatterTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("DemoApp/Sources/DemoApp/ContentView.swift").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: tmp.appendingPathComponent("DemoApp/Tests/DemoAppTests/DemoAppTests.swift").path))
 
-        let parsed = SkillManager.parseSkillMarkdown(
+        let parsed = SkillManager.parse(
             "---\nname: logo-design\ndescription: Professional SVG brand marks\n---\n# Guide\nBuild crisp SVGs.",
-            fallbackName: "fallback"
+            folder: "fallback"
         )
         XCTAssertEqual(parsed.name, "logo-design")
         XCTAssertEqual(parsed.description, "Professional SVG brand marks")

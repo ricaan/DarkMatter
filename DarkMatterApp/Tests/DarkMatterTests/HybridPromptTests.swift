@@ -25,7 +25,7 @@ final class HybridPromptTests: XCTestCase {
     }
 
     func testHandoffKeepsOriginalAndLaterRequests() {
-        let resume = HandoffController.buildResumePrompt(previousChatId: "a", workspaceURL: FileManager.default.temporaryDirectory)
+        let resume = HandoffController.buildResumePrompt(previousChatId: "a")
         XCTAssertEqual(HandoffController.goal(previous: nil, latest: "crea X"), "crea X")
         XCTAssertEqual(HandoffController.goal(previous: "crea X", latest: resume), "crea X")
         let both = HandoffController.goal(previous: "crea X", latest: "agrega Y")

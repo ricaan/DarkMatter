@@ -287,7 +287,7 @@ enum ClassToolRunner {
         )
     }
 
-    private static func splitIntoUnits(_ text: String) -> [(String, String)] {
+    static func splitIntoUnits(_ text: String) -> [(String, String)] {
         let lines = text.components(separatedBy: .newlines)
         var units: [(String, String)] = []
         var curHdr = ""

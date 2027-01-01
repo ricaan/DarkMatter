@@ -139,7 +139,7 @@ struct PerformanceWorkspaceView: View {
                         }
                         .font(DMFont.medium(11.5))
                         .buttonStyle(.bordered)
-                        .controlSize(.mini)
+                        .controlSize(.small)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
@@ -447,7 +447,7 @@ private struct DocumentHistoryRow: View {
                         .lineLimit(1)
                     if !exists {
                         Text(L10n.fileMissing)
-                            .font(DMFont.demi(9.5))
+                            .font(DMFont.demi(10))
                             .foregroundStyle(DMTheme.danger)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
@@ -487,7 +487,7 @@ private struct DocumentHistoryRow: View {
                     }
                     .font(DMFont.demi(11.5))
                     .buttonStyle(.borderedProminent)
-                    .tint(DMTheme.accentOrange)
+                    .tint(DMTheme.actionBlue)
                     .controlSize(.small)
 
                     Button(action: { store.revealDocument(item) }) {
@@ -618,7 +618,7 @@ struct WorkspaceBrowserView: View {
                         .font(DMFont.demi(12))
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(DMTheme.accentOrange)
+                .tint(DMTheme.actionBlue)
                 .controlSize(.small)
             }
             .padding(.horizontal, 32)
@@ -659,7 +659,7 @@ struct WorkspaceBrowserView: View {
 
                 Spacer()
 
-                Text("\(filteredEntries.count) \(L10n.itemsCount)")
+                Text(L10n.items(filteredEntries.count))
                     .font(DMFont.mono(11))
                     .foregroundStyle(DMTheme.textMuted)
             }
@@ -829,17 +829,23 @@ private struct WorkspaceEntryRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: iconInfo.0)
-                .font(.system(size: 14))
-                .foregroundStyle(iconInfo.1)
-                .frame(width: 20)
-
-            Text(entry.name)
-                .font(entry.isDirectory ? DMFont.demi(13) : DMFont.regular(13))
-                .foregroundStyle(DMTheme.textPrimary)
-                .lineLimit(1)
-
-            Spacer(minLength: 10)
+            Button {
+                if entry.isDirectory { onOpenFolder() } else if canEdit { onOpenInEditor() } else { onOpenFile() }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: iconInfo.0)
+                        .font(.system(size: 14))
+                        .foregroundStyle(iconInfo.1)
+                        .frame(width: 20)
+                    Text(entry.name)
+                        .font(entry.isDirectory ? DMFont.demi(13) : DMFont.regular(13))
+                        .foregroundStyle(DMTheme.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 10)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
 
             if !entry.isDirectory {
                 Text(EngineManager.humanBytes(entry.sizeBytes))
@@ -858,12 +864,12 @@ private struct WorkspaceEntryRow: View {
                         Button(L10n.openInEditor, action: onOpenInEditor)
                             .font(DMFont.medium(11))
                             .buttonStyle(.bordered)
-                            .controlSize(.mini)
+                            .controlSize(.small)
                     }
                     Button(L10n.openInFinder, action: onReveal)
                         .font(DMFont.medium(11))
                         .buttonStyle(.bordered)
-                        .controlSize(.mini)
+                        .controlSize(.small)
                 }
             }
         }
@@ -872,14 +878,5 @@ private struct WorkspaceEntryRow: View {
         .background(hovering ? DMTheme.overlayTint : Color.clear)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .onTapGesture {
-            if entry.isDirectory {
-                onOpenFolder()
-            } else if canEdit {
-                onOpenInEditor()
-            } else {
-                onOpenFile()
-            }
-        }
     }
 }

@@ -3,14 +3,22 @@ import SwiftUI
 
 enum DMTheme {
     private static func isDark(_ appearance: NSAppearance) -> Bool {
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        [.darkAqua, .accessibilityHighContrastDarkAqua].contains(
+            appearance.bestMatch(from: [.darkAqua, .aqua, .accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua]) ?? .aqua)
     }
 
     static func adaptive(
         light: UInt32, lightAlpha: Double = 1.0,
-        dark: UInt32, darkAlpha: Double = 1.0
+        dark: UInt32, darkAlpha: Double = 1.0,
+        strongLight: UInt32? = nil, strongDark: UInt32? = nil
     ) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
+            // "Increase contrast" in System Settings.
+            switch appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
+            case .accessibilityHighContrastAqua?: if let strongLight { return NSColor(hex: strongLight) }
+            case .accessibilityHighContrastDarkAqua?: if let strongDark { return NSColor(hex: strongDark) }
+            default: break
+            }
             if isDark(appearance) {
                 return NSColor(hex: dark, alpha: darkAlpha)
             } else {
@@ -45,20 +53,20 @@ enum DMTheme {
     static let cloverIdle   = adaptive(light: 0x5E5E68, dark: 0xA3A3A3)
 
     static let borderSidebar = adaptive(light: 0x000000, lightAlpha: 0.08, dark: 0x383838)
-    static let border        = adaptive(light: 0x000000, lightAlpha: 0.10, dark: 0x3C3C3C)
-    static let borderStrong  = adaptive(light: 0x000000, lightAlpha: 0.16, dark: 0x4A4A4A)
-    static let divider       = adaptive(light: 0x000000, lightAlpha: 0.07, dark: 0x383838)
+    static let border        = adaptive(light: 0x000000, lightAlpha: 0.10, dark: 0x3C3C3C, strongLight: 0x6E6E76, strongDark: 0x9A9A9A)
+    static let borderStrong  = adaptive(light: 0x000000, lightAlpha: 0.16, dark: 0x4A4A4A, strongLight: 0x55555C, strongDark: 0xB0B0B0)
+    static let divider       = adaptive(light: 0x000000, lightAlpha: 0.07, dark: 0x383838, strongLight: 0x6E6E76, strongDark: 0x9A9A9A)
 
     static let textPrimary   = adaptive(light: 0x141416, dark: 0xECECEC)
-    static let textSecondary = adaptive(light: 0x52525B, dark: 0xC4C4C4)
-    static let textMuted     = adaptive(light: 0x7A7A85, dark: 0xA3A3A3) // Terciario
+    static let textSecondary = adaptive(light: 0x52525B, dark: 0xC4C4C4, strongLight: 0x2C2C32, strongDark: 0xECECEC)
+    static let textMuted     = adaptive(light: 0x62626B, dark: 0xA3A3A3, strongLight: 0x3A3A41, strongDark: 0xDADADA) // Terciario
 
     // Acentos sólidos (sin degradados decorativos ni violeta)
     static let actionBlue        = Color(hex: 0x3D63E0) // Azul de acción
-    static let iconBlue          = Color(hex: 0x8CA6FF) // Azul para íconos
-    static let thinkingOrange    = Color(hex: 0xFF9D57) // Reservado para thinking
-    static let thinkingOrangeBg  = Color(hex: 0x2E1E18) // Fondo círculo cerebrito
-    static let thinkingInk       = Color(hex: 0x1C0F06) // Texto sobre Auto activo
+    static let iconBlue          = adaptive(light: 0x3D63E0, dark: 0x8CA6FF) // Azul para íconos
+    static let thinkingOrange    = adaptive(light: 0xA85A00, dark: 0xFF9D57) // Reservado para thinking
+    static let thinkingOrangeBg  = adaptive(light: 0xFBE9DA, dark: 0x2E1E18) // Fondo círculo cerebrito
+    static let thinkingInk       = adaptive(light: 0xFFFFFF, dark: 0x1C0F06) // Texto sobre Auto activo
 
     // Alias compatibles para no romper vistas existentes
     static let accentOrange      = thinkingOrange
@@ -66,9 +74,33 @@ enum DMTheme {
     static let accentBlue        = iconBlue
     static let accentBlueDeep    = actionBlue
 
-    static let success = adaptive(light: 0x059669, dark: 0x34D399)
-    static let warning = adaptive(light: 0xD97706, dark: 0xFBBF24)
-    static let danger  = Color(hex: 0xFF6B6B) // Error / offline
+    static let success = adaptive(light: 0x04704F, dark: 0x34D399)
+    static let warning = adaptive(light: 0xA85A00, dark: 0xFBBF24)
+    static let danger  = adaptive(light: 0xC62828, dark: 0xFF8080) // Error / offline
+    static let dangerFill = Color(hex: 0xC62828) // Under white text
+
+    /// WCAG contrast between two colours.
+    static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
+        func luminance(_ hex: UInt32) -> Double {
+            zip([16, 8, 0], [0.2126, 0.7152, 0.0722]).reduce(0) { sum, part in
+                let c = Double((hex >> UInt32(part.0)) & 0xFF) / 255
+                return sum + part.1 * (c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4))
+            }
+        }
+        let (x, y) = (luminance(a), luminance(b))
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+
+    /// A class colour, darkened in light mode until it can be read on white.
+    static func classColor(_ hex: UInt32) -> Color { adaptive(light: readable(hex), dark: hex) }
+
+    static func readable(_ hex: UInt32) -> UInt32 {
+        var out = hex
+        while contrast(out, 0xF3F3F5) < 4.5 {
+            out = [16, 8, 0].reduce(0) { $0 | (((out >> UInt32($1)) & 0xFF) * 94 / 100) << UInt32($1) }
+        }
+        return out
+    }
 
     // Sin degradados decorativos: planos con el azul de acción
     static let brandGradient = LinearGradient(
@@ -90,6 +122,19 @@ enum DMTheme {
 
 /// Tipografía nativa limpia estilo ChatGPT macOS (Apple SF Pro).
 enum DMFont {
+    static let chatScaleKey = "dm_chat_text_scale"
+    static let chatScales: [Double] = [0.85, 1, 1.15, 1.3, 1.5, 1.75]
+    /// Size of the conversation text, changed with ⌘+ and ⌘−.
+    static var chatScale: Double {
+        let saved = UserDefaults.standard.double(forKey: chatScaleKey)
+        return saved > 0 ? saved : 1
+    }
+    static func zoomChat(_ steps: Int) {
+        let now = chatScales.firstIndex { $0 >= chatScale - 0.01 } ?? 1
+        let next = steps == 0 ? 1 : chatScales[min(max(now + steps, 0), chatScales.count - 1)]
+        UserDefaults.standard.set(next, forKey: chatScaleKey)
+    }
+
     static func heavy(_ size: CGFloat) -> Font { .system(size: size, weight: .bold, design: .default) }
     static func bold(_ size: CGFloat) -> Font { .system(size: size, weight: .bold, design: .default) }
     static func demi(_ size: CGFloat) -> Font { .system(size: size, weight: .semibold, design: .default) }
@@ -139,6 +184,12 @@ struct FrostedBackground: NSViewRepresentable {
     }
 
     private func applyTint(to overlay: NSView, in view: NSVisualEffectView) {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+            NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
+                overlay.layer?.backgroundColor = NSColor(DMTheme.sidebar).withAlphaComponent(1).cgColor
+            }
+            return
+        }
         let targetAppearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
         if let app = targetAppearance {
             app.performAsCurrentDrawingAppearance {

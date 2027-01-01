@@ -259,15 +259,18 @@ private struct MagneticLevelSlider: View {
                     let frac = CGFloat(idx) / CGFloat(max(1, levels.count - 1))
                     let x = thumbSize * 0.5 + frac * usable
                     let isSelected = idx == selection.stepIndex
-                    Text(idx < labels.count ? labels[idx] : L10n.effortLabel(lvl))
-                        .font(isSelected ? DMFont.bold(12) : DMFont.regular(12))
-                        .foregroundStyle(isSelected ? DMTheme.textPrimary : DMTheme.textMuted)
-                        .fixedSize()
-                        .position(x: x, y: geo.size.height * 0.5)
-                        .onTapGesture {
-                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-                            selection = lvl
-                        }
+                    Button {
+                        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                        selection = lvl
+                    } label: {
+                        Text(idx < labels.count ? labels[idx] : L10n.effortLabel(lvl))
+                            .font(isSelected ? DMFont.bold(12) : DMFont.regular(12))
+                            .foregroundStyle(isSelected ? DMTheme.textPrimary : DMTheme.textMuted)
+                            .fixedSize()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .position(x: x, y: geo.size.height * 0.5)
                 }
             }
             .frame(height: 18)

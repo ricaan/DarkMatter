@@ -237,6 +237,7 @@ struct PendingApprovalItem: Identifiable {
     let argumentsJSON: String
     /// Set when the tool belongs to a connected service.
     var connected: MCPCallInfo? = nil
+    var alwaysAsks: Bool { ToolEngine.alwaysAsks(toolName) }
 }
 
 enum MessageRole: String, Codable {
@@ -252,6 +253,10 @@ struct UIMessage: Identifiable {
     var reasoning: String
     var reasoningExpanded: Bool
     var toolCalls: [ToolCallItem]
+    /// What the agent said it was doing before each group of tools.
+    var notes: [String] = []
+    /// The latest plan written in this answer.
+    var plan: [PlanStep] = []
     var metricsText: String?
     var isStreaming: Bool
     var errorText: String?
@@ -509,4 +514,5 @@ struct ConversationRecord: Codable {
     var workspacePath: String
     var messages: [SavedMessage]
     var paused: PauseRecord? = nil
+    var tutor: Bool? = nil
 }

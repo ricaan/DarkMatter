@@ -9,6 +9,12 @@ struct ConversationSessionState {
     var workspaceBeforeTemp: URL? = nil
     var activeClassId: String? = nil
     var activeClassSubfolder: String = ""
+    /// Guides with questions instead of answering.
+    var tutor: Bool = false
+    /// Permissions of a scheduled task, instead of the ones chosen in the window.
+    var ownMode: PermissionMode? = nil
+    /// Files changed since the project's checks last passed.
+    var needsChecks: Bool = false
 
     var messages: [UIMessage] = []
     var apiHistory: [SavedMessage] = []

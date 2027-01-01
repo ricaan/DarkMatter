@@ -82,7 +82,7 @@ struct NewClassSheetView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(Color(hex: colorHex))
+                .tint(DMTheme.actionBlue)
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
@@ -159,11 +159,11 @@ struct ClassWorkspaceView: View {
                 HStack(spacing: 12) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(Color(hex: cls.colorHex).opacity(0.16))
+                            .fill(DMTheme.classColor(cls.colorHex).opacity(0.16))
                             .frame(width: 40, height: 40)
                         Image(systemName: currentSubfolder.isEmpty ? "book.closed.fill" : "folder.fill")
                             .font(.system(size: 17))
-                            .foregroundStyle(Color(hex: cls.colorHex))
+                            .foregroundStyle(DMTheme.classColor(cls.colorHex))
                     }
 
                     VStack(alignment: .leading, spacing: 2) {
@@ -185,13 +185,13 @@ struct ClassWorkspaceView: View {
                             if !cls.code.isEmpty && currentSubfolder.isEmpty {
                                 Text(cls.code)
                                     .font(DMFont.mono(10.5, weight: .semibold))
-                                    .foregroundStyle(Color(hex: cls.colorHex))
+                                    .foregroundStyle(DMTheme.classColor(cls.colorHex))
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
-                                    .background(Color(hex: cls.colorHex).opacity(0.12), in: Capsule())
+                                    .background(DMTheme.classColor(cls.colorHex).opacity(0.12), in: Capsule())
                             }
                         }
-                        Text("\(childFolders.count) \(L10n.subfoldersTitle.lowercased()) · \(cls.materials.count) \(L10n.itemsCount) · \(L10n.indexedReady)")
+                        Text("\(childFolders.count) \(L10n.subfoldersTitle.lowercased()) · \(L10n.items(cls.materials.count)) · \(L10n.indexedReady)")
                             .font(DMFont.regular(11.5))
                             .foregroundStyle(DMTheme.textMuted)
                     }
@@ -228,7 +228,7 @@ struct ClassWorkspaceView: View {
                             .font(DMFont.demi(12))
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(Color(hex: cls.colorHex))
+                    .tint(DMTheme.actionBlue)
                     .controlSize(.small)
                 }
                 .padding(.horizontal, 32)
@@ -238,7 +238,7 @@ struct ClassWorkspaceView: View {
                 if showNewFolderField {
                     HStack(spacing: 8) {
                         Image(systemName: "folder.badge.plus")
-                            .foregroundStyle(Color(hex: cls.colorHex))
+                            .foregroundStyle(DMTheme.classColor(cls.colorHex))
                         TextField(L10n.folderNameLabel, text: $newFolderName)
                             .textFieldStyle(.plain)
                             .font(DMFont.regular(13))
@@ -247,7 +247,7 @@ struct ClassWorkspaceView: View {
                             submitNewFolder(in: cls.id)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(Color(hex: cls.colorHex))
+                        .tint(DMTheme.actionBlue)
                         .controlSize(.small)
                         .disabled(newFolderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         Button(L10n.cancel) {
@@ -260,7 +260,7 @@ struct ClassWorkspaceView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
                     .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color(hex: cls.colorHex).opacity(0.45)))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DMTheme.classColor(cls.colorHex).opacity(0.45)))
                     .padding(.horizontal, 32)
                     .padding(.bottom, 12)
                 }
@@ -269,6 +269,8 @@ struct ClassWorkspaceView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
+                        StudySection(store: store, study: store.study, cls: cls)
+
                         // Subfolders section
                         if !childFolders.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
@@ -286,13 +288,13 @@ struct ClassWorkspaceView: View {
                                             HStack(spacing: 10) {
                                                 Image(systemName: "folder.fill")
                                                     .font(.system(size: 16))
-                                                    .foregroundStyle(Color(hex: cls.colorHex))
+                                                    .foregroundStyle(DMTheme.classColor(cls.colorHex))
                                                 VStack(alignment: .leading, spacing: 1) {
                                                     Text(label)
                                                         .font(DMFont.demi(13))
                                                         .foregroundStyle(DMTheme.textPrimary)
                                                         .lineLimit(1)
-                                                    Text("\(count) \(L10n.itemsCount)")
+                                                    Text(L10n.items(count))
                                                         .font(DMFont.mono(10))
                                                         .foregroundStyle(DMTheme.textMuted)
                                                 }
@@ -318,10 +320,10 @@ struct ClassWorkspaceView: View {
                         }
 
                         // Drag-and-drop upload strip (targets current subfolder!)
-                        VStack(spacing: 8) {
+                        Button { store.pickFilesForClass(cls.id, subfolder: currentSubfolder) } label: { VStack(spacing: 8) {
                             Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : "square.and.arrow.down")
                                 .font(.system(size: 22))
-                                .foregroundStyle(isDropTargeted ? Color(hex: cls.colorHex) : DMTheme.textMuted)
+                                .foregroundStyle(isDropTargeted ? DMTheme.classColor(cls.colorHex) : DMTheme.textMuted)
                             Text(L10n.dropClassFiles)
                                 .font(DMFont.medium(12.5))
                                 .foregroundStyle(isDropTargeted ? DMTheme.textPrimary : DMTheme.textSecondary)
@@ -332,17 +334,19 @@ struct ClassWorkspaceView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, (childFiles.isEmpty && childFolders.isEmpty) ? 44 : 18)
                         .background(
-                            isDropTargeted ? Color(hex: cls.colorHex).opacity(0.08) : DMTheme.surface,
+                            isDropTargeted ? DMTheme.classColor(cls.colorHex).opacity(0.08) : DMTheme.surface,
                             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .strokeBorder(
-                                    isDropTargeted ? Color(hex: cls.colorHex) : DMTheme.borderStrong,
+                                    isDropTargeted ? DMTheme.classColor(cls.colorHex) : DMTheme.borderStrong,
                                     style: StrokeStyle(lineWidth: isDropTargeted ? 1.5 : 1, dash: [6, 4])
                                 )
                         )
-                        .onTapGesture { store.pickFilesForClass(cls.id, subfolder: currentSubfolder) }
+                        .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
                             handleDrop(providers, classId: cls.id, subfolder: currentSubfolder)
                         }
@@ -380,7 +384,7 @@ struct ClassWorkspaceView: View {
                             Spacer()
                             if currentSubfolder.isEmpty {
                                 Button(L10n.deleteClass, role: .destructive) {
-                                    store.deleteClass(cls)
+                                    store.requestDeleteClass(cls)
                                 }
                                 .font(DMFont.regular(11.5))
                                 .buttonStyle(.plain)
@@ -414,7 +418,7 @@ struct ClassWorkspaceView: View {
                     .foregroundStyle(DMTheme.textSecondary)
                 Button(L10n.newClass) { store.showNewClassSheet = true }
                     .buttonStyle(.borderedProminent)
-                    .tint(DMTheme.accentOrange)
+                    .tint(DMTheme.actionBlue)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(DMTheme.canvas)
@@ -472,9 +476,9 @@ private struct ClassMaterialRow: View {
 
     private var unitLabel: String {
         switch mat.kind {
-        case "pdf": return "\(mat.unitCount) pág."
-        case "pptx": return "\(mat.unitCount) slides"
-        default: return "\(mat.unitCount) líns."
+        case "pdf": return L10n.t("\(mat.unitCount) pages", "\(mat.unitCount) págs.")
+        case "pptx": return L10n.t("\(mat.unitCount) slides", "\(mat.unitCount) diapositivas")
+        default: return L10n.t("\(mat.unitCount) lines", "\(mat.unitCount) líneas")
         }
     }
 
@@ -502,23 +506,26 @@ private struct ClassMaterialRow: View {
                 Button(L10n.previewText, action: onPreviewText)
                     .font(DMFont.medium(11))
                     .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    .controlSize(.small)
                 Button(L10n.open, action: onOpen)
                     .font(DMFont.medium(11))
                     .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    .controlSize(.small)
                 Button(action: onReveal) {
                     Image(systemName: "folder").font(.system(size: 11))
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.mini)
+                .controlSize(.small)
                 .help(L10n.revealInFinder)
+                .accessibilityLabel(L10n.revealInFinder)
                 Button(action: onDelete) {
                     Image(systemName: "trash").font(.system(size: 11))
                         .foregroundStyle(DMTheme.danger)
                 }
                 .buttonStyle(.plain)
                 .frame(width: 24, height: 24)
+                .help(L10n.t("Move to Trash", "Mover a la Papelera"))
+                .accessibilityLabel(L10n.t("Move \(mat.filename) to the Trash", "Mover \(mat.filename) a la Papelera"))
             }
         }
         .padding(.horizontal, 14)
@@ -550,7 +557,7 @@ private struct ExtractedTextSheet: View {
                 Spacer()
                 Button(L10n.done) { dismiss() }
                     .buttonStyle(.borderedProminent)
-                    .tint(DMTheme.accentOrange)
+                    .tint(DMTheme.actionBlue)
                     .controlSize(.small)
             }
             .padding(16)

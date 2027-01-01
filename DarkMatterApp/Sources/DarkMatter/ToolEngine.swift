@@ -92,6 +92,11 @@ enum ToolEngine {
         case "generate_image": return "image_gen"
         case "run_command": return "shell"
         case "web_search", "fetch_url": return "web"
+        case "save_flashcards": return "class_write"
+        case "remember": return "memory"
+        case "search_chats": return "chats_read"
+        case "propose_skill": return "skill_write"
+        case "delegate": return "helper"
         case MCPManager.findTool, MCPManager.useTool: return "connected"
         default: return "shell"
         }
@@ -100,7 +105,23 @@ enum ToolEngine {
     static func needsApproval(_ name: String, mode: PermissionMode) -> Bool {
         if mode != .ask { return false }
         let group = classify(name)
-        return group == "files_write" || group == "shell" || group == "image_gen"
+        return group == "files_write" || group == "shell" || group == "image_gen" || group == "memory"
+    }
+
+    /// What a skill says is followed in every later chat, so the user reads it first in any mode.
+    static func alwaysAsks(_ name: String) -> Bool { classify(name) == "skill_write" }
+
+    /// Models sometimes call tools they were not given: read mode and the switches in Settings hold anyway.
+    static func isAllowed(_ name: String, mode: PermissionMode, files: Bool, shell: Bool, web: Bool) -> Bool {
+        let changes = mode != .readonly
+        switch classify(name) {
+        case "files_read": return files
+        case "files_write": return files && changes
+        case "shell": return shell && changes
+        case "web": return web
+        case "image_gen", "class_write", "memory", "skill_write": return changes
+        default: return true
+        }
     }
 
     static func toolSchemas(
@@ -109,9 +130,9 @@ enum ToolEngine {
         enableWeb: Bool,
         mode: PermissionMode,
         hasActiveClass: Bool = false,
-        includeImageGen: Bool = false
+        includeImageGen: Bool = false,
+        hasMemory: Bool = false
     ) -> [[String: Any]] {
-        let readonly = (mode == .readonly)
         let all: [[String: Any]] = [
             spec("list_dir", "List workspace files/dirs.", [
                 "path": ["type": "string", "description": "Relative dir ('.')."],
@@ -190,8 +211,10 @@ enum ToolEngine {
                 "open_in_xcode": ["type": "boolean"]
             ], required: ["name"]),
             spec("list_skills", "List installed skills.", [:], required: []),
-            spec("read_skill", "Read SKILL.md instructions.", [
-                "name": ["type": "string"]
+            spec("read_skill", "Read a skill's instructions, or one of its files.", [
+                "name": ["type": "string"],
+                "file": ["type": "string", "description": "Relative path of a file of the skill. Leave out to read the instructions."],
+                "start": ["type": "integer", "description": "First character, to continue a long text."]
             ], required: ["name"]),
             spec("list_class_materials", "List active class PDF/PPTX/DOCX files.", [:], required: []),
             spec("search_class_materials", "Search active class materials with citations.", [
@@ -204,6 +227,40 @@ enum ToolEngine {
                 "start": ["type": "integer"],
                 "max_chars": ["type": "integer"]
             ], required: ["file"]),
+            spec("save_flashcards", "Save study cards for the active class. The app checks that each quote is on that page and rejects the card otherwise.", [
+                "cards": [
+                    "type": "array",
+                    "items": [
+                        "type": "object",
+                        "properties": [
+                            "question": ["type": "string"],
+                            "answer": ["type": "string", "description": "Short."],
+                            "wrong_options": ["type": "array", "items": ["type": "string"], "description": "3 believable wrong answers."],
+                            "file": ["type": "string"],
+                            "page": ["type": "integer", "description": "Page or slide of the quote. 0 if the file has none."],
+                            "quote": ["type": "string", "description": "Exact words of that page that support the answer."]
+                        ],
+                        "required": ["question", "answer", "file", "page", "quote"],
+                        "additionalProperties": false
+                    ]
+                ]
+            ], required: ["cards"]),
+            spec("remember", "Save a short lasting fact for later chats.", [
+                "about": ["type": "string", "enum": ["user", "project"]],
+                "fact": ["type": "string", "description": "One sentence."],
+                "replaces": ["type": "string", "description": "An old line of the memory to take out, exactly as written."]
+            ], required: ["about", "fact"]),
+            spec("search_chats", "Search what was said in earlier chats.", [
+                "query": ["type": "string"]
+            ], required: ["query"]),
+            spec("propose_skill", "Propose a reusable skill after solving something the user will need again. The user reads it and decides.", [
+                "name": ["type": "string", "description": "lowercase-with-hyphens"],
+                "description": ["type": "string", "description": "What it does and when to use it."],
+                "instructions": ["type": "string", "description": "The steps, in Markdown."]
+            ], required: ["name", "description", "instructions"]),
+            spec("delegate", "Give a helper a read-only investigation that needs many files or pages. It starts without this chat's context and returns only a summary.", [
+                "task": ["type": "string", "description": "Complete instructions: what to find, where, and what to report."]
+            ], required: ["task"]),
             spec("generate_image", "Generate a local/cloud raster PNG/JPG on demand (0 MB idle). Call ONLY when user asks to create/draw a photo or raster image (prefer SVG for logos).", [
                 "prompt": ["type": "string"],
                 "path": ["type": "string"],
@@ -217,15 +274,14 @@ enum ToolEngine {
         return all.filter { schema in
             guard let fn = schema["function"] as? [String: Any],
                   let name = fn["name"] as? String else { return false }
+            guard isAllowed(name, mode: mode, files: enableFiles, shell: enableShell, web: enableWeb) else { return false }
             switch classify(name) {
-            case "plan": return true
-            case "class_read": return hasActiveClass
-            case "files_read": return enableFiles
-            case "files_write": return enableFiles && !readonly
-            case "image_gen": return includeImageGen && !readonly
-            case "shell": return enableShell && !readonly
-            case "web": return enableWeb
-            default: return false
+            case "class_read", "class_write": return hasActiveClass
+            case "image_gen": return includeImageGen
+            case "memory", "chats_read": return hasMemory
+            case "helper": return enableFiles || enableWeb
+            case "connected": return false
+            default: return true
             }
         }
     }
@@ -315,12 +371,20 @@ enum ToolEngine {
                 guard let sk = skills.first(where: { $0.id.lowercased() == target || $0.name.lowercased() == target }) else {
                     return err("Skill not found: \(target)")
                 }
-                let payload: [String: Any] = [
-                    "name": sk.name,
-                    "directory": sk.directoryPath,
-                    "instructions": String(sk.body.prefix(12_000))
-                ]
-                return ToolExecutionResult(ok: true, contentJSON: jsonString(payload), summary: L10n.t("Loaded skill '\(sk.name)'", "Skill '\(sk.name)' cargada"))
+                let file = ((args["file"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let isMain = file.isEmpty || file == "SKILL.md"
+                let text = isMain ? sk.body : try SkillManager.read(file, of: sk)
+                let start = min(max(0, (args["start"] as? Int) ?? 0), text.count)
+                let part = String(text.dropFirst(start).prefix(16_000))
+                var payload: [String: Any] = ["name": sk.name, isMain ? "instructions" : "content": part]
+                if start + part.count < text.count { payload["next_start"] = start + part.count }
+                if isMain, !sk.directoryPath.isEmpty {
+                    payload["directory"] = sk.directoryPath
+                    payload["files"] = SkillManager.files(of: sk)
+                    payload["note"] = "Read files with read_skill and `file`. Run scripts with run_command and their full path."
+                }
+                return ToolExecutionResult(ok: true, contentJSON: jsonString(payload), summary: isMain
+                    ? L10n.t("Loaded skill '\(sk.name)'", "Skill '\(sk.name)' cargada") : "\(sk.name) · \(file)")
             case "list_class_materials":
                 guard let cls = activeClass else { return err("No active class attached to this chat.") }
                 return ClassToolRunner.listMaterials(cls, defaultSubfolder: activeSubfolder)

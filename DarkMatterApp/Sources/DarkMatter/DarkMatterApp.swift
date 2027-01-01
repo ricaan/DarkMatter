@@ -42,6 +42,7 @@ struct DarkMatterApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var store = AgentStore()
     /// Observed so that the menu bar changes language too.
+    @AppStorage(WindowLayout.sidebarHiddenKey) private var sidebarHidden = false
     @AppStorage(L10n.languageKey) private var languageRaw: String = AppLanguage.system.rawValue
 
     var body: some Scene {
@@ -68,19 +69,95 @@ struct DarkMatterApp: App {
                     .keyboardShortcut(",", modifiers: .command)
             }
             CommandGroup(replacing: .newItem) {
-                Button(L10n.newChat) { store.newChat() }
+                Button(L10n.newChat) { store.sidebarSection = .chat; store.newChat() }
                     .keyboardShortcut("n", modifiers: .command)
+                Button(L10n.t("New Project…", "Nuevo proyecto…")) { store.showNewProjectSheet = true }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
                 Button("\(L10n.attachWorkspace)…") { store.pickWorkspace() }
                     .keyboardShortcut("o", modifiers: .command)
             }
-            CommandGroup(after: .sidebar) {
-                Button(L10n.togglePanel) {
-                    store.showInspector.toggle()
-                }
-                .keyboardShortcut("i", modifiers: [.command, .shift])
+            CommandGroup(replacing: .saveItem) {
                 Button(L10n.save) { store.saveOpenFile() }
                     .keyboardShortcut("s", modifiers: .command)
+                    .disabled(store.openFilePath.isEmpty)
+            }
+            CommandGroup(replacing: .sidebar) {
+                Button(sidebarHidden ? L10n.t("Show Sidebar", "Mostrar barra lateral") : L10n.t("Hide Sidebar", "Ocultar barra lateral")) { sidebarHidden.toggle() }
+                    .keyboardShortcut("s", modifiers: [.command, .control])
+                Button(store.showInspector ? L10n.t("Hide Panel", "Ocultar panel") : L10n.t("Show Panel", "Mostrar panel")) { store.showInspector.toggle() }
+                    .keyboardShortcut("i", modifiers: [.command, .shift])
+                Divider()
+                Button(L10n.t("Bigger Chat Text", "Texto del chat más grande")) { DMFont.zoomChat(1) }
+                    .keyboardShortcut("+", modifiers: .command)
+                Button(L10n.t("Smaller Chat Text", "Texto del chat más pequeño")) { DMFont.zoomChat(-1) }
+                    .keyboardShortcut("-", modifiers: .command)
+                Button(L10n.t("Actual Size", "Tamaño original")) { DMFont.zoomChat(0) }
+                    .keyboardShortcut("0", modifiers: .command)
+                Divider()
+            }
+            CommandMenu(L10n.t("Chat", "Chat")) { ChatCommands(store: store) }
+        }
+
+        Settings {
+            SettingsWindow(store: store)
+        }
+    }
+}
+
+/// Everything the agent's buttons do, reachable from the menu bar.
+private struct ChatCommands: View {
+    @ObservedObject var store: AgentStore
+    @AppStorage(AutoContinue.key) private var autoContinue = false
+    @AppStorage(WindowLayout.sidebarHiddenKey) private var sidebarHidden = false
+
+    var body: some View {
+        Button(L10n.t("Search Chats", "Buscar chats")) { sidebarHidden = false; store.searchRequests += 1 }
+            .keyboardShortcut("f", modifiers: [.command, .shift])
+        Divider()
+        if store.paused != nil, !store.isRunning {
+            Button(L10n.t("Continue Task", "Continuar tarea")) { store.resumePaused() }
+                .keyboardShortcut(".", modifiers: .command)
+        } else {
+            Button(L10n.t("Pause", "Pausar")) { store.pauseGeneration() }
+                .keyboardShortcut(".", modifiers: .command)
+                .disabled(!store.isRunning || !store.canPause)
+        }
+        Button(L10n.t("Stop", "Detener")) { store.stopGeneration() }
+            .keyboardShortcut(".", modifiers: [.command, .shift])
+            .disabled(!store.isRunning)
+        Divider()
+        Menu(L10n.t("Model", "Modelo")) {
+            ForEach(store.engine.sharedModels.filter(\.ready)) { model in
+                Toggle(L10n.shortModelName(model.id), isOn: .init(get: { store.selectedModel == model.id }, set: { _ in
+                    store.selectedModel = model.id
+                    store.saveConfig()
+                }))
             }
         }
+        .disabled(store.isRunning)
+        Picker(L10n.t("Permissions", "Permisos"), selection: $store.permissionMode) {
+            ForEach(PermissionMode.allCases) { Text(L10n.modeLabel($0)).tag($0) }
+        }
+        Toggle(L10n.t("Auto-continue", "Autocontinuar"), isOn: $autoContinue)
+        Toggle(L10n.t("Tutor Mode", "Modo tutor"), isOn: $store.tutorMode).disabled(store.isRunning)
+        Button(L10n.t("Checks…", "Comprobaciones…")) { store.showChecks = true }
+        Divider()
+        Button(L10n.t("Move to Trash", "Mover a la Papelera")) { if let id = store.currentConvId { store.deleteConversation(id) } }
+            .keyboardShortcut(.delete, modifiers: .command)
+            .disabled(store.currentConvId == nil || store.sidebarSection != .chat)
+    }
+}
+
+struct SettingsWindow: View {
+    @ObservedObject var store: AgentStore
+    @AppStorage("dm_appearance") private var appearanceRaw = AppearancePreference.system.rawValue
+    @AppStorage(L10n.languageKey) private var languageRaw = AppLanguage.system.rawValue
+
+    var body: some View {
+        SettingsWorkspaceView(store: store, engine: store.engine)
+            .id(languageRaw)
+            .environment(\.locale, L10n.locale)
+            .preferredColorScheme((AppearancePreference(rawValue: appearanceRaw) ?? .system).colorScheme)
+            .frame(width: 880, height: 640)
     }
 }

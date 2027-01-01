@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-private enum AppearancePreference: String, CaseIterable, Identifiable {
+enum AppearancePreference: String, CaseIterable, Identifiable {
     case system
     case light
     case dark
@@ -40,60 +40,156 @@ struct ContentView: View {
         (AppearancePreference(rawValue: appearanceRaw) ?? .system).colorScheme
     }
 
+    @AppStorage(WindowLayout.sidebarHiddenKey) private var sidebarHidden = false
+    /// In a narrow window the sidebar opens over the content instead of beside it.
+    @State private var sidebarOver = false
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            if store.showSettings {
-                SettingsWorkspaceView(store: store, engine: store.engine)
-            } else {
-                HStack(spacing: 0) {
-                    ChatSidebarView(
-                        store: store,
-                        engine: store.engine,
-                        coordinator: store.coordinator,
-                        showProfileMenu: $showProfileMenu
-                    )
-                    .frame(width: 236)
-                    .overlay(alignment: .trailing) {
-                        Rectangle().fill(DMTheme.border).frame(width: 0.75)
-                            .ignoresSafeArea()
-                    }
-                    .zIndex(10)
-
-                    Group {
-                        switch store.sidebarSection {
-                        case .chat:
-                            ChatMainView(store: store, engine: store.engine, coordinator: store.coordinator, draft: $draft, composerFocused: $composerFocused)
-                        case .performance:
-                            PerformanceWorkspaceView(store: store, engine: store.engine)
-                        case .documents:
-                            DocumentsWorkspaceView(store: store)
-                        case .workspace:
-                            WorkspaceBrowserView(store: store)
-                        case .classes:
-                            ClassWorkspaceView(store: store)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    if store.showInspector && store.sidebarSection == .chat {
-                        CollapsibleRightPanel(store: store, engine: store.engine)
-                            .frame(width: 328)
-                            .overlay(alignment: .leading) {
-                                Rectangle().fill(DMTheme.border).frame(width: 0.75)
-                                    .ignoresSafeArea()
-                            }
+        GeometryReader { geo in main(WindowLayout(width: geo.size.width, sidebarHidden: sidebarHidden)) }
+            // Rebuilds every view with the new texts; the draft lives here, outside, so it is kept.
+            .id(languageRaw)
+            .environment(\.locale, L10n.locale)
+            .overlayPreferenceValue(DownloadsButtonAnchorKey.self) { anchor in
+                if completedOnboarding && !showOnboarding {
+                    DownloadsDropdownOverlay(downloads: store.downloads, anchor: anchor) {
+                        store.requestedSettingsCategory = SettingsCategory.imageGen.rawValue
+                        store.showSettings = true
                     }
                 }
-                .ignoresSafeArea(.container, edges: .top)
+            }
+            .preferredColorScheme(preferredScheme)
+            .frame(minWidth: 640, minHeight: 520)
+            .modifier(DeletionNotices(center: store.deletions, store: store))
+            .modifier(MemoryOffer(watch: store.memoryWatch, store: store))
+            .onChange(of: store.showSettings, initial: true) { _, wanted in
+                guard wanted else { return }
+                store.showSettings = false
+                openSettings()
+            }
+            .onAppear(perform: start)
+            .sheet(isPresented: $store.showNewClassSheet) {
+                NewClassSheetView(store: store)
+                    .preferredColorScheme(preferredScheme)
+            }
+            .sheet(isPresented: $store.showNewProjectSheet) {
+                NewProjectSheetView(store: store)
+                    .preferredColorScheme(preferredScheme)
+            }
+            .sheet(isPresented: $store.showChecks) {
+                ChecksSheet(store: store)
+                    .preferredColorScheme(preferredScheme)
+            }
+            .sheet(isPresented: $store.showDriveSetupSheet) {
+                DriveSetupSheetView(store: store)
+                    .preferredColorScheme(preferredScheme)
+            }
+    }
+
+    private func toggleSidebar(_ layout: WindowLayout) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+            if layout.isNarrow { sidebarOver.toggle() } else { sidebarHidden.toggle() }
+        }
+    }
+
+    private var sidebar: some View {
+        ChatSidebarView(
+            store: store,
+            engine: store.engine,
+            coordinator: store.coordinator,
+            study: store.study,
+            showProfileMenu: $showProfileMenu
+        )
+        .frame(width: 236)
+        .overlay(alignment: .trailing) {
+            Rectangle().fill(DMTheme.border).frame(width: 0.75)
+                .ignoresSafeArea()
+        }
+    }
+
+    private func main(_ layout: WindowLayout) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            HStack(spacing: 0) {
+                if layout.showsSidebar { sidebar.zIndex(10).transition(.move(edge: .leading)) }
+
+                Group {
+                    switch store.sidebarSection {
+                    case .chat:
+                        ChatMainView(store: store, engine: store.engine, coordinator: store.coordinator, draft: $draft, composerFocused: $composerFocused,
+                                     headerInset: layout.showsSidebar ? 0 : WindowLayout.controlsWidth)
+                    case .performance:
+                        PerformanceWorkspaceView(store: store, engine: store.engine)
+                    case .documents:
+                        DocumentsWorkspaceView(store: store)
+                    case .workspace:
+                        WorkspaceBrowserView(store: store)
+                    case .classes:
+                        ClassWorkspaceView(store: store)
+                    }
+                }
+                // Clear of the window buttons when nothing else is there.
+                .padding(.top, layout.showsSidebar || store.sidebarSection == .chat ? 0 : 24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if store.showInspector && store.sidebarSection == .chat && layout.fitsInspector {
+                    CollapsibleRightPanel(store: store, engine: store.engine)
+                        .frame(width: 328)
+                        .overlay(alignment: .leading) {
+                            Rectangle().fill(DMTheme.border).frame(width: 0.75)
+                                .ignoresSafeArea()
+                        }
+                }
+            }
+            .background(DMTheme.canvas.ignoresSafeArea())
+            .ignoresSafeArea(.container, edges: .top)
+
+            if layout.isNarrow, sidebarOver {
+                Button { toggleSidebar(layout) } label: { Color.black.opacity(0.18).contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityLabel(L10n.t("Hide Sidebar", "Ocultar barra lateral"))
+                    .ignoresSafeArea()
+                    .zIndex(11)
+                sidebar
+                    .background(DMTheme.sidebar)
+                    .ignoresSafeArea(.container, edges: .top)
+                    .transition(.move(edge: .leading))
+                    .zIndex(12)
+                    .onChange(of: store.currentConvId) { _, _ in sidebarOver = false }
+                    .onChange(of: store.sidebarSection) { _, _ in sidebarOver = false }
             }
 
-            // Floating frosted context card (Screenshot 3) anchored above sidebar footer
-            if showProfileMenu && !store.showSettings {
-                Color.black.opacity(0.001)
-                    .ignoresSafeArea()
-                    .onTapGesture {
-                        withAnimation(.easeOut(duration: 0.14)) { showProfileMenu = false }
+            VStack {
+                HStack {
+                    Button { toggleSidebar(layout) } label: {
+                        Image(systemName: "sidebar.left")
+                            .font(.system(size: 14))
+                            .foregroundStyle(DMTheme.textSecondary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .help(L10n.t("Show or hide the sidebar (⌃⌘S)", "Mostrar u ocultar la barra lateral (⌃⌘S)"))
+                    .accessibilityLabel(L10n.t("Sidebar", "Barra lateral"))
+                    Spacer()
+                }
+                .padding(.leading, 80)
+                .padding(.top, 2)
+                Spacer()
+            }
+            .ignoresSafeArea(.container, edges: .top)
+            .zIndex(13)
+
+            // Floating frosted context card (Screenshot 3) anchored above sidebar footer
+            if showProfileMenu {
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) { showProfileMenu = false }
+                } label: { Color.black.opacity(0.001).contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityLabel(L10n.t("Close menu", "Cerrar menú"))
+                    .ignoresSafeArea()
                     .zIndex(20)
 
                 SidebarContextCard(
@@ -126,21 +222,12 @@ struct ContentView: View {
                 .zIndex(100)
             }
         }
-        // Rebuilds every view with the new texts; the draft lives here, outside, so it is kept.
-        .id(languageRaw)
-        .environment(\.locale, L10n.locale)
-        .overlayPreferenceValue(DownloadsButtonAnchorKey.self) { anchor in
-            if completedOnboarding && !showOnboarding {
-                DownloadsDropdownOverlay(downloads: store.downloads, anchor: anchor) {
-                    store.requestedSettingsCategory = SettingsCategory.imageGen.rawValue
-                    store.showSettings = true
-                }
-            }
-        }
-        .animation(.easeInOut(duration: 0.16), value: store.showSettings)
-        .preferredColorScheme(preferredScheme)
-        .frame(minWidth: 920, minHeight: 620)
-        .onAppear {
+    }
+
+    private func start() {
+            store.memoryWatch.start(store)
+            store.schedule.start(store)
+            store.skillManager.setWorkspace(store.workspaceURL)
             store.downloads.onStateChange = {
                 store.engine.refreshSharedModels()
             }
@@ -162,23 +249,20 @@ struct ContentView: View {
                 }
             }
         }
-        .sheet(isPresented: $store.showNewClassSheet) {
-            NewClassSheetView(store: store)
-                .preferredColorScheme(preferredScheme)
-        }
-        .sheet(isPresented: $store.showNewProjectSheet) {
-            NewProjectSheetView(store: store)
-                .preferredColorScheme(preferredScheme)
-        }
-        .sheet(isPresented: $store.showDriveSetupSheet) {
-            DriveSetupSheetView(store: store)
-                .preferredColorScheme(preferredScheme)
-        }
-    }
+}
 
-    private var dividerLine: some View {
-        Rectangle().fill(DMTheme.border).frame(width: 1)
-    }
+/// What fits at each window width.
+struct WindowLayout: Equatable {
+    static let sidebarHiddenKey = "dm_sidebar_hidden"
+    /// Window buttons plus the sidebar button.
+    static let controlsWidth: CGFloat = 100
+
+    let width: CGFloat
+    let sidebarHidden: Bool
+
+    var isNarrow: Bool { width < 820 }
+    var showsSidebar: Bool { !isNarrow && !sidebarHidden }
+    var fitsInspector: Bool { width - (showsSidebar ? 236 : 0) >= 328 + 480 }
 }
 
 // MARK: - Center Chat View (ChatGPT-clean + Antigravity composer bar)
@@ -189,8 +273,11 @@ private struct ChatMainView: View {
     @ObservedObject var coordinator: ChatGenerationCoordinator
     @Binding var draft: String
     var composerFocused: FocusState<Bool>.Binding
+    var headerInset: CGFloat = 0
+    @AppStorage(ClassesFeature.key) private var usesClasses = true
     @State private var showAddContext = false
     @State private var showThinkingPopover = false
+    @AppStorage(DMFont.chatScaleKey) private var chatScale = 1.0
     @State private var isChatDropTargeted = false
 
     var body: some View {
@@ -198,7 +285,7 @@ private struct ChatMainView: View {
             // Ultra-minimal top bar (no redundant DarkMatter dropdown on empty splash screen)
             HStack(spacing: 10) {
                 if !store.messages.isEmpty {
-                    Text(store.currentConvTitle)
+                    Text(L10n.chatTitle(store.currentConvTitle))
                         .font(DMFont.demi(14))
                         .foregroundStyle(DMTheme.textPrimary)
                         .lineLimit(1)
@@ -207,25 +294,6 @@ private struct ChatMainView: View {
                 Spacer()
 
                 DownloadsToolbarButton(downloads: store.downloads)
-
-                Button(action: { store.showSettings = true }) {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 13))
-                            .hoverMotion(.spin)
-                            .foregroundStyle(DMTheme.textSecondary)
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
-                        if store.splashUpdater.updateAvailable {
-                            Circle()
-                                .fill(DMTheme.accentOrange)
-                                .frame(width: 7, height: 7)
-                                .offset(x: -4, y: 4)
-                        }
-                    }
-                }
-                .buttonStyle(.motion)
-                .help("\(L10n.settings) (⌘,)")
 
                 Button(action: {
                     withAnimation(.easeInOut(duration: 0.16)) {
@@ -244,8 +312,10 @@ private struct ChatMainView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.motion)
-                .help(L10n.togglePanel)
+                .help("\(L10n.togglePanel) (⇧⌘I)")
+                .accessibilityLabel(L10n.togglePanel)
             }
+            .padding(.leading, headerInset)
             .padding(.horizontal, 18)
             .padding(.top, 14)
             .padding(.bottom, 10)
@@ -268,24 +338,17 @@ private struct ChatMainView: View {
                         .padding(.top, 112)
                     } else {
                         LazyVStack(alignment: .leading, spacing: 26) {
-                            ForEach($store.messages) { $msg in
-                                if !(msg.role == .user && msg.text.hasPrefix("Automatic handoff from previous chat")) {
-                                    MessageRow(msg: $msg)
+                            ForEach(ChatTurn.make(store.messages)) { turn in
+                                let parts = turn.messageIds.map(message)
+                                if let last = parts.last {
+                                    let msg = last.wrappedValue
+                                    MessageRow(msg: last, earlier: Array(parts.dropLast()),
+                                               // The pause card already lists the plan.
+                                               showsLog: store.paused?.plan.isEmpty != false || store.isRunning || msg.id != store.messages.last?.id)
                                         .environment(\.sendFollowUp, followUp(for: msg))
                                         .frame(maxWidth: 760, alignment: msg.role == .user ? .trailing : .leading)
                                         .frame(maxWidth: .infinity)
                                 }
-                            }
-                            let displaySteps = livePlanSteps()
-                            if store.isRunning && !displaySteps.isEmpty {
-                                CompactPlanCard(
-                                    steps: displaySteps,
-                                    isRunning: store.isRunning,
-                                    statusText: store.statusText,
-                                    startedAt: store.currentTurnStartedAt
-                                )
-                                .frame(maxWidth: 760, alignment: .leading)
-                                .frame(maxWidth: .infinity)
                             }
                             if let paused = store.paused, !store.isRunning {
                                 PausedTaskCard(record: paused, onResume: store.resumePaused, onDiscard: store.discardPause)
@@ -334,7 +397,7 @@ private struct ChatMainView: View {
                                             .font(.system(size: 11))
                                             .foregroundStyle(DMTheme.textMuted)
                                     } else {
-                                        ProgressView().controlSize(.mini).tint(DMTheme.accentOrange)
+                                        ProgressView().controlSize(.mini).tint(DMTheme.actionBlue)
                                     }
                                     Text(store.statusText)
                                         .font(DMFont.regular(12))
@@ -347,8 +410,11 @@ private struct ChatMainView: View {
                         }
                         .padding(.horizontal, 28)
                         .padding(.vertical, 20)
+                        .id(chatScale) // new text size
                     }
                 }
+                // Settings and the other sections rebuild this view: start at the latest message again.
+                .defaultScrollAnchor(store.messages.isEmpty ? .top : .bottom, for: .initialOffset)
                 .onChange(of: store.currentConvId) { _, _ in
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
@@ -374,22 +440,37 @@ private struct ChatMainView: View {
                         HStack(spacing: 6) {
                             Image(systemName: sub.isEmpty ? "book.closed.fill" : "folder.fill")
                                 .font(.system(size: 10))
-                                .foregroundStyle(Color(hex: cls.colorHex))
+                                .foregroundStyle(DMTheme.classColor(cls.colorHex))
                             Text("\(labelText) · \(scopedCount)")
                                 .font(DMFont.medium(11))
                                 .foregroundStyle(DMTheme.textPrimary)
                                 .lineLimit(1)
-                            Button(action: { store.setSkillReference(classId: nil) }) {
+                            Button { store.tutorMode.toggle() } label: {
+                                Text(store.tutorMode ? L10n.t("Tutor on", "Tutor activado") : L10n.t("Tutor", "Tutor"))
+                                    .font(DMFont.medium(11))
+                                    .foregroundStyle(store.tutorMode ? .white : DMTheme.textSecondary)
+                                    .padding(.horizontal, 8)
+                                    .frame(height: 20)
+                                    .background(store.tutorMode ? DMTheme.actionBlue : DMTheme.overlayTint, in: Capsule())
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(store.isRunning)
+                            .help(L10n.t("It guides you with questions instead of giving the answer", "Te guía con preguntas en vez de dar la respuesta"))
+                            .accessibilityAddTraits(store.tutorMode ? .isSelected : [])
+                            Button(action: { store.setSkillReference(classId: nil); store.tutorMode = false }) {
                                 Image(systemName: "xmark")
-                                    .font(.system(size: 8.5, weight: .bold))
+                                    .font(.system(size: 10, weight: .bold))
                                     .foregroundStyle(DMTheme.textMuted)
+                                    .frame(width: 24, height: 24)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .help(L10n.detachClass)
+                            .accessibilityLabel(L10n.detachClass)
                         }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3.5)
-                        .background(Color(hex: cls.colorHex).opacity(0.13), in: Capsule())
+                        .padding(.leading, 9)
+                        .background(DMTheme.classColor(cls.colorHex).opacity(0.13), in: Capsule())
                         .padding(.horizontal, 4)
                     }
 
@@ -401,7 +482,7 @@ private struct ChatMainView: View {
                                         if att.isProcessing {
                                             ProgressView()
                                                 .controlSize(.mini)
-                                                .tint(DMTheme.accentOrange)
+                                                .tint(DMTheme.actionBlue)
                                                 .frame(width: 14, height: 14)
                                         } else if let td = att.thumbnailData, let nsImg = NSImage(data: td) {
                                             Image(nsImage: nsImg)
@@ -420,13 +501,15 @@ private struct ChatMainView: View {
                                             .lineLimit(1)
                                         Button(action: { store.removeAttachment(att.id) }) {
                                             Image(systemName: "xmark")
-                                                .font(.system(size: 8.5, weight: .bold))
+                                                .font(.system(size: 10, weight: .bold))
                                                 .foregroundStyle(DMTheme.textMuted)
+                                                .frame(width: 24, height: 24)
+                                                .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
+                                        .accessibilityLabel(L10n.t("Remove \(att.name)", "Quitar \(att.name)"))
                                     }
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 3.5)
+                                    .padding(.leading, 9)
                                     .background(DMTheme.elevated, in: Capsule())
                                     .overlay(Capsule().strokeBorder(DMTheme.borderStrong))
                                 }
@@ -453,6 +536,8 @@ private struct ChatMainView: View {
                             .padding(.horizontal, 4)
                         }
                     }
+
+                    SkillSuggestions(skills: store.skillManager, draft: $draft)
 
                     TextField(L10n.askPlaceholder, text: $draft, axis: .vertical)
                         .textFieldStyle(.plain)
@@ -485,6 +570,7 @@ private struct ChatMainView: View {
                             .modifier(UnfoldIn())
                         }
                         .help(L10n.addContext)
+                        .accessibilityLabel(L10n.addContext)
 
                         // Local/orchestrator switch with the model of each side
                         LocalOrchestratorSwitch(store: store, engine: engine)
@@ -496,17 +582,16 @@ private struct ChatMainView: View {
                         }) {
                             HStack(spacing: 4) {
                                 Image(systemName: "brain")
-                                    .font(.system(size: 18, weight: .regular))
+                                    .font(.system(size: 14))
                                     .foregroundStyle(DMTheme.thinkingOrange)
-                                if store.autoThinking {
-                                    Circle()
-                                        .fill(DMTheme.accentBlue)
-                                        .frame(width: 4.5, height: 4.5)
+                                // The wide "Pause now" button needs this room.
+                                if !store.isPausing {
+                                    Text(L10n.t("Think: ", "Pensar: ") + L10n.effortLabel(store.reasoningLevel).lowercased()
+                                         + (store.autoThinking ? L10n.t(" (auto)", " (auto)") : ""))
+                                        .font(DMFont.medium(11.5))
+                                        .foregroundStyle(DMTheme.textSecondary)
+                                        .lineLimit(1)
                                 }
-                                Text(L10n.effortLabel(store.reasoningLevel))
-                                    .font(DMFont.medium(11.5))
-                                    .foregroundStyle(DMTheme.textSecondary)
-                                    .lineLimit(1)
                                 // Con el motor en marcha se muestra su ventana real, no la que pediría el nivel.
                                 let ctxTokens = ContextBudget.displayWindow(
                                     reported: (engine.liveModels.first(where: { $0.id == store.selectedModel }) ?? engine.liveModels.first)?.maxModelLen,
@@ -514,7 +599,7 @@ private struct ChatMainView: View {
                                 )
                                 if ctxTokens > 32768, !store.isPausing {
                                     Text("\(ctxTokens / 1024)K")
-                                        .font(DMFont.mono(9.5, weight: .medium))
+                                        .font(DMFont.mono(10, weight: .medium))
                                         .foregroundStyle(DMTheme.textMuted)
                                 }
                             }
@@ -529,104 +614,25 @@ private struct ChatMainView: View {
                                 dismiss: { showThinkingPopover = false }
                             )
                         }
+                        .accessibilityLabel(L10n.t("Thinking level", "Nivel de pensamiento"))
+                        .accessibilityValue(L10n.effortLabel(store.reasoningLevel))
                         .help(store.autoThinking && !store.lastAutoReason.isEmpty ? store.lastAutoReason : L10n.effortTitle)
 
-                        // Compact Skill / Folder reference picker inside the chat bubble
-                        Menu {
-                            Button(action: { store.pickTemporaryFolder() }) {
-                                Label(L10n.t("Choose Folder…", "Elegir carpeta…"), systemImage: "folder.badge.plus")
+                        if store.workspaceBeforeTemp != nil {
+                            Button { store.clearTemporaryFolder() } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "folder").font(.system(size: 11))
+                                    Text(store.workspaceURL.lastPathComponent).font(DMFont.medium(11.5)).lineLimit(1)
+                                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                                }
+                                .foregroundStyle(DMTheme.textSecondary)
+                                .modifier(ComposerControl())
                             }
+                            .buttonStyle(.plain)
                             .disabled(store.isRunning)
-                            if store.workspaceBeforeTemp != nil {
-                                Button(action: { store.clearTemporaryFolder() }) {
-                                    Label(L10n.t("Remove Folder", "Quitar carpeta"), systemImage: "folder.badge.minus")
-                                }
-                                .disabled(store.isRunning)
-                            }
-                            Menu(L10n.t("Recent folders", "Carpetas recientes")) {
-                                ForEach(store.recentWorkspaces.prefix(4), id: \.path) { url in
-                                    Button(action: {
-                                        store.clearTemporaryFolder()
-                                        store.switchWorkspace(to: url, openBrowser: false)
-                                    }) {
-                                        if url.resolvingSymlinksInPath().path == store.workspaceURL.resolvingSymlinksInPath().path {
-                                            Label(url.lastPathComponent, systemImage: "checkmark")
-                                        } else {
-                                            Text(url.lastPathComponent)
-                                        }
-                                    }
-                                }
-                                Divider()
-                                Button(L10n.openFolder) {
-                                    store.clearTemporaryFolder()
-                                    store.pickWorkspace()
-                                }
-                            }
-                            .disabled(store.isRunning)
-                            Divider()
-                            if store.activeClassId != nil {
-                                Button(role: .destructive, action: { store.setSkillReference(classId: nil) }) {
-                                    Label(L10n.detachClass, systemImage: "xmark.circle")
-                                }
-                                Divider()
-                            }
-                            ForEach(store.classes) { cls in
-                                Menu {
-                                    Button(action: { store.setSkillReference(classId: cls.id, subfolder: "") }) {
-                                        let isExact = store.activeClassId == cls.id && store.activeClassSubfolder.isEmpty
-                                        if isExact {
-                                            Label("\(L10n.skillAllClass) (\(cls.materials.count))", systemImage: "checkmark")
-                                        } else {
-                                            Label("\(L10n.skillAllClass) (\(cls.materials.count))", systemImage: "book.closed")
-                                        }
-                                    }
-                                    if !cls.subfolders.isEmpty {
-                                        Divider()
-                                        ForEach(cls.subfolders, id: \.self) { sf in
-                                            let count = cls.materials.filter { $0.subfolder == sf || $0.subfolder.hasPrefix(sf + "/") }.count
-                                            let isExact = store.activeClassId == cls.id && store.activeClassSubfolder == sf
-                                            Button(action: { store.setSkillReference(classId: cls.id, subfolder: sf) }) {
-                                                let nice = sf.replacingOccurrences(of: "/", with: " › ")
-                                                if isExact {
-                                                    Label("\(nice) (\(count))", systemImage: "checkmark")
-                                                } else {
-                                                    Label("\(nice) (\(count))", systemImage: "folder")
-                                                }
-                                            }
-                                        }
-                                    }
-                                } label: {
-                                    Label(cls.name, systemImage: "book.closed.fill")
-                                }
-                            }
-                            Divider()
-                            Button(action: { store.showNewClassSheet = true }) {
-                                Label(L10n.newClass, systemImage: "plus")
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: store.activeClass == nil && store.workspaceBeforeTemp == nil ? "at" : "folder.fill")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(store.activeClass.map { Color(hex: $0.colorHex) } ?? DMTheme.textMuted)
-                                // The wide "Pause now" button needs this room.
-                                if !store.isPausing {
-                                    Text(skillChipLabel)
-                                        .font(DMFont.medium(11.5))
-                                        .foregroundStyle(store.activeClass == nil ? DMTheme.textSecondary : DMTheme.textPrimary)
-                                        .lineLimit(1)
-                                }
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 8, weight: .semibold))
-                                    .foregroundStyle(DMTheme.textMuted)
-                            }
-                            .modifier(ComposerControl(fill: store.activeClass.map { Color(hex: $0.colorHex).opacity(0.12) } ?? .clear))
+                            .help(L10n.t("Remove Folder", "Quitar carpeta"))
+                            .accessibilityLabel(L10n.t("Remove folder \(store.workspaceURL.lastPathComponent)", "Quitar la carpeta \(store.workspaceURL.lastPathComponent)"))
                         }
-                        .menuStyle(.button)
-                        .buttonStyle(.plain)
-                        .menuIndicator(.hidden)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
-                        .help(L10n.skillFocus)
 
                         Spacer()
 
@@ -650,7 +656,7 @@ private struct ChatMainView: View {
                                     .font(DMFont.medium(11.5))
                                     .foregroundStyle(DMTheme.textSecondary)
                                 Image(systemName: "chevron.down")
-                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(DMTheme.textMuted)
                             }
                             .modifier(ComposerControl())
@@ -669,7 +675,7 @@ private struct ChatMainView: View {
                                 Image(systemName: "stop.fill")
                                     .font(.system(size: 10.5, weight: .bold))
                                     .foregroundStyle(.white)
-                                    .modifier(ComposerControl(fill: DMTheme.danger, circle: true))
+                                    .modifier(ComposerControl(fill: DMTheme.dangerFill, circle: true))
                             }
                             .buttonStyle(.plain)
                             .help(L10n.t("Stop: ends the task", "Detener: termina la tarea"))
@@ -764,47 +770,13 @@ private struct ChatMainView: View {
         return modelHasVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision == true)
     }
 
-    private var skillChipLabel: String {
-        if store.workspaceBeforeTemp != nil {
-            return store.workspaceURL.lastPathComponent
-        }
-        guard let cls = store.activeClass else {
-            return L10n.t("Folder", "Carpeta")
-        }
-        if !store.activeClassSubfolder.isEmpty {
-            return URL(fileURLWithPath: store.activeClassSubfolder).lastPathComponent
-        }
-        return cls.name
-    }
-
-    /// Uses explicit `update_plan` steps when the model called `update_plan`, or automatically
-    /// synthesizes live progress rows from the current turn's tool calls so the Antigravity-style
-    /// step card always appears during multi-step work and disappears cleanly when finished.
-    private func livePlanSteps() -> [PlanStep] {
-        if !store.planSteps.isEmpty {
-            return store.planSteps
-        }
-        guard store.isRunning else { return [] }
-        guard let lastMsg = store.messages.last,
-              lastMsg.role == .assistant,
-              !lastMsg.toolCalls.isEmpty else {
-            let label = store.statusText.isEmpty ? L10n.thinking : store.statusText
-            return [PlanStep(title: label, status: "in_progress")]
-        }
-        let recent = Array(lastMsg.toolCalls.suffix(5))
-        var rows: [PlanStep] = recent.map { tc in
-            let st: String
-            if tc.ok == true { st = "done" }
-            else if tc.ok == false { st = "failed" }
-            else { st = "in_progress" }
-            let label = tc.summary.isEmpty ? L10n.t("Running \(tc.shownName)", "Ejecutando \(tc.shownName)") : "\(tc.shownName) · \(tc.summary)"
-            return PlanStep(title: label, status: st)
-        }
-        if rows.allSatisfy({ $0.status == "done" || $0.status == "failed" }) {
-            let nextLabel = store.statusText.isEmpty ? L10n.t("Preparing next step…", "Preparando siguiente paso…") : store.statusText
-            rows.append(PlanStep(title: nextLabel, status: "in_progress"))
-        }
-        return rows
+    /// Found by id, so a view that outlives its message never reads past the end of the list.
+    private func message(_ id: String) -> Binding<UIMessage> {
+        let now = store.messages.first { $0.id == id } ?? UIMessage(id: id, role: .assistant)
+        return Binding(
+            get: { store.messages.first { $0.id == id } ?? now },
+            set: { new in if let i = store.messages.firstIndex(where: { $0.id == id }) { store.messages[i] = new } }
+        )
     }
 
     /// Options are only active on the latest answer, once the agent has finished.
@@ -827,6 +799,7 @@ private struct AddContextPopoverView: View {
     @Binding var draft: String
     let dismiss: () -> Void
 
+    @AppStorage(ClassesFeature.key) private var usesClasses = true
     @State private var panel: String = "root" // root | folder | mentions | actions
 
     var body: some View {
@@ -855,6 +828,11 @@ private struct AddContextPopoverView: View {
                 popRow(icon: "square.and.pencil", title: L10n.ctxActions, showChevron: true) {
                     panel = "actions"
                 }
+                popRow(icon: "checkmark.seal", title: L10n.t("Checks", "Comprobaciones"),
+                       trailing: store.checks.isEmpty ? nil : "\(store.checks.count)") {
+                    dismiss()
+                    store.showChecks = true
+                }
                 popRow(
                     icon: "externaldrive.badge.icloud",
                     title: L10n.ctxDrive,
@@ -870,25 +848,38 @@ private struct AddContextPopoverView: View {
                     dismiss()
                     store.pickWorkspace()
                 }
-                if !store.classes.isEmpty {
+                popRow(icon: "folder", title: L10n.t("Only for this chat…", "Solo para este chat…")) {
+                    dismiss()
+                    store.pickTemporaryFolder()
+                }
+                ForEach(store.recentWorkspaces.prefix(4), id: \.path) { url in
+                    popRow(icon: url.resolvingSymlinksInPath().path == store.workspaceURL.resolvingSymlinksInPath().path ? "checkmark" : "clock", title: url.lastPathComponent) {
+                        dismiss()
+                        store.clearTemporaryFolder()
+                        store.switchWorkspace(to: url, openBrowser: false)
+                    }
+                }
+                if usesClasses, !store.classes.isEmpty {
                     Rectangle().fill(DMTheme.divider).frame(height: 1).padding(.vertical, 3)
                     ForEach(store.classes) { cls in
-                        popRow(icon: "book.closed.fill", title: cls.name, iconColor: Color(hex: cls.colorHex)) {
+                        popRow(icon: "book.closed.fill", title: cls.name, iconColor: DMTheme.classColor(cls.colorHex)) {
                             store.setSkillReference(classId: cls.id, subfolder: "")
                             dismiss()
                         }
                         ForEach(cls.subfolders, id: \.self) { sf in
-                            popRow(icon: "folder", title: "  \(sf.replacingOccurrences(of: "/", with: " › "))", iconColor: Color(hex: cls.colorHex)) {
+                            popRow(icon: "folder", title: "  \(sf.replacingOccurrences(of: "/", with: " › "))", iconColor: DMTheme.classColor(cls.colorHex)) {
                                 store.setSkillReference(classId: cls.id, subfolder: sf)
                                 dismiss()
                             }
                         }
                     }
                 }
-                Rectangle().fill(DMTheme.divider).frame(height: 1).padding(.vertical, 3)
-                popRow(icon: "plus", title: L10n.newClass) {
-                    dismiss()
-                    store.showNewClassSheet = true
+                if usesClasses {
+                    Rectangle().fill(DMTheme.divider).frame(height: 1).padding(.vertical, 3)
+                    popRow(icon: "plus", title: L10n.newClass) {
+                        dismiss()
+                        store.showNewClassSheet = true
+                    }
                 }
             } else if panel == "project" {
                 backHeader(L10n.t("Project", "Proyecto"))
@@ -908,14 +899,14 @@ private struct AddContextPopoverView: View {
             } else if panel == "mentions" {
                 backHeader(L10n.ctxMentions)
                 ForEach(store.classes) { cls in
-                    popRow(icon: "book.closed", title: "@\(cls.name)", iconColor: Color(hex: cls.colorHex)) {
+                    popRow(icon: "book.closed", title: "@\(cls.name)", iconColor: DMTheme.classColor(cls.colorHex)) {
                         store.setSkillReference(classId: cls.id, subfolder: "")
                         draft += (draft.isEmpty || draft.hasSuffix(" ") ? "" : " ") + "@\(cls.name) "
                         dismiss()
                     }
                     ForEach(cls.subfolders.prefix(6), id: \.self) { sf in
                         let short = URL(fileURLWithPath: sf).lastPathComponent
-                        popRow(icon: "folder", title: "  @\(short)", iconColor: Color(hex: cls.colorHex)) {
+                        popRow(icon: "folder", title: "  @\(short)", iconColor: DMTheme.classColor(cls.colorHex)) {
                             store.setSkillReference(classId: cls.id, subfolder: sf)
                             draft += (draft.isEmpty || draft.hasSuffix(" ") ? "" : " ") + "@\(short) "
                             dismiss()
@@ -948,9 +939,9 @@ private struct AddContextPopoverView: View {
                     draft = L10n.t("Search the web using web_search for ", "Busca en la web usando web_search sobre ")
                     dismiss()
                 }
-                if !store.skillManager.skills.isEmpty {
+                if !store.skillManager.enabled.isEmpty {
                     Rectangle().fill(DMTheme.divider).frame(height: 1).padding(.vertical, 3)
-                    ForEach(store.skillManager.skills) { sk in
+                    ForEach(store.skillManager.enabled) { sk in
                         let pinned = store.pinnedSkillIds.contains(sk.id)
                         popRow(
                             icon: pinned ? "checkmark.circle.fill" : "wand.and.stars",
@@ -1075,7 +1066,7 @@ private struct DriveSetupSheetView: View {
                 Spacer()
                 Button(L10n.done) { dismiss() }
                     .buttonStyle(.borderedProminent)
-                    .tint(DMTheme.accentBlue)
+                    .tint(DMTheme.actionBlue)
                     .controlSize(.small)
             }
 
@@ -1197,12 +1188,24 @@ private struct MinimalWelcomeView: View {
                     .font(DMFont.bold(34))
                     .foregroundStyle(DMTheme.textPrimary)
 
-                Text(L10n.t("Reasoning, vision, web, files and PDF, and shell, running on \(activeModelName).", "Razonamiento, visión, web, archivos, PDF y terminal, con \(activeModelName)."))
-                    .font(DMFont.regular(13.5))
-                    .foregroundStyle(DMTheme.textSecondary)
+                if store.selectedModel.isEmpty, engine.liveModels.isEmpty {
+                    HStack(spacing: 10) {
+                        Text(L10n.t("Choose a model to start.", "Elige un modelo para empezar."))
+                            .font(DMFont.regular(13.5))
+                            .foregroundStyle(DMTheme.textSecondary)
+                        Button(L10n.t("Choose model…", "Elegir modelo…")) {
+                            store.requestedSettingsCategory = SettingsCategory.engine.rawValue
+                            store.showSettings = true
+                        }
+                    }
+                } else {
+                    Text(L10n.t("It reads, writes and runs in your project with \(activeModelName).", "Lee, escribe y ejecuta en tu proyecto con \(activeModelName)."))
+                        .font(DMFont.regular(13.5))
+                        .foregroundStyle(DMTheme.textSecondary)
+                }
             }
 
-            HStack(spacing: 10) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 10)], spacing: 10) {
                 welcomeCard(
                     icon: "folder",
                     motion: .tilt,
@@ -1232,6 +1235,7 @@ private struct MinimalWelcomeView: View {
                     action: { onSelect(L10n.starterPlanPrompt) }
                 )
             }
+            FeatureTip(store: store)
         }
         .frame(maxWidth: 800, alignment: .leading)
         .padding(.horizontal, 24)
@@ -1280,13 +1284,18 @@ private struct MinimalWelcomeView: View {
 
 private struct MessageRow: View {
     @Binding var msg: UIMessage
+    /// Answers of the same task in the chats it came from.
+    var earlier: [Binding<UIMessage>] = []
+    var showsLog = true
+
+    private var start: Date? { earlier.first?.wrappedValue.timestamp ?? msg.timestamp }
 
     private var replyTimes: String {
         let modelName = msg.replyModelLabel ?? "Qwen / Local"
-        if let end = msg.endedAt {
-            return L10n.t("Started \(clock(msg.timestamp)) · Ended \(clock(end))", "Inicio \(clock(msg.timestamp)) · Fin \(clock(end))") + " · \(modelName)"
+        if let end = msg.endedAt, !msg.isStreaming {
+            return L10n.t("Started \(clock(start)) · Ended \(clock(end))", "Inicio \(clock(start)) · Fin \(clock(end))") + " · \(modelName)"
         }
-        return L10n.t("Started", "Inicio") + " \(clock(msg.timestamp)) · \(modelName)"
+        return L10n.t("Started", "Inicio") + " \(clock(start)) · \(modelName)"
     }
 
     var body: some View {
@@ -1297,6 +1306,7 @@ private struct MessageRow: View {
                 Spacer(minLength: 96)
                 VStack(alignment: .trailing, spacing: 6) {
                     Text(msg.text)
+                        .font(DMFont.regular(13.5 * DMFont.chatScale))
                         .textSelection(.enabled)
                         .multilineTextAlignment(.leading)
                         .padding(.horizontal, 16)
@@ -1307,7 +1317,7 @@ private struct MessageRow: View {
                                 .strokeBorder(DMTheme.userBubbleBorder, lineWidth: 1)
                         )
                         .frame(maxWidth: 540, alignment: .trailing)
-                    MessageFooter(label: clock(msg.timestamp), copyText: msg.text)
+                    MessageFooter(label: clock(msg.timestamp), copyText: msg.text, detail: exact(msg.timestamp))
                 }
             }
         } else {
@@ -1315,7 +1325,17 @@ private struct MessageRow: View {
             // no bubble, no background fill, no card border (ChatGPT document aesthetic).
             VStack(alignment: .leading, spacing: 10) {
                 if !msg.reasoning.isEmpty || !msg.toolCalls.isEmpty || msg.isStreaming {
-                    CompactActivityView(msg: $msg)
+                    CompactActivityView(msg: $msg, earlier: earlier)
+                }
+
+                let parts = earlier.map(\.wrappedValue) + [msg]
+                let rows = WorkLog.rows(parts, running: msg.isStreaming)
+                if showsLog, !rows.isEmpty {
+                    WorkLogCard(rows: rows, detail: msg.plan.isEmpty ? nil : msg.notes.last)
+                }
+
+                ForEach(earlier.map(\.wrappedValue).filter { !$0.text.isEmpty }) { part in
+                    MarkdownBlockView(text: part.text)
                 }
 
                 if !msg.text.isEmpty {
@@ -1336,7 +1356,8 @@ private struct MessageRow: View {
 
                 MessageFooter(
                     label: replyTimes,
-                    copyText: msg.isStreaming ? "" : [msg.text, msg.errorText ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                    copyText: msg.isStreaming ? "" : [msg.text, msg.errorText ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n"),
+                    detail: [exact(start), exact(msg.endedAt)].filter { !$0.isEmpty }.joined(separator: " – ")
                 )
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1345,19 +1366,23 @@ private struct MessageRow: View {
     }
 }
 
+private func exact(_ date: Date?) -> String { date?.formatted(date: .abbreviated, time: .standard) ?? "" }
+
 private func clock(_ date: Date?) -> String {
-    date?.formatted(date: .omitted, time: .standard) ?? ""
+    date?.formatted(date: .omitted, time: .shortened) ?? ""
 }
 
 private struct MessageFooter: View {
     let label: String
     let copyText: String
+    /// Exact times, on hover.
+    var detail = ""
     @State private var copied = false
 
     var body: some View {
         HStack(spacing: 8) {
             if !label.isEmpty {
-                Text(label)
+                Text(label).help(detail)
             }
             if !copyText.isEmpty {
                 Button {
@@ -1537,7 +1562,7 @@ struct PausedTaskCard: View {
                         .foregroundStyle(step.status == "pending" ? DMTheme.textSecondary : DMTheme.textPrimary)
                         .lineLimit(2)
                     Spacer(minLength: 8)
-                    pill(step.status)
+                    StatusPill(status: step.status == "in_progress" ? "stopped" : step.status)
                 }
                 .padding(.vertical, 8)
                 .accessibilityElement(children: .combine)
@@ -1568,151 +1593,11 @@ struct PausedTaskCard: View {
     }
 
     private var line: some View { Rectangle().fill(DMTheme.divider).frame(height: 1) }
-
-    private func pill(_ status: String) -> some View {
-        let (text, tone): (String, StatusTone?) = switch status {
-        case "done": (L10n.t("Done", "Listo"), .success)
-        case "in_progress": (L10n.t("Halfway", "A medias"), .warning)
-        case "failed": (L10n.t("Failed", "Falló"), .danger)
-        case "skipped": (L10n.t("Skipped", "Omitido"), nil)
-        default: (L10n.t("To do", "Falta"), nil)
-        }
-        return Text(text)
-            .font(DMFont.medium(11.5))
-            .foregroundStyle(tone?.foreground ?? DMTheme.textSecondary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 2.5)
-            .background(tone?.background ?? DMTheme.elevated, in: Capsule())
-            .fixedSize()
-    }
-}
-
-private struct CompactPlanCard: View {
-    let steps: [PlanStep]
-    var isRunning: Bool = false
-    var statusText: String = ""
-    var startedAt: Date? = nil
-    @State private var expanded: Bool = true
-
-    private var activeIndex: Int? {
-        if let idx = steps.firstIndex(where: { $0.status == "in_progress" }) {
-            return idx
-        }
-        guard isRunning else { return nil }
-        return steps.firstIndex(where: { $0.status == "pending" })
-    }
-
-    var body: some View {
-        let currentIdx = activeIndex
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 0) {
-                if expanded {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(Array(steps.enumerated()), id: \.offset) { idx, step in
-                            let effectiveStatus: String = {
-                                if step.status == "done" || step.status == "failed" || step.status == "skipped" {
-                                    return step.status
-                                }
-                                return (idx == currentIdx) ? "in_progress" : "pending"
-                            }()
-                            HStack(spacing: 11) {
-                                planStepIcon(effectiveStatus, rowIndex: idx)
-                                    .frame(width: 15, height: 15)
-                                Text(step.title)
-                                    .font(effectiveStatus == "in_progress" ? DMFont.demi(13.5) : DMFont.regular(13.5))
-                                    .foregroundStyle(effectiveStatus == "done" ? DMTheme.textMuted : (effectiveStatus == "in_progress" ? DMTheme.textPrimary : DMTheme.textSecondary))
-                                    .lineLimit(1)
-                                Spacer()
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 15)
-                    .padding(.vertical, 13)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.14)) { expanded.toggle() }
-                    }
-                } else {
-                    let done = steps.filter { $0.status == "done" }.count
-                    HStack(spacing: 8) {
-                        if isRunning {
-                            FourDotSpinner()
-                                .frame(width: 14, height: 14)
-                        } else {
-                            Image(systemName: "checklist")
-                                .font(.system(size: 11))
-                                .foregroundStyle(DMTheme.accentOrangeLight)
-                        }
-                        Text("\(L10n.activePlan) (\(done)/\(steps.count))")
-                            .font(DMFont.medium(12))
-                            .foregroundStyle(DMTheme.textSecondary)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(DMTheme.textMuted)
-                    }
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 9)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.14)) { expanded.toggle() }
-                    }
-                }
-            }
-            .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
-
-            // Live activity line with animated elapsed timer right beneath the card (matching Antigravity cue)
-            if isRunning {
-                TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
-                    let secs = max(0, Int(ctx.date.timeIntervalSince(startedAt ?? ctx.date)))
-                    HStack(spacing: 8) {
-                        Text(statusText.isEmpty ? L10n.thinking : statusText)
-                            .font(DMFont.regular(12.5))
-                            .foregroundStyle(DMTheme.textMuted)
-                            .lineLimit(1)
-                        Text(formatElapsed(secs))
-                            .font(DMFont.mono(11.5))
-                            .foregroundStyle(DMTheme.textMuted.opacity(0.8))
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(DMTheme.textMuted.opacity(0.6))
-                        Spacer()
-                    }
-                    .padding(.horizontal, 4)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func planStepIcon(_ status: String, rowIndex: Int) -> some View {
-        switch status {
-        case "in_progress":
-            FourDotSpinner()
-                .id("spinner-\(rowIndex)")
-        case "done":
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 13.5, weight: .regular))
-                .foregroundStyle(DMTheme.success)
-        case "failed":
-            Image(systemName: "xmark.circle.fill")
-                .font(.system(size: 13.5, weight: .regular))
-                .foregroundStyle(DMTheme.danger)
-        case "skipped":
-            Image(systemName: "arrow.uturn.right.circle")
-                .font(.system(size: 13.5, weight: .regular))
-                .foregroundStyle(DMTheme.textMuted)
-        default:
-            Circle()
-                .strokeBorder(DMTheme.textMuted.opacity(0.75), lineWidth: 1.2)
-                .frame(width: 12.5, height: 12.5)
-        }
-    }
 }
 
 private struct CompactActivityView: View {
     @Binding var msg: UIMessage
+    var earlier: [Binding<UIMessage>] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1734,7 +1619,7 @@ private struct CompactActivityView: View {
                                 .foregroundStyle(DMTheme.textMuted)
                         }
                         Image(systemName: msg.activityExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(DMTheme.textMuted)
                     }
                     .padding(.vertical, 2)
@@ -1761,7 +1646,7 @@ private struct CompactActivityView: View {
                                         .foregroundStyle(DMTheme.textSecondary)
                                     Spacer()
                                     Image(systemName: msg.reasoningExpanded ? "chevron.down" : "chevron.right")
-                                        .font(.system(size: 8.5, weight: .semibold))
+                                        .font(.system(size: 10, weight: .semibold))
                                         .foregroundStyle(DMTheme.textMuted)
                                 }
                                 .padding(.horizontal, 10)
@@ -1787,6 +1672,9 @@ private struct CompactActivityView: View {
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DMTheme.border))
                     }
 
+                    ForEach(earlier.indices, id: \.self) { i in
+                        ForEach(earlier[i].toolCalls) { $call in CompactToolRow(call: $call) }
+                    }
                     ForEach($msg.toolCalls) { $call in
                         CompactToolRow(call: $call)
                     }
@@ -1801,15 +1689,17 @@ private struct CompactActivityView: View {
         }
     }
 
+    private var before: Int { earlier.reduce(0) { $0 + ($1.wrappedValue.elapsedSeconds ?? 0) } }
+
     private func computeSeconds(now: Date) -> Int {
         if msg.isStreaming, let start = msg.startedAt {
-            return max(1, Int(now.timeIntervalSince(start)))
+            return max(1, Int(now.timeIntervalSince(start))) + before
         }
-        return msg.elapsedSeconds ?? 0
+        return (msg.elapsedSeconds ?? 0) + before
     }
 
     private var summaryLabel: String {
-        let tcCount = msg.toolCalls.count
+        let tcCount = msg.toolCalls.count + earlier.reduce(0) { $0 + $1.wrappedValue.toolCalls.count }
         if msg.isStreaming {
             if let running = msg.toolCalls.last(where: { $0.ok == nil }) {
                 return L10n.runningTool(running.shownName, tcCount)
@@ -1853,7 +1743,7 @@ private struct CompactToolRow: View {
                             .foregroundStyle(DMTheme.textMuted)
                     }
                     Image(systemName: call.expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 8.5))
+                        .font(.system(size: 10))
                         .foregroundStyle(DMTheme.textMuted)
                 }
                 .padding(.horizontal, 10)
@@ -1884,14 +1774,14 @@ private struct CompactToolRow: View {
                                 }
                                 .font(DMFont.demi(11))
                                 .buttonStyle(.borderedProminent)
-                                .tint(DMTheme.accentOrange)
-                                .controlSize(.mini)
+                                .tint(DMTheme.actionBlue)
+                                .controlSize(.small)
                                 Button(L10n.showInFinder) {
                                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: imgPath)])
                                 }
                                 .font(DMFont.regular(11))
                                 .buttonStyle(.bordered)
-                                .controlSize(.mini)
+                                .controlSize(.small)
                             }
                         }
                         .padding(6)
@@ -1910,14 +1800,14 @@ private struct CompactToolRow: View {
                             }
                             .font(DMFont.demi(11))
                             .buttonStyle(.borderedProminent)
-                            .tint(DMTheme.accentOrange)
-                            .controlSize(.mini)
+                            .tint(DMTheme.actionBlue)
+                            .controlSize(.small)
                             Button(L10n.showInFinder) {
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: pdf)])
                             }
                             .font(DMFont.regular(11))
                             .buttonStyle(.bordered)
-                            .controlSize(.mini)
+                            .controlSize(.small)
                         }
                         .padding(6)
                     } else if let diff = call.diff, !diff.isEmpty {
@@ -2088,7 +1978,7 @@ private struct CollapsibleRightPanel: View {
                                         }
                                         .font(DMFont.regular(10.5))
                                         .buttonStyle(.bordered)
-                                        .controlSize(.mini)
+                                        .controlSize(.small)
                                     }
                                     Spacer()
                                     Button(store.saveFlash ? L10n.saved : L10n.save) {
@@ -2096,8 +1986,8 @@ private struct CollapsibleRightPanel: View {
                                     }
                                     .font(DMFont.demi(10.5))
                                     .buttonStyle(.borderedProminent)
-                                    .tint(DMTheme.accentOrange)
-                                    .controlSize(.mini)
+                                    .tint(DMTheme.actionBlue)
+                                    .controlSize(.small)
                                 }
                                 if store.previewMarkdown {
                                     MarkdownBlockView(text: store.openFileContent)
@@ -2206,7 +2096,7 @@ private struct CollapsibleSection<Content: View>: View {
                         .lineLimit(1)
                     Spacer()
                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(DMTheme.textMuted)
                 }
                 .padding(.horizontal, 11)
@@ -2351,32 +2241,6 @@ private struct SidebarContextCard: View {
     }
 }
 
-struct SettingsSidebarButton: View {
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: hovering ? "gearshape.fill" : "gearshape")
-                .font(.system(size: 16, weight: .medium))
-                .hoverMotion(.spin)
-                .foregroundStyle(hovering ? AnyShapeStyle(DMTheme.brandGradient) : AnyShapeStyle(DMTheme.cloverIdle))
-                .frame(width: 32, height: 32)
-                .background(
-                    hovering ? DMTheme.overlayTint : Color.clear,
-                    in: Circle()
-                )
-                .contentShape(Circle())
-        }
-        .buttonStyle(.motion)
-        .onHover { inside in
-            withAnimation(.easeOut(duration: 0.14)) { hovering = inside }
-        }
-        .help("\(L10n.settings) (⌘,)")
-        .accessibilityLabel(L10n.settings)
-    }
-}
-
 private struct ContextMenuRow: View {
     let icon: String
     let title: String
@@ -2399,7 +2263,7 @@ private struct ContextMenuRow: View {
                     .lineLimit(1)
                 if let badge {
                     Text(badge)
-                        .font(DMFont.demi(9.5))
+                        .font(DMFont.demi(10))
                         .textCase(.uppercase)
                         .tracking(0.5)
                         .foregroundStyle(DMTheme.accentOrange)
@@ -2438,6 +2302,8 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     case imageGen
     case storage
     case skills
+    case memory
+    case schedule
     case connections
     case general
     case logs
@@ -2450,6 +2316,8 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .imageGen: return L10n.t("Image Generation", "Crear imágenes")
         case .storage: return L10n.catStorageTitle
         case .skills: return L10n.t("Skills", "Skills")
+        case .memory: return L10n.t("Memory", "Memoria")
+        case .schedule: return L10n.t("Scheduled tasks", "Tareas programadas")
         case .connections: return L10n.t("Connections", "Conexiones")
         case .general: return L10n.catGeneralTitle
         case .logs: return L10n.catLogsTitle
@@ -2459,9 +2327,11 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .engine: return L10n.catEngineSub
-        case .imageGen: return L10n.t("Local 4-bit models inside Splash's folder (0 MB idle) and optional OpenAI / Gemini cloud APIs", "Modelos locales 4-bit en la carpeta de Splash (0 MB en reposo) y APIs opcionales de OpenAI / Gemini")
+        case .imageGen: return L10n.t("On this Mac, or with your OpenAI or Gemini account", "En esta Mac, o con tu cuenta de OpenAI o Gemini")
         case .storage: return L10n.catStorageSub
-        case .skills: return L10n.t("Loaded SKILL.md packs (logo-design, SwiftUI/Xcode, Study & custom skills)", "Skills cargadas (logo-design, SwiftUI/Xcode, Estudio y personalizadas)")
+        case .skills: return L10n.t("Instructions the agent follows for certain tasks", "Instrucciones que el agente sigue en ciertas tareas")
+        case .memory: return L10n.t("What the agent remembers between chats. It stays on this Mac", "Lo que el agente recuerda entre chats. Se queda en esta Mac")
+        case .schedule: return L10n.t("They run while DarkMatter is open", "Se ejecutan mientras DarkMatter está abierta")
         case .connections: return L10n.t("External tools for the agent (MCP)", "Herramientas externas para el agente (MCP)")
         case .general: return L10n.catGeneralSub
         case .logs: return L10n.catLogsSub
@@ -2474,6 +2344,8 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .imageGen: return "photo.on.rectangle.angled"
         case .storage: return "externaldrive"
         case .skills: return "wand.and.stars"
+        case .memory: return "bookmark"
+        case .schedule: return "clock"
         case .connections: return "powerplug"
         case .general: return "gearshape"
         case .logs: return "terminal"
@@ -2481,15 +2353,17 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     }
 }
 
-private struct SettingsWorkspaceView: View {
+struct SettingsWorkspaceView: View {
     @ObservedObject var store: AgentStore
     @ObservedObject var engine: EngineManager
     @AppStorage("dm_appearance") private var appearanceRaw: String = AppearancePreference.system.rawValue
     @AppStorage(L10n.languageKey) private var languageRaw: String = AppLanguage.system.rawValue
     @AppStorage(AutoContinue.key) private var autoContinue: Bool = false
     @AppStorage(EngineManager.saveMemoryKey) private var saveMemory: Bool = false
+    @AppStorage(ClassesFeature.key) private var usesClasses = true
 
-    @State private var selected: SettingsCategory = .engine
+    /// Reopens on the page used last.
+    @AppStorage("dm_settings_page") private var selected: SettingsCategory = .general
     @State private var searchQuery: String = ""
     @State private var modelToDelete: SharedModelInfo? = nil
 
@@ -2505,25 +2379,6 @@ private struct SettingsWorkspaceView: View {
         HStack(spacing: 0) {
             // Left frosted settings rail (Screenshot 2)
             VStack(alignment: .leading, spacing: 0) {
-                Button(action: { store.showSettings = false }) {
-                    HStack(spacing: 7) {
-                        Image(systemName: "arrow.left")
-                            .font(.system(size: 12, weight: .medium))
-                        Text(L10n.backToApp)
-                            .font(DMFont.medium(13))
-                    }
-                    .foregroundStyle(DMTheme.textSecondary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(.top, 36)
-                .padding(.horizontal, 8)
-                .overlay(alignment: .trailing) {
-                    EmptyView()
-                }
-
                 // Search bar pill
                 HStack(spacing: 7) {
                     Image(systemName: "magnifyingglass")
@@ -2539,12 +2394,14 @@ private struct SettingsWorkspaceView: View {
                 .background(DMTheme.overlayTint, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DMTheme.border))
                 .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.top, 40)
+                .padding(.bottom, 10)
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        settingsGroup(title: L10n.sectionEngine, items: [.engine, .imageGen, .storage])
-                        settingsGroup(title: L10n.sectionApp, items: [.skills, .connections, .general, .logs])
+                        settingsGroup(title: L10n.sectionApp, items: [.general])
+                        settingsGroup(title: L10n.t("Agent", "Agente"), items: [.skills, .memory, .schedule, .connections])
+                        settingsGroup(title: L10n.sectionEngine, items: [.engine, .imageGen, .storage, .logs])
                     }
                     .padding(.horizontal, 10)
                     .padding(.top, 6)
@@ -2589,7 +2446,6 @@ private struct SettingsWorkspaceView: View {
                             }
                         }
                         Spacer()
-                        DownloadsToolbarButton(downloads: store.downloads)
                     }
                     .padding(.bottom, 26)
 
@@ -2602,6 +2458,10 @@ private struct SettingsWorkspaceView: View {
                         storageSection
                     case .skills:
                         skillsSection
+                    case .memory:
+                        MemorySettingsView(memory: store.memory, store: store)
+                    case .schedule:
+                        ScheduleSettingsView(schedule: store.schedule, store: store)
                     case .connections:
                         ConnectionsSettingsView(mcp: store.mcp, workspace: store.workspaceURL)
                     case .general:
@@ -2611,14 +2471,15 @@ private struct SettingsWorkspaceView: View {
                     }
                 }
                 .frame(maxWidth: 720, alignment: .leading)
-                .padding(.horizontal, 48)
-                .padding(.top, 48)
+                .padding(.horizontal, 36)
+                .padding(.top, 40)
                 .padding(.bottom, 40)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .background(DMTheme.canvas)
         }
         .ignoresSafeArea(.container, edges: .top)
+        .navigationTitle(selected.title)
         .onAppear {
             if let req = store.requestedSettingsCategory, let cat = SettingsCategory(rawValue: req) {
                 selected = cat
@@ -2722,9 +2583,9 @@ private struct SettingsWorkspaceView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 16)
-                control()
+                control().fixedSize()
             }
-            .padding(.vertical, 16)
+            .padding(.vertical, 14)
             Rectangle().fill(DMTheme.divider).frame(height: 1)
         }
     }
@@ -2766,7 +2627,6 @@ private struct SettingsWorkspaceView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 260)
                 .onChange(of: store.selectedPreset) { _, _ in
                     store.saveConfig()
                 }
@@ -2891,7 +2751,7 @@ private struct SettingsWorkspaceView: View {
                 title: L10n.modelsLabel,
                 description: EngineManager.sharedModelsDir.path
             ) {
-                TagPill(text: L10n.t("ZERO DUPLICATION", "SIN DUPLICADOS"), color: DMTheme.accentBlue)
+                TagPill(text: L10n.t("Shared", "Compartida"), color: DMTheme.accentBlue)
             }
 
             settingsRow(
@@ -2922,8 +2782,8 @@ private struct SettingsWorkspaceView: View {
 
             if let hit = engine.cacheHitRate {
                 settingsRow(
-                    title: L10n.t("Prefix Cache", "Caché de prefijos"),
-                    description: L10n.t("Shareable KV/state cache reused across multi-turn prompts.", "Caché KV reutilizada entre turnos para reducir TTFT.")
+                    title: L10n.t("Reused text", "Texto reutilizado"),
+                    description: L10n.t("Share of earlier text that did not have to be processed again.", "Parte del texto anterior que no hubo que procesar otra vez.")
                 ) {
                     Text(String(format: "%.0f%%", hit * 100))
                         .font(DMFont.mono(12, weight: .semibold))
@@ -2944,50 +2804,7 @@ private struct SettingsWorkspaceView: View {
         }
     }
 
-    private var skillsSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                settingsSectionHeading(L10n.t("Installed Skills", "Skills instaladas"))
-                Spacer()
-                Button(action: { store.skillManager.reloadSkills() }) {
-                    Label(L10n.t("Reload", "Recargar"), systemImage: "arrow.clockwise")
-                        .font(DMFont.medium(11.5))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-
-            ForEach(store.skillManager.skills) { sk in
-                let pinned = store.pinnedSkillIds.contains(sk.id)
-                settingsRow(
-                    title: "\(sk.name) · \(sk.source)",
-                    description: sk.description.isEmpty ? sk.directoryPath : sk.description
-                ) {
-                    Toggle("", isOn: Binding(
-                        get: { pinned },
-                        set: { on in
-                            if on { store.pinnedSkillIds.insert(sk.id) }
-                            else { store.pinnedSkillIds.remove(sk.id) }
-                        }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(DMTheme.accentOrange)
-                }
-            }
-
-            settingsRow(
-                title: L10n.t("Global Skills Folder", "Carpeta global de skills"),
-                description: SkillManager.globalSkillsDir.path
-            ) {
-                Button(L10n.openInFinder) {
-                    NSWorkspace.shared.open(SkillManager.globalSkillsDir)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-        }
-    }
+    private var skillsSection: some View { SkillsSettingsView(skills: store.skillManager, store: store) }
 
     private var generalSection: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -3003,7 +2820,6 @@ private struct SettingsWorkspaceView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 140)
             }
 
             settingsRow(
@@ -3021,7 +2837,20 @@ private struct SettingsWorkspaceView: View {
                     ForEach(AppLanguage.allCases) { Text($0.name).tag($0) }
                 }
                 .labelsHidden()
-                .frame(width: 160)
+            }
+
+            settingsRow(
+                title: L10n.classesSection,
+                description: L10n.t("For students: folders with your documents, and answers that cite the page. Turning it off hides them without deleting anything.",
+                                    "Para estudiantes: carpetas con tus documentos y respuestas que citan la página. Al apagarlo se ocultan, sin borrar nada.")
+            ) {
+                Toggle("", isOn: $usesClasses).labelsHidden().toggleStyle(.switch).tint(DMTheme.actionBlue)
+                    .accessibilityLabel(L10n.classesSection)
+                    .onChange(of: usesClasses) { _, on in
+                        guard !on else { return }
+                        if store.activeClassId != nil { store.setSkillReference(classId: nil) }
+                        if store.sidebarSection == .classes { store.sidebarSection = .chat }
+                    }
             }
 
             settingsSectionHeading(L10n.permissionsHeader)
@@ -3033,11 +2862,11 @@ private struct SettingsWorkspaceView: View {
                     "Si el modelo se detiene con la tarea a medias, sigue solo, hasta \(AutoContinue.limit) veces por mensaje. Para si no hay avance o si necesita tu respuesta."
                 )
             ) {
-                Toggle("", isOn: $autoContinue).labelsHidden().toggleStyle(.switch).tint(DMTheme.accentBlue)
+                Toggle("", isOn: $autoContinue).labelsHidden().toggleStyle(.switch).tint(DMTheme.actionBlue)
             }
 
             settingsRow(
-                title: L10n.modeLabel(store.permissionMode),
+                title: L10n.t("Agent permissions", "Permisos del agente"),
                 description: L10n.modeHint(store.permissionMode)
             ) {
                 Picker("", selection: $store.permissionMode) {
@@ -3046,7 +2875,6 @@ private struct SettingsWorkspaceView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 140)
             }
 
             settingsRow(
@@ -3061,30 +2889,30 @@ private struct SettingsWorkspaceView: View {
 
             settingsRow(
                 title: L10n.webLabel,
-                description: L10n.t("Allows web_search and fetch_url (never bypasses CAPTCHAs).", "Permite web_search y fetch_url (nunca evade CAPTCHAs).")
+                description: L10n.t("Lets the agent search and open web pages.", "Permite al agente buscar y abrir páginas web.")
             ) {
-                Toggle("", isOn: $store.enableWeb).labelsHidden().toggleStyle(.switch).tint(DMTheme.accentBlue)
+                Toggle("", isOn: $store.enableWeb).labelsHidden().toggleStyle(.switch).tint(DMTheme.actionBlue)
             }
 
             settingsRow(
                 title: L10n.filesLabel,
-                description: L10n.t("Allows reading, writing, editing, and creating PDFs inside the workspace.", "Permite leer, escribir, editar y crear PDFs dentro del workspace.")
+                description: L10n.t("Allows reading, writing, editing, and creating PDFs inside the workspace.", "Permite leer, escribir y editar archivos, y crear PDF, en la carpeta de trabajo.")
             ) {
-                Toggle("", isOn: $store.enableFiles).labelsHidden().toggleStyle(.switch).tint(DMTheme.accentBlue)
+                Toggle("", isOn: $store.enableFiles).labelsHidden().toggleStyle(.switch).tint(DMTheme.actionBlue)
             }
 
             settingsRow(
                 title: L10n.shellLabel,
                 description: L10n.t("Allows running local shell commands with confirmation in Ask mode.", "Permite ejecutar comandos locales con confirmación en modo Preguntar.")
             ) {
-                Toggle("", isOn: $store.enableShell).labelsHidden().toggleStyle(.switch).tint(DMTheme.accentBlue)
+                Toggle("", isOn: $store.enableShell).labelsHidden().toggleStyle(.switch).tint(DMTheme.actionBlue)
             }
 
             settingsRow(
                 title: L10n.thinkLabel,
                 description: L10n.t("Enables expandable reasoning traces before responses.", "Activa el bloque desplegable de razonamiento antes de responder.")
             ) {
-                Toggle("", isOn: $store.enableThinking).labelsHidden().toggleStyle(.switch).tint(DMTheme.accentBlue)
+                Toggle("", isOn: $store.enableThinking).labelsHidden().toggleStyle(.switch).tint(DMTheme.actionBlue)
             }
 
             settingsRow(
@@ -3093,7 +2921,7 @@ private struct SettingsWorkspaceView: View {
             ) {
                 Button(L10n.t("Show Guide", "Abrir guía")) {
                     UserDefaults.standard.set(false, forKey: "dm_completed_onboarding")
-                    store.showSettings = false
+                    NSApp.keyWindow?.close()
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -3135,10 +2963,13 @@ private struct FileTreeRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 5) {
+            Button {
+                if node.isDirectory { expanded.toggle() }
+                else { store.openFile(relPath: node.path); onOpenFile() }
+            } label: { HStack(spacing: 5) {
                 if node.isDirectory {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 8.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(DMTheme.textMuted)
                         .frame(width: 10)
                     Image(systemName: "folder")
@@ -3164,10 +2995,8 @@ private struct FileTreeRow: View {
             .padding(.vertical, 3)
             .background(isActive ? DMTheme.elevated : Color.clear, in: RoundedRectangle(cornerRadius: 5))
             .contentShape(Rectangle())
-            .onTapGesture {
-                if node.isDirectory { expanded.toggle() }
-                else { store.openFile(relPath: node.path); onOpenFile() }
             }
+            .buttonStyle(.plain)
 
             if expanded, let children = node.children {
                 ForEach(children) { child in
@@ -3218,7 +3047,7 @@ struct MarkdownBlockView: View {
             ForEach(Array(Self.parse(text).enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .heading(let level, let content):
-                    let size: CGFloat = level == 1 ? 21 : (level == 2 ? 17.5 : (level == 3 ? 15.5 : 14.5))
+                    let size: CGFloat = (level == 1 ? 21 : (level == 2 ? 17.5 : (level == 3 ? 15.5 : 14.5))) * DMFont.chatScale
                     let font = level <= 2 ? DMFont.bold(size) : DMFont.demi(size)
                     inlineText(content, font: font, color: DMTheme.textPrimary)
                         .padding(.top, level <= 2 ? 10 : 6)
@@ -3236,7 +3065,7 @@ struct MarkdownBlockView: View {
                             .fill(indent == 0 ? DMTheme.textSecondary : DMTheme.textMuted)
                             .frame(width: indent == 0 ? 5 : 4, height: indent == 0 ? 5 : 4)
                             .padding(.top, 8)
-                        inlineText(content, font: DMFont.regular(14.5), color: DMTheme.textPrimary)
+                        inlineText(content, font: DMFont.regular(14.5 * DMFont.chatScale), color: DMTheme.textPrimary)
                             .lineSpacing(4.5)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -3245,10 +3074,10 @@ struct MarkdownBlockView: View {
                 case .numbered(let indent, let number, let content):
                     HStack(alignment: .top, spacing: 7) {
                         Text("\(number).")
-                            .font(DMFont.medium(14))
+                            .font(DMFont.medium(14 * DMFont.chatScale))
                             .foregroundStyle(DMTheme.textSecondary)
                             .frame(minWidth: 20, alignment: .trailing)
-                        inlineText(content, font: DMFont.regular(14.5), color: DMTheme.textPrimary)
+                        inlineText(content, font: DMFont.regular(14.5 * DMFont.chatScale), color: DMTheme.textPrimary)
                             .lineSpacing(4.5)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -3259,7 +3088,7 @@ struct MarkdownBlockView: View {
                         Rectangle()
                             .fill(DMTheme.brandGradient)
                             .frame(width: 3)
-                        inlineText(content, font: DMFont.regular(14), color: DMTheme.textSecondary)
+                        inlineText(content, font: DMFont.regular(14 * DMFont.chatScale), color: DMTheme.textSecondary)
                             .lineSpacing(4.5)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
@@ -3291,7 +3120,7 @@ struct MarkdownBlockView: View {
                         .padding(.vertical, 6)
 
                 case .paragraph(let content):
-                    inlineText(content, font: DMFont.regular(14.5), color: DMTheme.textPrimary)
+                    inlineText(content, font: DMFont.regular(14.5 * DMFont.chatScale), color: DMTheme.textPrimary)
                         .lineSpacing(5)
                 }
             }
@@ -3305,13 +3134,13 @@ struct MarkdownBlockView: View {
                 .font(font)
                 .foregroundStyle(color)
                 .textSelection(.enabled)
-                .tint(DMTheme.accentBlue)
+                .tint(DMTheme.actionBlue)
         }
         return Text(content)
             .font(font)
             .foregroundStyle(color)
             .textSelection(.enabled)
-            .tint(DMTheme.accentBlue)
+            .tint(DMTheme.actionBlue)
     }
 
     enum Block: Equatable {
@@ -3470,7 +3299,7 @@ private struct MarkdownTableView: View {
                 HStack(spacing: 0) {
                     ForEach(Array(headers.enumerated()), id: \.offset) { idx, h in
                         Text((try? AttributedString(markdown: h)) ?? AttributedString(h))
-                            .font(DMFont.demi(12.5))
+                            .font(DMFont.demi(12.5 * DMFont.chatScale))
                             .foregroundStyle(DMTheme.textPrimary)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
@@ -3489,7 +3318,7 @@ private struct MarkdownTableView: View {
                         ForEach(0..<headers.count, id: \.self) { cIdx in
                             let val = cIdx < row.count ? row[cIdx] : ""
                             Text((try? AttributedString(markdown: val)) ?? AttributedString(val))
-                                .font(DMFont.regular(12.5))
+                                .font(DMFont.regular(12.5 * DMFont.chatScale))
                                 .foregroundStyle(DMTheme.textSecondary)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)
@@ -3520,7 +3349,7 @@ private struct CodeBlockView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(lang.isEmpty ? "code" : lang)
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .font(.system(size: 10.5 * DMFont.chatScale, weight: .medium, design: .monospaced))
                     .foregroundStyle(DMTheme.textMuted)
                 Spacer()
                 Button(copied ? L10n.copied : L10n.copy) {
@@ -3532,7 +3361,7 @@ private struct CodeBlockView: View {
                         copied = false
                     }
                 }
-                .font(DMFont.medium(10.5))
+                .font(DMFont.medium(10.5 * DMFont.chatScale))
                 .foregroundStyle(DMTheme.textSecondary)
                 .buttonStyle(.plain)
             }
@@ -3542,7 +3371,7 @@ private struct CodeBlockView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(code)
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(.system(size: 12 * DMFont.chatScale, design: .monospaced))
                     .foregroundStyle(DMTheme.codeText)
                     .textSelection(.enabled)
                     .padding(12)
@@ -3577,35 +3406,79 @@ private struct DiffView: View {
     }
 }
 
+/// One clear answer, Esc to deny, and the widest permission apart. Return works only when the change can be undone.
+struct ApprovalButtons: View {
+    var always: (title: String, decision: ApprovalDecision)?
+    let canUndo: Bool
+    let resolve: (ApprovalDecision) -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if let always {
+                Button(always.title) { resolve(always.decision) }
+                    .buttonStyle(.plain)
+                    .font(DMFont.medium(12))
+                    .foregroundStyle(DMTheme.textSecondary)
+            }
+            Spacer(minLength: 8)
+            Button(L10n.deny) { resolve(.deny) }
+                .buttonStyle(.bordered)
+                .keyboardShortcut(.cancelAction)
+                .help("Esc")
+            Button(L10n.allowOnce) { resolve(.allowOnce) }
+                .buttonStyle(.borderedProminent)
+                .tint(DMTheme.actionBlue)
+                .keyboardShortcut(canUndo ? .defaultAction : nil)
+        }
+    }
+}
+
 private struct ApprovalCardView: View {
     let item: PendingApprovalItem
     @ObservedObject var store: AgentStore
+
+    private var skill: [String: Any]? {
+        guard item.toolName == "propose_skill" else { return nil }
+        return item.argumentsJSON.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    }
+
+    /// The whole skill: the agent will follow this text in later chats.
+    private func skillText(_ skill: [String: Any]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(skill["name"] as? String ?? "").font(DMFont.demi(13.5)).foregroundStyle(DMTheme.textPrimary)
+            Text(skill["description"] as? String ?? "").font(DMFont.regular(12.5)).foregroundStyle(DMTheme.textSecondary)
+            ScrollView {
+                Text(skill["instructions"] as? String ?? "")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(DMTheme.textPrimary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+            }
+            .frame(height: 180)
+            .background(DMTheme.canvas, in: RoundedRectangle(cornerRadius: 6))
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.shield.fill").foregroundStyle(DMTheme.accentOrangeLight)
-                Text(L10n.permissionRequired(item.toolName))
+                Text(skill == nil ? L10n.permissionRequired(item.toolName) : L10n.t("The agent wants to save this skill", "El agente quiere guardar esta skill"))
                     .font(DMFont.demi(12.5))
                     .foregroundStyle(DMTheme.accentOrangeLight)
             }
-            Text(item.argumentsJSON)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(DMTheme.textSecondary)
-                .lineLimit(5)
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(DMTheme.canvas, in: RoundedRectangle(cornerRadius: 6))
-
-            HStack(spacing: 8) {
-                Button(L10n.allowOnce) { store.resolveApproval(.allowOnce) }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DMTheme.accentOrange)
-                Button(L10n.allowTurn) { store.resolveApproval(.allowTurn) }
-                    .buttonStyle(.bordered)
-                Button(L10n.deny, role: .destructive) { store.resolveApproval(.deny) }
-                    .buttonStyle(.bordered)
+            if let skill { skillText(skill) } else {
+                Text(item.argumentsJSON)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(DMTheme.textSecondary)
+                    .lineLimit(5)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DMTheme.canvas, in: RoundedRectangle(cornerRadius: 6))
             }
+
+            ApprovalButtons(always: item.alwaysAsks ? nil : (L10n.allowTurn, .allowTurn), canUndo: FileCheckpoint.covers(item.toolName), resolve: store.resolveApproval)
         }
         .padding(12)
         .background(DMTheme.accentOrange.opacity(0.08), in: RoundedRectangle(cornerRadius: 11))
@@ -3619,7 +3492,7 @@ struct TagPill: View {
 
     var body: some View {
         Text(text)
-            .font(DMFont.demi(9.5))
+            .font(DMFont.demi(10))
             .foregroundStyle(color)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
@@ -3651,12 +3524,12 @@ private struct SplashUpdateBanner: View {
                 if updater.isInstalling {
                     ProgressView(value: updater.progressFraction)
                         .frame(width: 90)
-                        .tint(DMTheme.accentOrange)
+                        .tint(DMTheme.actionBlue)
                 } else {
                     Button(L10n.releaseNotes) { updater.openReleasePage() }
                         .font(DMFont.medium(11))
                         .buttonStyle(.bordered)
-                        .controlSize(.mini)
+                        .controlSize(.small)
                     Button(L10n.installUpdate) {
                         Task {
                             await updater.installLatestUpdate { engine.stopEngine() }
@@ -3664,8 +3537,8 @@ private struct SplashUpdateBanner: View {
                     }
                     .font(DMFont.demi(11))
                     .buttonStyle(.borderedProminent)
-                    .tint(DMTheme.accentOrange)
-                    .controlSize(.mini)
+                    .tint(DMTheme.actionBlue)
+                    .controlSize(.small)
                     Button(action: { updater.dismissBanner() }) {
                         Image(systemName: "xmark")
                             .font(.system(size: 10, weight: .semibold))
@@ -3709,7 +3582,7 @@ private struct SplashUpdatesSettingsBlock: View {
                      ? updater.progressText
                      : (updater.lastError ?? (updater.statusMessage.isEmpty ? L10n.t("Up to date", "Actualizado") : updater.statusMessage)))
                     .font(DMFont.regular(13))
-                    .foregroundStyle(updater.lastError != nil ? Color(hex: 0xFF6B6B) : DMTheme.textSecondary)
+                    .foregroundStyle(updater.lastError != nil ? DMTheme.danger : DMTheme.textSecondary)
             }
             Spacer()
             if updater.isChecking || updater.isInstalling {
@@ -3719,12 +3592,6 @@ private struct SplashUpdatesSettingsBlock: View {
                     Button(L10n.t("Check now", "Buscar ahora")) {
                         Task { await updater.checkForUpdates(silent: false) }
                     }
-                    .buttonStyle(.plain)
-                    .font(DMFont.demi(12.5))
-                    .foregroundStyle(DMTheme.textPrimary)
-                    .padding(.horizontal, 14)
-                    .frame(height: 32)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                     if updater.updateAvailable {
                         Button(L10n.t("Install update", "Instalar actualización")) {
@@ -3740,13 +3607,13 @@ private struct SplashUpdatesSettingsBlock: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 0)
         .frame(minHeight: 56)
 
         if updater.isInstalling {
             ProgressView(value: updater.progressFraction)
                 .tint(Color(hex: 0x3D63E0))
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 0)
                 .padding(.bottom, 12)
         }
 
@@ -3766,7 +3633,7 @@ private struct SplashUpdatesSettingsBlock: View {
                 .tint(Color(hex: 0x3D63E0))
                 .accessibilityLabel(L10n.t("Auto-check on launch", "Buscar al abrir"))
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 0)
         .frame(minHeight: 56)
 
         Rectangle()
@@ -3785,7 +3652,7 @@ private struct SplashUpdatesSettingsBlock: View {
                 .tint(Color(hex: 0x3D63E0))
                 .accessibilityLabel(L10n.t("Auto-install updates", "Instalar actualizaciones automáticamente"))
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 0)
         .frame(minHeight: 56)
 
         Rectangle()
@@ -3807,7 +3674,7 @@ private struct SplashUpdatesSettingsBlock: View {
                     }
                     Spacer()
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 0)
                 .frame(minHeight: 56)
 
                 Rectangle()
@@ -3846,8 +3713,7 @@ private struct SplashUpdatesSettingsBlock: View {
                 .frame(minWidth: 160, alignment: .trailing)
                 .accessibilityLabel(L10n.t("Thinking budget limit", "Límite de razonamiento"))
             }
-            .padding(.horizontal, 16)
-            .frame(minHeight: 56)
+            .padding(.vertical, 14)
         }
     }
 }
@@ -3877,6 +3743,7 @@ private struct LocalOrchestratorSwitch: View {
     @ObservedObject var engine: EngineManager
     @AppStorage(ChatProviderMode.defaultsKey) private var modeRaw: String = ChatProviderMode.local.rawValue
     @AppStorage(CloudProvider.plannerKey) private var plannerRaw = CloudProvider.gemini.rawValue
+    @AppStorage(AutoContinue.key) private var autoContinue = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isHybrid: Bool {
@@ -3953,17 +3820,19 @@ private struct LocalOrchestratorSwitch: View {
             } else {
                 localModels
             }
+            Divider()
+            Toggle(L10n.t("Auto-continue", "Autocontinuar"), isOn: $autoContinue)
         } label: {
             HStack(spacing: 5) {
                 if engine.managedRunning && !engine.isConnected {
-                    ProgressView().controlSize(.mini).tint(DMTheme.accentOrange)
+                    ProgressView().controlSize(.mini).tint(DMTheme.actionBlue)
                 }
                 Text(isHybrid ? planner.name : localName)
                     .font(DMFont.medium(12))
                     .foregroundStyle(DMTheme.textPrimary)
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(DMTheme.textMuted)
             }
             .padding(.leading, 7)

@@ -41,7 +41,7 @@ struct ImageGenSettingsView: View {
                     Toggle("", isOn: $store.enableImageGen)
                         .labelsHidden()
                         .toggleStyle(.switch)
-                        .tint(DMTheme.accentOrange)
+                        .tint(DMTheme.actionBlue)
                         .onChange(of: store.enableImageGen) { _, _ in store.saveConfig() }
                 }
             }
@@ -82,7 +82,7 @@ struct ImageGenSettingsView: View {
                             downloads.startMfluxInstall()
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(DMTheme.accentOrange)
+                        .tint(DMTheme.actionBlue)
                         .controlSize(.small)
                         .disabled(installing)
                     } else {
@@ -168,7 +168,7 @@ struct ImageGenSettingsView: View {
                                     downloads.startModelDownload(model, hfToken: hfTok)
                                 }
                                 .buttonStyle(.borderedProminent)
-                                .tint(DMTheme.accentBlue)
+                                .tint(DMTheme.actionBlue)
                                 .controlSize(.small)
                                 .disabled(!mfluxInstalled || downloads.hasActive)
                             }
@@ -180,11 +180,11 @@ struct ImageGenSettingsView: View {
                             if let p = dlItem.progress {
                                 ProgressView(value: max(0.02, min(1.0, p)))
                                     .progressViewStyle(.linear)
-                                    .tint(DMTheme.accentOrange)
+                                    .tint(DMTheme.actionBlue)
                             } else {
                                 ProgressView()
                                     .progressViewStyle(.linear)
-                                    .tint(DMTheme.accentBlue)
+                                    .tint(DMTheme.actionBlue)
                             }
                             HStack {
                                 Text(dlItem.detailLine)
@@ -382,7 +382,7 @@ struct ImageGenSettingsView: View {
                         .foregroundStyle(DMTheme.textPrimary)
                     if let badge {
                         Text(badge)
-                            .font(DMFont.demi(9))
+                            .font(DMFont.demi(10))
                             .foregroundStyle(DMTheme.accentOrange)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
@@ -422,7 +422,7 @@ struct ImageGenSettingsView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(DMTheme.accentBlue)
+                .tint(DMTheme.actionBlue)
                 .controlSize(.small)
                 .disabled(draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 

@@ -184,7 +184,7 @@ final class CheckpointTests: XCTestCase {
         try await shot("boton-pausa")
         store.stopGeneration()
         store.requestedSettingsCategory = "storage"
-        store.showSettings = true
+        window.contentView = NSHostingView(rootView: SettingsWindow(store: store))
         try await shot("ajustes-memoria")
         window.orderOut(nil)
         window.contentView = nil

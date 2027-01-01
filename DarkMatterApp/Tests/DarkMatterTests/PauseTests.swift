@@ -54,6 +54,17 @@ final class ScriptedEngine: @unchecked Sendable {
         let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
         _requests.append(json["messages"] as? [[String: Any]] ?? [])
         let reply = replies.isEmpty ? Reply(text: "Sin guion") : replies.removeFirst()
+        if json["stream"] as? Bool == false {
+            var message: [String: Any] = ["role": "assistant", "content": reply.text]
+            if !reply.calls.isEmpty {
+                message["tool_calls"] = reply.calls.enumerated().map { i, call in
+                    ["id": "h-\(i)", "type": "function", "function": ["name": call.name, "arguments": String(decoding: try! JSONSerialization.data(withJSONObject: call.args), as: UTF8.self)]]
+                }
+            }
+            let whole: [String: Any] = ["choices": [["message": message]]]
+            send("application/json", String(decoding: try! JSONSerialization.data(withJSONObject: whole), as: UTF8.self))
+            return
+        }
         func chunk(_ delta: [String: Any], _ finish: String? = nil) -> String {
             let choice: [String: Any] = ["index": 0, "delta": delta, "finish_reason": finish ?? NSNull()]
             return "data: " + String(decoding: try! JSONSerialization.data(withJSONObject: ["choices": [choice]]), as: UTF8.self) + "\n\n"
@@ -76,7 +87,7 @@ final class PauseTests: XCTestCase {
     }
 
     @MainActor
-    private func store(_ engine: ScriptedEngine, workspace: URL, mode: PermissionMode = .auto) -> AgentStore {
+    func store(_ engine: ScriptedEngine, workspace: URL, mode: PermissionMode = .auto) -> AgentStore {
         UserDefaults.standard.set(false, forKey: "dm_splash_auto_check")
         UserDefaults.standard.set(ChatProviderMode.local.rawValue, forKey: ChatProviderMode.defaultsKey)
         UserDefaults.standard.set(false, forKey: AutoContinue.key)
@@ -89,14 +100,14 @@ final class PauseTests: XCTestCase {
         return store
     }
 
-    private func folder() throws -> URL {
+    func folder() throws -> URL {
         let url = AgentStore.stateDir.appendingPathComponent("pause-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
 
     @MainActor
-    private func wait(_ what: String, line: UInt = #line, _ condition: () -> Bool) async throws {
+    func wait(_ what: String, line: UInt = #line, _ condition: @escaping @MainActor () -> Bool) async throws {
         let limit = Date().addingTimeInterval(8)
         while !condition() {
             guard Date() < limit else { XCTFail("Timed out: \(what)", line: line); throw CancellationError() }
@@ -157,7 +168,9 @@ final class PauseTests: XCTestCase {
         XCTAssertNil(second.paused)
         XCTAssertEqual(second.messages.filter { $0.role == .assistant }.count, 1, "It goes on in the same answer")
         XCTAssertEqual(second.messages.last?.toolCalls.count, 3)
-        XCTAssertEqual(second.messages.last?.text, "Voy a crear dos archivos.\n\nTerminé los dos.")
+        XCTAssertEqual(second.messages.last?.text, "Terminé los dos.")
+        XCTAssertEqual(second.messages.last?.notes, ["Voy a crear dos archivos."])
+        XCTAssertEqual(second.messages.last?.plan.map(\.title), ["Uno", "Dos"])
         XCTAssertEqual(second.conversations.first { $0.id == id }?.isPaused, false)
         XCTAssertEqual(engine.requests.count, 2, "The waiting tools ran without asking the model again")
         engine.requests.forEach { assertPaired($0) }
@@ -204,11 +217,12 @@ final class PauseTests: XCTestCase {
         XCTAssertTrue(store.isRunning)
         store.pauseGeneration()
         try await wait("pause") { store.paused != nil && !store.isRunning }
-        XCTAssertEqual(store.messages.last?.text, "Primero uno.")
+        XCTAssertEqual(store.messages.last?.text, "")
+        XCTAssertEqual(store.messages.last?.notes, ["Primero uno."])
         XCTAssertEqual(store.paused?.step, 1)
         store.resumePaused()
         try await wait("end") { !store.isRunning }
-        XCTAssertEqual(store.messages.last?.text, "Primero uno.\n\nTerminado.")
+        XCTAssertEqual(store.messages.last?.text, "Terminado.")
         let last = try XCTUnwrap(engine.requests.last)
         XCTAssertFalse(last.contains { ($0["content"] as? String)?.contains("a medias") == true })
         XCTAssertTrue((last.last?["content"] as? String)?.contains("resumed") == true)

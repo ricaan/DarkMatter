@@ -34,8 +34,11 @@ struct FileCheckpoint: Codable, Equatable {
     /// The model has not been told yet about the last undo or redo.
     var needsNote = false
 
+    /// Changes that "Undo" can take back.
+    static func covers(_ tool: String) -> Bool { ["write_file", "edit_file", "delete_file"].contains(tool) }
+
     static func target(tool: String, args: [String: Any], workspace: URL) -> URL? {
-        guard ["write_file", "edit_file", "delete_file"].contains(tool),
+        guard covers(tool),
               let path = args["path"] as? String, !path.isEmpty else { return nil }
         return try? ToolEngine.resolveWorkspaceURL(workspace: workspace, rawPath: path)
     }
@@ -124,7 +127,7 @@ struct FileCheckpoint: Codable, Equatable {
 
     // MARK: - Disk
 
-    private static func file(_ id: String) -> URL {
+    static func file(_ id: String) -> URL {
         AgentStore.stateDir.appendingPathComponent("checkpoints/\(id).json")
     }
 
@@ -136,9 +139,5 @@ struct FileCheckpoint: Codable, Equatable {
         let url = Self.file(id)
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try? JSONEncoder().encode(self).write(to: url, options: .atomic)
-    }
-
-    static func delete(_ id: String) {
-        try? FileManager.default.removeItem(at: file(id))
     }
 }

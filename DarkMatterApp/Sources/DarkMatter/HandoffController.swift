@@ -91,7 +91,7 @@ enum HandoffController {
 
         if state.stallsWithoutProgress >= state.maxStalls {
             state.isPaused = true
-            return .pause(reason: L10n.t("Paused after \(state.stallsWithoutProgress) consecutive handoffs without verifiable file/plan progress", "En pausa tras \(state.stallsWithoutProgress) relevos sin avance en archivos ni plan"))
+            return .pause(reason: L10n.t("Paused after \(state.stallsWithoutProgress) chats in a row without changing any file", "En pausa tras \(state.stallsWithoutProgress) chats seguidos sin cambiar ningún archivo"))
         }
 
         state.handoffCount += 1
@@ -108,18 +108,36 @@ enum HandoffController {
         return previous + "\n\nLatest message from the user:\n" + latest
     }
 
-    /// Builds the bootstrap prompt for the newly opened linked chat.
-    static func buildResumePrompt(previousChatId: String, workspaceURL: URL) -> String {
-        let context = ProjectContext.loadSharedContext(in: workspaceURL)
-        let presentFiles = ProjectContext.managedFiles.filter { context[$0] != nil }
-        let filesSummary = presentFiles.isEmpty ? "none found yet" : presentFiles.joined(separator: ", ")
+    /// Files the agent writes about its own work: changing them is not progress on the task.
+    static func isProgress(_ path: String) -> Bool {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        return !ProjectContext.managedFiles.contains(name) && name != ProjectContext.historyFile
+    }
 
+    /// Asked to the model before its context is left behind, so the next chat does not investigate again.
+    static let notesQuestion = """
+    Your context is almost full and another chat will continue this task without seeing this one. \
+    Write the notes it needs, in under 350 words and with exact paths, line numbers and names:
+    FOUND: causes already confirmed and facts already checked (test results with numbers).
+    CHANGED: what you edited and why.
+    DISCARDED: what you tried or read that is not worth repeating.
+    NEXT: the exact next edit, with the file, the function and what to change.
+    Write only the notes. Do not call tools.
+    """
+
+    /// Builds the bootstrap prompt for the newly opened linked chat.
+    static func buildResumePrompt(previousChatId: String, notes: String? = nil, madeProgress: Bool = true) -> String {
+        let known = notes.map { "\n\nNotes from the previous chat. They are already checked:\n\($0)" } ?? ""
+        let start = madeProgress
+            ? "Start with the next pending step."
+            : "The previous chat read a lot and changed no project file. Do not do that again: if the task needs a change, read at most the file you are going to edit and make the edit; if it only needs an answer, write it now with the notes."
         return """
         \(resumePrefix) `\(previousChatId)`.
 
-        1. Read the shared project files in this workspace (\(filesSummary)).
-        2. Verify real repository state (`git status` and test suite) before making changes.
-        3. Continue from the next step listed in `HANDOFF.md` and update `HANDOFF.md` after each step.
+        - Everything you need is below. Do not read HANDOFF.md, PLAN.md or PROGRESS.md, and do not repeat checks or test runs whose results are in the notes.
+        - \(start)
+        - Run the tests after changing something, not before.
+        - Write to the user in the language of the original request.\(known)
         """
     }
 

@@ -7,14 +7,29 @@ struct ChatGroup: Identifiable, Equatable {
     var id: String { project?.id ?? "none" }
 
     /// Every project is listed, even without chats. A search keeps only the groups with a match.
-    static func make(chats: [ConversationSummary], projects: [ProjectRecord], search: String = "") -> [ChatGroup] {
+    /// - Parameter general: folders that are not a project. When given, chats in any other existing folder get a group too.
+    static func make(chats: [ConversationSummary], projects: [ProjectRecord], search: String = "", general: Set<String>? = nil) -> [ChatGroup] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         func key(_ path: String) -> String { URL(fileURLWithPath: path).standardizedFileURL.path }
         let found = query.isEmpty ? chats : chats.filter { $0.title.localizedStandardContains(query) }
-        let byFolder = Dictionary(grouping: found) { key($0.workspacePath) }
-        let folders = Set(projects.map { key($0.path) })
-        let groups = projects.map { ChatGroup(project: $0, chats: byFolder[key($0.path)] ?? []) }
-            + [ChatGroup(project: nil, chats: found.filter { !folders.contains(key($0.workspacePath)) })]
+        // The closest project that contains the folder, so chats in its subfolders count too.
+        let roots = projects.map { (id: $0.id, path: key($0.path)) }.sorted { $0.path.count > $1.path.count }
+        var byProject: [String: [ConversationSummary]] = [:]
+        var byFolder: [(path: String, chats: [ConversationSummary])] = []
+        var rest: [ConversationSummary] = []
+        for chat in found {
+            let path = key(chat.workspacePath)
+            if let root = roots.first(where: { path == $0.path || path.hasPrefix($0.path + "/") }) {
+                byProject[root.id, default: []].append(chat)
+            } else if let general, !chat.workspacePath.isEmpty, !general.contains(path), FileManager.default.fileExists(atPath: path) {
+                if let i = byFolder.firstIndex(where: { $0.path == path }) { byFolder[i].chats.append(chat) } else { byFolder.append((path, [chat])) }
+            } else {
+                rest.append(chat)
+            }
+        }
+        let groups = projects.map { ChatGroup(project: $0, chats: byProject[$0.id] ?? []) }
+            + byFolder.map { ChatGroup(project: .folder($0.path), chats: $0.chats) }
+            + [ChatGroup(project: nil, chats: rest)]
         return query.isEmpty ? groups : groups.filter { !$0.chats.isEmpty }
     }
 }
@@ -23,9 +38,11 @@ struct ChatSidebarView: View {
     @ObservedObject var store: AgentStore
     @ObservedObject var engine: EngineManager
     @ObservedObject var coordinator: ChatGenerationCoordinator
+    @ObservedObject var study: StudyStore
     @Binding var showProfileMenu: Bool
     /// Collapsed sections, kept when Settings opens or the app restarts.
     @AppStorage("dm_sidebar_collapsed") private var collapsedRaw = ""
+    @AppStorage(ClassesFeature.key) private var usesClasses = true
     @State private var searching = false
     @State private var search = ""
     @FocusState private var searchFocused: Bool
@@ -38,7 +55,7 @@ struct ChatSidebarView: View {
                 .padding(.bottom, 4)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
-                    if search.isEmpty { classes }
+                    if search.isEmpty, usesClasses { classes }
                     chats
                 }
                 .padding(.horizontal, 8)
@@ -47,6 +64,9 @@ struct ChatSidebarView: View {
             .frame(maxHeight: .infinity)
             Rectangle().fill(DMTheme.border).frame(height: 0.75)
             footer
+        }
+        .onChange(of: store.searchRequests, initial: true) { _, count in
+            if count > 0 { searching = true; searchFocused = true; store.searchRequests = 0 }
         }
         .background(
             FrostedBackground(material: .sidebar, blendingMode: .behindWindow, tintColor: DMTheme.sidebarTint)
@@ -72,7 +92,7 @@ struct ChatSidebarView: View {
                         .focused($searchFocused)
                         .onExitCommand(perform: endSearch)
                     Button(action: endSearch) {
-                        Image(systemName: "xmark").font(.system(size: 9.5, weight: .semibold)).frame(width: 18, height: 18)
+                        Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 18, height: 18)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(L10n.t("Close search", "Cerrar búsqueda"))
@@ -122,17 +142,18 @@ struct ChatSidebarView: View {
         if isOpen("classes") {
             ForEach(store.classes) { cls in
                 let current = store.sidebarSection == .classes && store.selectedClassId == cls.id
+                let due = study.due(cls).count
                 SidebarRow(
                     icon: current ? "folder.fill" : "folder", title: cls.name,
-                    detail: cls.materials.isEmpty ? nil : "\(cls.materials.count)",
+                    detail: due == 0 ? nil : L10n.t("\(due) due", "\(due) por repasar"),
                     selected: current && store.selectedClassSubfolder.isEmpty,
-                    dot: store.activeClassId == cls.id ? Color(hex: cls.colorHex) : nil
+                    dot: store.activeClassId == cls.id ? DMTheme.classColor(cls.colorHex) : nil
                 ) { open(cls) }
                 .contextMenu {
                     Button(L10n.newFolder) { open(cls) }
                     Button(L10n.chatWithClass) { store.startChatWithClass(cls) }
                     Button(L10n.revealInFinder) { store.revealClassFolder(cls) }
-                    Button(L10n.deleteClass, role: .destructive) { store.deleteClass(cls) }
+                    Button(L10n.deleteClass, role: .destructive) { store.requestDeleteClass(cls) }
                 }
                 if current {
                     ForEach(cls.subfolders.filter { !$0.contains("/") }, id: \.self) { folder in
@@ -154,24 +175,35 @@ struct ChatSidebarView: View {
     }
 
     @ViewBuilder private var chats: some View {
-        let groups = ChatGroup.make(chats: store.sidebarChats, projects: store.projects, search: search)
+        let groups = ChatGroup.make(chats: store.sidebarChats, projects: store.projects, search: search, general: store.generalFolders)
         if groups.isEmpty {
             note(L10n.t("No chats found", "No se encontraron chats"))
+        }
+        if search.isEmpty {
+            // Always there, so projects can be found before the first one exists.
+            SidebarHeading(title: L10n.t("Projects", "Proyectos"), isOpen: nil, toggle: {},
+                           addIcon: "folder.badge.plus", addHelp: L10n.t("New project", "Nuevo proyecto")) {
+                store.showNewProjectSheet = true
+            }
+            if !groups.contains(where: { $0.project != nil }) {
+                note(L10n.t("No projects yet", "Aún no hay proyectos"))
+            }
         }
         ForEach(groups) { group in
             let open = !search.isEmpty || isOpen(group.id)
             if let project = group.project {
-                SidebarHeading(title: project.name, isOpen: open, toggle: { toggle(group.id) },
+                SidebarHeading(title: project.name, isOpen: open, isSub: true, toggle: { toggle(group.id) },
                                addIcon: "plus", addHelp: L10n.t("New chat in this project", "Nuevo chat en este proyecto")) {
                     store.sidebarSection = .chat
                     store.newChat()
                     store.openProject(project)
                 }
             } else {
-                SidebarHeading(title: store.projects.isEmpty ? L10n.t("Chats", "Chats") : L10n.t("No project", "Sin proyecto"),
+                SidebarHeading(title: groups.count == 1 ? L10n.t("Chats", "Chats") : L10n.t("No project", "Sin proyecto"),
                                isOpen: open, toggle: { toggle(group.id) },
-                               addIcon: "folder.badge.plus", addHelp: L10n.t("New project", "Nuevo proyecto")) {
-                    store.showNewProjectSheet = true
+                               addIcon: "plus", addHelp: L10n.newChat) {
+                    store.sidebarSection = .chat
+                    store.newChat()
                 }
             }
             if open {
@@ -193,7 +225,7 @@ struct ChatSidebarView: View {
 
     private func row(_ chat: ConversationSummary) -> some View {
         SidebarRow(
-            title: chat.title.replacingOccurrences(of: "**", with: ""),
+            title: L10n.chatTitle(chat.title),
             selected: store.sidebarSection == .chat && store.chainKey(chat.id) == store.chainKey(store.currentConvId ?? ""),
             state: state(of: chat)
         ) {
@@ -202,7 +234,7 @@ struct ChatSidebarView: View {
         }
         .contextMenu {
             Button(role: .destructive) { store.deleteConversation(chat.id) } label: {
-                Label(L10n.deleteChat, systemImage: "trash")
+                Label(L10n.t("Move to Trash", "Mover a la Papelera"), systemImage: "trash")
             }
         }
     }
@@ -262,7 +294,10 @@ struct ChatSidebarView: View {
 
 private struct SidebarHeading: View {
     let title: String
-    let isOpen: Bool
+    /// Nil when the section does not fold.
+    let isOpen: Bool?
+    /// A project, under the "Projects" heading.
+    var isSub = false
     let toggle: () -> Void
     let addIcon: String
     let addHelp: String
@@ -272,15 +307,19 @@ private struct SidebarHeading: View {
         HStack(spacing: 4) {
             Button(action: toggle) {
                 HStack(spacing: 5) {
-                    Text(title).font(DMFont.regular(12)).lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                        .rotationEffect(.degrees(isOpen ? 0 : -90))
+                    if isSub { Image(systemName: "folder").font(.system(size: 11)) }
+                    Text(title).font(isSub ? DMFont.medium(12.5) : DMFont.regular(12)).lineLimit(1)
+                        .foregroundStyle(isSub ? DMTheme.textSecondary : DMTheme.textMuted)
+                    if let isOpen {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .rotationEffect(.degrees(isOpen ? 0 : -90))
+                    }
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
             }
-            .accessibilityValue(isOpen ? L10n.t("Expanded", "Abierta") : L10n.t("Collapsed", "Cerrada"))
+            .accessibilityValue(isOpen == nil ? "" : isOpen == true ? L10n.t("Expanded", "Abierta") : L10n.t("Collapsed", "Cerrada"))
             Button(action: add) {
                 Image(systemName: addIcon).font(.system(size: 11)).frame(width: 20, height: 20).contentShape(Rectangle())
             }
@@ -291,7 +330,7 @@ private struct SidebarHeading: View {
         .foregroundStyle(DMTheme.textMuted)
         .padding(.leading, 10)
         .padding(.trailing, 6)
-        .padding(.top, 14)
+        .padding(.top, isSub ? 4 : 14)
         .padding(.bottom, 3)
     }
 }
@@ -349,5 +388,27 @@ private struct SidebarRow: View {
             Image(systemName: "pause").font(.system(size: 11))
                 .help(L10n.t("Paused", "En pausa"))
         }
+    }
+}
+
+/// The only gear in the window.
+private struct SettingsSidebarButton: View {
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: hovering ? "gearshape.fill" : "gearshape")
+                .font(.system(size: 15, weight: .medium))
+                .hoverMotion(.spin)
+                .foregroundStyle(hovering ? DMTheme.textPrimary : DMTheme.textSecondary)
+                .frame(width: 30, height: 30)
+                .background(hovering ? DMTheme.overlayTint : .clear, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.motion)
+        .onHover { hovering = $0 }
+        .help("\(L10n.settings) (⌘,)")
+        .accessibilityLabel(L10n.settings)
     }
 }

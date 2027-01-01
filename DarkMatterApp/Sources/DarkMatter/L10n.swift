@@ -37,6 +37,10 @@ enum L10n {
     }
 
     // Sidebar & top bar
+    /// Chats without a name yet, including old ones saved with the English text.
+    static func chatTitle(_ title: String) -> String {
+        title.isEmpty || title == "New Chat" ? newChat : title.replacingOccurrences(of: "**", with: "")
+    }
     static var newChat: String { t("New chat", "Nuevo chat") }
     static var recents: String { t("Recents", "Recientes") }
     static var emptyChats: String { t("Your conversations will appear here", "Tus conversaciones aparecerán aquí") }
@@ -126,30 +130,30 @@ enum L10n {
     static var sharedStorage: String { t("Shared Splash Storage", "Almacenamiento compartido Splash") }
     static var modelsLabel: String { t("Models", "Modelos") }
     static var freeDisk: String { t("Free disk", "Disco libre") }
-    static var splashEndpoint: String { t("Endpoint", "Endpoint") }
+    static var splashEndpoint: String { t("Engine address", "Dirección del motor") }
     static var connect: String { t("Connect", "Conectar") }
     static var engineLauncher: String { t("Engine profile", "Perfil del motor") }
     static var stopEngine: String { t("Stop Engine", "Detener motor") }
     static var start: String { t("Start", "Iniciar") }
     static var incomplete: String { t("Incomplete", "Incompleto") }
-    static var permissionsHeader: String { t("PERMISSIONS & TOOLS", "PERMISOS Y HERRAMIENTAS") }
-    static var webLabel: String { t("Web Access", "Internet (Web)") }
+    static var permissionsHeader: String { t("Permissions", "Permisos") }
+    static var webLabel: String { t("Internet", "Internet") }
     static var filesLabel: String { t("Files", "Archivos") }
-    static var shellLabel: String { t("Terminal (Shell)", "Terminal (Shell)") }
+    static var shellLabel: String { t("Terminal", "Terminal") }
     static var thinkLabel: String { t("Reasoning", "Razonamiento") }
     static var openPDF: String { t("Open PDF", "Abrir PDF") }
     static var showInFinder: String { t("Finder", "Finder") }
     static var effortTitle: String { t("Thinking effort", "Esfuerzo de pensamiento") }
     static var backToApp: String { t("Back to app", "Volver a la app") }
     static var searchSettings: String { t("Search", "Buscar") }
-    static var catEngineTitle: String { t("Engine & Models", "Motor y Modelos") }
-    static var catEngineSub: String { t("Manage your local Splash server, M4 presets, and installed models", "Administra tu servidor local de Splash, presets M4 y modelos instalados") }
+    static var catEngineTitle: String { t("Engine & Models", "Motor y modelos") }
+    static var catEngineSub: String { t("The engine that runs the models on this Mac", "El motor que ejecuta los modelos en esta Mac") }
     static var catStorageTitle: String { t("Shared Storage", "Almacenamiento") }
-    static var catStorageSub: String { t("Zero-duplication paths shared directly with Splash.app", "Rutas sin duplicación compartidas directamente con Splash.app") }
-    static var catGeneralTitle: String { t("General & Permissions", "General y Permisos") }
-    static var catGeneralSub: String { t("Set approval behavior, workspace access, and agent capabilities", "Configura permisos de aprobación, carpeta de trabajo y herramientas") }
+    static var catStorageSub: String { t("Models and temporary files, shared with Splash.app", "Modelos y archivos temporales, compartidos con Splash.app") }
+    static var catGeneralTitle: String { t("General", "General") }
+    static var catGeneralSub: String { t("Appearance, permissions and tools of the agent", "Apariencia, permisos y herramientas del agente") }
     static var catLogsTitle: String { t("Engine Logs", "Registros del motor") }
-    static var catLogsSub: String { t("Inspect live output from DarkMatter-managed Splash processes", "Inspecciona la salida en vivo del motor Splash iniciado por DarkMatter") }
+    static var catLogsSub: String { t("Messages from the engine, useful when something fails", "Mensajes del motor, útiles cuando algo falla") }
     static var sectionEngine: String { t("Engine", "Motor") }
     static var sectionApp: String { t("App", "Aplicación") }
     static var changeBtn: String { t("Change", "Cambiar") }
@@ -183,7 +187,7 @@ enum L10n {
     static var workspaceEmpty: String { t("This folder is empty.", "Esta carpeta está vacía.") }
     static var workspaceChats: String { t("Chats in this workspace", "Chats en esta carpeta") }
     static var openInFinder: String { t("Finder", "Finder") }
-    static var itemsCount: String { t("items", "elementos") }
+    static func items(_ n: Int) -> String { n == 1 ? t("1 item", "1 elemento") : t("\(n) items", "\(n) elementos") }
 
     // Classes (dedicated class folders + PPT/PDF/Word referencing)
     static var classesSection: String { t("Classes", "Clases") }
