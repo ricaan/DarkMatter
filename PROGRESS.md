@@ -35,3 +35,5 @@
 - [x] Auditoría HIG en PDF. [x] Hallazgos aplicados.
 - [x] Tarjetas, examen, tutor, plan y ensayos; comprobaciones, memoria, skills propuestas, ayudantes y tareas programadas (motor simulado).
 - [ ] Probar las funciones nuevas con Qwen4, y VoiceOver a mano.
+- [x] Versión 3.5.0: chat nuevo Chat / Trabajo, proyectos sin terminar, barra lateral con secciones fijas y límites según la Mac.
+- [ ] Probar los límites grandes en una Mac de 32 GB o más con un modelo real.

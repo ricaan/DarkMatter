@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [3.5.0] - 2026-12-31
+
+A new chat starts as Chat or Work, unfinished projects are one click away, and DarkMatter uses the memory of larger Macs. The larger limits were checked with simulated Macs and models, not yet on a Mac with 32 GB or more.
+
+### Added
+- A new chat can be Chat or Work. Chat has everyday suggestions and belongs to no project. Work shows the project, checks, skills and connections under the message, and creates a project for the task with the first message unless you choose one. ⌥⌘N starts a Work chat.
+- A new chat offers up to three unfinished projects: a paused task or a plan with steps left. One click opens the chat where it stopped.
+- On Macs with 32 GB or more, DarkMatter asks for up to 256K of context when the model leaves room, with longer answers, attachments and notes between chats, and twice the steps.
+
+### Changed
+- Suggestions start the message and you finish it, instead of sending it at once.
+- Sidebar: Projects and Chats always have their own section, and the title stays in sight while scrolling. Chats are indented under their project, and an empty section offers to add a project or a chat.
+
+### Fixed
+- A new chat without a project no longer stays in the folder of the last project.
+- A long chat without a project no longer leaves notes files in the home folder.
+- Large models get up to 15 minutes to load, and a long prompt being read is no longer reported as a stuck model.
+- The largest installed Qwen variant that fits the Mac is chosen by default, not the first one.
+- Answers in hybrid mode name the model that did the work, instead of always saying Qwen.
+- The message bar no longer gets cut off in narrow windows.
+
 ## [3.4.0] - 2026-12-31
 
 Study tools for students, and an agent that checks its own work, remembers and learns skills. The new features were tested with a simulated engine, not yet with a real model.

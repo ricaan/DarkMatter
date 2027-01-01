@@ -4,7 +4,7 @@
 # No toca dist/ ni /Applications. Origen del motor: SPLASH_RUNTIME o la Splash.app instalada.
 set -euo pipefail
 
-VERSION="3.4.0"
+VERSION="3.5.0"
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 APP="$ROOT/build/DarkMatter.app"
 RELEASE_DIR="${1:-}"
