@@ -7,7 +7,8 @@ You may obtain a copy of the License at
 
     http://www.apache.org/licenses/LICENSE-2.0
 
-This product integrates with (and does NOT redistribute binaries from) Splash:
+The packaged application (DarkMatter.app) includes an unmodified copy of Splash,
+with its own LICENSE and THIRD_PARTY_NOTICES in Contents/Resources/splash:
   incoai/splash — https://github.com/incoai/splash
   Licensed under the Apache License, Version 2.0.
 

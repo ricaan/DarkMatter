@@ -1,52 +1,60 @@
-# DarkMatter
+# DarkMatter — local AI agent for Mac
 
-Workspace agéntico nativo para macOS (SwiftUI) construido sobre el motor local **Splash** y con soporte opcional de modo **Híbrido** en la nube con **Gemini**.
+**DarkMatter is a free, open-source AI coding agent and workspace for Apple Silicon Macs.** It runs local LLMs such as Qwen4 on your own Mac, reads and edits your project files, runs commands, searches the web, creates PDFs and connects to external tools through MCP. Native SwiftUI, no Electron.
+
+[Download the latest version](https://github.com/ricaan/DarkMatter/releases/latest) · [Website](https://andersslabs.com/apps/darkmatter/) · [Changelog](CHANGELOG.md) · [Español](#español)
+
+## Features
+
+- **Local AI models:** Qwen4 35B, Inkling and other models in the Splash catalog, with the engine included in the app.
+- **Coding agent:** reads, writes and edits files, runs commands with your permission and follows your project's `AGENTS.md` and `CLAUDE.md`.
+- **Pause, continue and undo:** pause a task and pick it up later, even after closing the app, or undo the files the agent changed.
+- **MCP connections:** GitHub, web services and local programs as tools. Changes ask for your approval.
+- **Made for 16 GB Macs:** "Save memory" limits how much of Qwen4 stays in RAM. On an M4 with 16 GB the engine went from 10.1 GB to 7.6 GB, and from 22–37 to 18–23 tokens per second.
+- **Hybrid mode (optional):** Claude or Gemini plans with your own API key and your Mac does the work.
+- **Vision, web search, image generation (beta) and PDF creation.**
+- **Classes:** ask about your PDFs, slides and Word documents.
+- English and Spanish, light and dark mode.
+
+## Requirements
+
+- A Mac with Apple Silicon (M1 or later)
+- macOS 15 or later
+- 16 GB of memory recommended for Qwen4
+- Models are downloaded from inside the app
+
+## Install
+
+1. Download the ZIP from [Releases](https://github.com/ricaan/DarkMatter/releases/latest), unzip it and move `DarkMatter.app` to Applications.
+2. Open it. The app is not notarized by Apple, so macOS blocks it the first time.
+3. Go to **System Settings → Privacy & Security** and click **Open Anyway** next to DarkMatter.
+
+To check the download, put the `.sha256` file in the same folder and run `shasum -a 256 -c DarkMatter-*-arm64.zip.sha256`.
+
+## Privacy
+
+In local mode your chats and files stay on your Mac. Web search, connections, downloads and the cloud modes use the internet. In hybrid mode, Claude or Gemini receives your message and earlier messages in the chat. The Claude key and connection keys are stored in the macOS Keychain; the Gemini key is stored in the app's preferences.
+
+## Build from source
+
+```bash
+cd DarkMatterApp && swift build && swift test
+```
+
+`./package-app.sh` packages the app with the Splash engine from your installed `Splash.app`.
+
+## License
+
+Apache License 2.0. DarkMatter uses [Splash](https://github.com/incoai/splash) by Inco AI as its engine. See [CREDITS.md](CREDITS.md) and [NOTICE](NOTICE).
 
 ---
 
-## Requisitos del sistema (v3.2.0)
+## Español
 
-* **Arquitectura:** Apple Silicon (**ARM64**)
-* **Sistema operativo:** **macOS 15.0** o superior
-* **Runtime incluido:** DarkMatter empaqueta su propio runtime de **Splash** y **Python 3.13** integrado dentro de `DarkMatter.app`.
-* **Fallback externo:** Si no encuentra el motor en sus propios recursos, recurre a una instalación externa de Splash cuando corresponda.
-* **Tamaño aproximado:** **414 MB** (`DarkMatter.app`).
-* **Modelos:** Los modelos de lenguaje se descargan o importan por separado (no están incluidos en la app).
+**DarkMatter es un agente de IA local, gratuito y de código abierto para Mac con Apple Silicon.** Usa modelos como Qwen4 en tu propia Mac, trabaja con los archivos de tu proyecto, ejecuta comandos con tu permiso, busca en la web, crea PDF y se conecta a otras herramientas con MCP.
 
----
+- **Requisitos:** Mac con Apple Silicon, macOS 15 o posterior y 16 GB de memoria recomendados para Qwen4.
+- **Instalar:** descarga el ZIP de [Releases](https://github.com/ricaan/DarkMatter/releases/latest), descomprímelo y mueve `DarkMatter.app` a Aplicaciones. La primera vez, macOS la bloquea porque no está notarizada: ve a **Ajustes del Sistema → Privacidad y seguridad** y haz clic en **Abrir de todos modos**.
+- **Privacidad:** en modo local, tus chats y archivos se quedan en tu Mac. La búsqueda web, las conexiones, las descargas y los modos en la nube usan internet.
 
-## Instalación y aviso de Gatekeeper
-
-Esta versión **no está firmada con Apple Developer ID ni notarizada**. Al abrir `DarkMatter.app` por primera vez, macOS Gatekeeper puede mostrar una advertencia o impedir su ejecución.
-
-Para abrirla usando los controles normales de macOS (sin desactivar Gatekeeper globalmente):
-
-1. Descarga `DarkMatter-v3.2.0-macos-arm64.zip` desde la sección de **Releases** y descomprímelo.
-2. Verifica opcionalmente la integridad del archivo:
-   `shasum -a 256 -c DarkMatter-v3.2.0-macos-arm64.zip.sha256`
-3. Intenta abrir `DarkMatter.app` normalmente.
-4. Si macOS la bloquea, ve a **Configuración del Sistema → Privacidad y seguridad**.
-5. En la parte inferior, junto al aviso de `DarkMatter`, haz clic en **Abrir de todos modos**.
-
----
-
-## Arquitectura
-
-* **App nativa (`DarkMatterApp/`):** Interfaz SwiftUI con generación en segundo plano por conversación (`ChatGenerationCoordinator`).
-* **Motor local (`EngineManager`, `SplashCatalog`, `SplashUpdater`):** Prioriza el runtime **Splash** incluido dentro del paquete de la app, con fallback a instalación externa.
-* **Modo Híbrido (`GeminiCloudClient`):** Usa **Gemini** (`gemini-3.5-flash-lite` y selector desplegable en Settings) para respuestas rápidas y delega automáticamente al agente local cuando se requiere acceso a archivos o Terminal. Al retomar Gemini o cambiar de modo, `EngineManager.stopEngine()` apaga el motor local.
-* **Almacenamiento local:** Las preferencias y la clave API de Gemini se guardan en `UserDefaults` para evitar avisos repetitivos de Keychain en builds locales.
-
----
-
-## Compilación y desarrollo
-
-* **Pruebas:** `cd DarkMatterApp && swift test --disable-sandbox`
-* **Build de distribución:** `./build-release.sh` (compila en Release, empaqueta `DarkMatter.app` en `dist/` integrando Splash, genera el `.zip` y calcula su `SHA-256`).
-
----
-
-## Dependencias y licencias
-
-* **Splash / Python 3.13:** Incluidos como runtime local dentro del paquete de distribución.
-* **Gemini API (opcional):** Requiere clave API propia del usuario.
+Más información en [andersslabs.com](https://andersslabs.com/es/apps/darkmatter/).

@@ -4,7 +4,10 @@ DarkMatter is an independent native macOS workspace built around existing open-s
 
 ## Core Inference Engine
 - **[Splash (`incoai/splash`)](https://github.com/incoai/splash)** — Apache License 2.0  
-  Created by Inco AI. Provides the Apple Silicon Metal kernels, continuous batching, DFlash2 speculative decoding, prefix caching, and OpenAI-/Anthropic-compatible API server. DarkMatter does **not** redistribute Splash binaries or engine source code; it connects to your local `Splash.app` installation and shares its model directories.
+  Created by Inco AI. Provides the Apple Silicon Metal kernels, continuous batching, DFlash2 speculative decoding, prefix caching, and OpenAI-/Anthropic-compatible API server. The packaged `DarkMatter.app` includes an unmodified copy of Splash with its license and notices, and shares its model directories with `Splash.app` if you have it.
+
+## Connections
+- **[MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk)** and its dependencies (SwiftNIO, Swift Crypto, Yams and others) — their licenses are in `Contents/Resources/ThirdPartyLicenses.txt` of the packaged app.
 
 ## Tuning Research & Benchmarks
 - **[Bart Explains Local AI](https://github.com/Barty-Bart/local-ai-resources/tree/main/youtube/2026-12-20-qwen-4-16gb-mac-mini)**  

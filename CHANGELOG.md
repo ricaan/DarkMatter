@@ -1,6 +1,11 @@
 # Changelog
 
-## [Unreleased] - 2026-12-31
+## [3.3.0] - 2026-12-31
+
+The biggest DarkMatter update so far: MCP connections, pause and undo for the agent, lower memory use with Qwen4, a new interface and an app that includes its engine.
+
+Connections and cloud planning are new: they were tested with Qwen4 and test services, not yet with a real GitHub token or a real Claude key.
+
 ### Added
 - Connections (MCP): the agent can use GitHub (with an access token), web services and programs on this Mac from Settings → Connections. Changes are always asked for unless that action was allowed for good; Read mode blocks them. Keys are kept in the Keychain. In hybrid mode the cloud planner chooses the tools from their names and descriptions, and this Mac runs them; keys and results are not sent. Local programs write only in the project and in their own folder by default, and cannot read the chats (`MCPServers.swift`).
 - Save memory (off by default, Qwen4 only): Settings → Engine & Models limits the experts kept in RAM to 2 GB and reads the rest from the SSD. Measured on an M4 16 GB with the app's own settings: 10.1 GB to 7.6 GB, at 18-23 instead of 22-37 tokens/s.
@@ -14,7 +19,6 @@
 - Hover animations for buttons, sidebar rows and starter cards (off with Reduce Motion). The + turns into an × and unfolds its menu, and the local/hybrid switch slides.
 - Claude (Opus 5.6, Sonnet 5.6, Haiku 5.5) as a direct chat mode and as the hybrid planner. Its API key is stored in the macOS Keychain.
 - Result tables with colored statuses, selectable options to continue, and a reusable text box with copy and expand.
-
 - Chat search by title in the sidebar.
 
 ### Changed
@@ -48,6 +52,9 @@
 - The context label shows the running engine's window instead of the reasoning level's target (96K vs 64K).
 - Hybrid mode keeps the user's full prompt; Gemini's plan is passed to the local agent as guidance only.
 - Text from each step is kept, so the opening announcement stays visible, and the agent is asked for results if it ends without any.
+
+## [3.2.2] - 2026-12-31
+### Fixed
 - Adapted `Engine & Models` and `Gemini and hybrid mode` surfaces in `ContentView.swift` for Light Mode using `DMTheme` and AppKit system colors (`textBackgroundColor`, `controlBackgroundColor`).
 - Softened borders and subtitles on the welcome help cards (`Explore files`, `Search the web`, `Create a file`, `Plan a project`).
 - Synced the release binary into `build/DarkMatter.app` and `/Applications/DarkMatter.app`, cleared extended attributes (`xattr -cr`), and re-signed ad-hoc.

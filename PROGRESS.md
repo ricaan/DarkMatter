@@ -29,3 +29,4 @@
 - [x] App con motor incluido (`package-app.sh`), probada con Splash.app bloqueada.
 - [x] Bloques nuevos probados con Qwen4 local.
 - [ ] Probar Claude con una API key real.
+- [x] Versión 3.3.0 empaquetada con motor y licencias; ZIP comprobado (firma, versión y arranque con una cuenta vacía).

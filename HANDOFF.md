@@ -27,3 +27,4 @@
 - Pendiente (pedir permiso): textos solo en inglés en `EngineManager.swift` y `SplashUpdater.swift`.
 - Pendiente: recuperación de bloqueos y escalamiento a Gemini, acciones perdidas de Workspace, "Preparing tool calls" duplicado.
 - Hecho: rediseño aprobado por el usuario. Barra lateral en `ChatSidebar.swift` (los chats se agrupan por la carpeta del proyecto), colores en `Theme.swift` (`composer`, `selection`, `rowHover` son nuevos) y modelo dentro de `LocalOrchestratorSwitch`. `swift test` 96 (2 omitidos). Capturas con `DM_RENDER_DIR`.
+- Versión 3.3.0: `./package-app.sh <carpeta>` crea la app, el ZIP y su SHA-256 sin tocar `build/`. Firma ad-hoc, sin notarizar. La web está en `Webpage/` (EN a mano, ES con `node i18n/build-es.mjs --touch`, se publica con Wrangler). Si se vuelve a empaquetar, cambian el SHA-256 y el tamaño de la página.
