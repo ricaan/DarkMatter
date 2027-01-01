@@ -84,17 +84,17 @@ enum StatusTone: Equatable {
 
     var foreground: Color {
         switch self {
-        case .success: return DMTheme.adaptive(light: 0x2E7D32, dark: 0x7FD99A)
-        case .warning: return DMTheme.adaptive(light: 0x8A3B12, dark: 0xF5B48A)
+        case .success: return DMTheme.adaptive(light: 0x2E7D32, dark: 0x8FDCAB)
+        case .warning: return DMTheme.adaptive(light: 0x8A3B12, dark: 0xF5BF7C)
         case .danger: return DMTheme.adaptive(light: 0xB3261E, dark: 0xFF9A94)
         }
     }
 
     var background: Color {
         switch self {
-        case .success: return DMTheme.adaptive(light: 0xE6F4E7, dark: 0x17301F)
-        case .warning: return DMTheme.adaptive(light: 0xFCE9DF, dark: 0x3A2418)
-        case .danger: return DMTheme.adaptive(light: 0xFBE3E2, dark: 0x3D1C1C)
+        case .success: return DMTheme.adaptive(light: 0xE6F4E7, dark: 0x1F3D2B)
+        case .warning: return DMTheme.adaptive(light: 0xFCE9DF, dark: 0x47331C)
+        case .danger: return DMTheme.adaptive(light: 0xFBE3E2, dark: 0x4A2424)
         }
     }
 }

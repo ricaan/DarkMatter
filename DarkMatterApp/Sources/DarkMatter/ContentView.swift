@@ -181,487 +181,6 @@ struct ContentView: View {
     }
 }
 
-// MARK: - Left Sidebar (Frosted behind-window glass, ChatGPT macOS style)
-
-private struct ChatSidebarView: View {
-    @ObservedObject var store: AgentStore
-    @ObservedObject var engine: EngineManager
-    @ObservedObject var coordinator: ChatGenerationCoordinator
-    @Binding var showProfileMenu: Bool
-    @State private var classesExpanded: Bool = true
-    @State private var sidebarTab: String = "classes" // classes | projects
-
-    private func sidebarTabButton(_ id: String, _ title: String) -> some View {
-        let selected = sidebarTab == id
-        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
-        return Button(action: { sidebarTab = id; classesExpanded = true }) {
-            Text(title)
-                .font(DMFont.demi(12))
-                .foregroundStyle(selected ? DMTheme.textPrimary : DMTheme.textMuted)
-                .frame(maxWidth: .infinity)
-                .frame(height: 28)
-                .background(selected ? DMTheme.accentBlue.opacity(0.18) : Color.clear, in: shape)
-                .overlay(shape.strokeBorder(selected ? DMTheme.accentBlue : Color.clear, lineWidth: 1))
-                .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            // Brand header (clear of macOS traffic lights)
-            HStack(spacing: 9) {
-                DarkMatterLogoBadge(size: 26)
-                Text("DarkMatter")
-                    .font(DMFont.demi(15))
-                    .foregroundStyle(DMTheme.textPrimary)
-                Spacer()
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 38)
-            .padding(.bottom, 12)
-
-            // Botón principal "+ New chat" debajo del logo
-            Button(action: {
-                store.sidebarSection = .chat
-                store.newChat()
-            }) {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 13, weight: .semibold))
-                        .hoverMotion(.quarterTurn)
-                    Text(L10n.newChat)
-                        .font(DMFont.demi(13))
-                }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 36)
-                .background(DMTheme.actionBlue, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-            .buttonStyle(.motion)
-            .padding(.horizontal, 12)
-            .padding(.bottom, 12)
-
-            // Quick navigation rows (Performance & Documents history, matching reference screenshot)
-            VStack(spacing: 2) {
-                SidebarNavRow(
-                    icon: "speedometer",
-                    title: L10n.performanceTitle,
-                    badgeText: store.lastTokPerSec > 0 ? String(format: "%.0f t/s", store.lastTokPerSec) : nil,
-                    isActive: store.sidebarSection == .performance
-                ) {
-                    store.sidebarSection = .performance
-                }
-
-                SidebarNavRow(
-                    icon: "doc.richtext",
-                    title: L10n.documentsTitle,
-                    badgeText: store.documentHistory.isEmpty ? nil : "\(store.documentHistory.count)",
-                    isActive: store.sidebarSection == .documents
-                ) {
-                    store.scanWorkspaceDocuments()
-                    store.sidebarSection = .documents
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 10)
-
-            // Classes | Projects: pestañas y lista dentro del mismo borde
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    sidebarTabButton("classes", L10n.classesSection)
-                    sidebarTabButton("projects", L10n.t("Projects", "Proyectos"))
-                    if sidebarTab == "projects" {
-                        Button(action: { store.showNewProjectSheet = true }) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(DMTheme.textSecondary)
-                                .frame(width: 22, height: 22)
-                                .background(DMTheme.overlayTint, in: RoundedRectangle(cornerRadius: 6))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Button(action: {
-                        withAnimation(.easeInOut(duration: 0.14)) { classesExpanded.toggle() }
-                    }) {
-                        Image(systemName: classesExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(DMTheme.textMuted)
-                            .frame(width: 22, height: 22)
-                            .background(DMTheme.overlayTint, in: RoundedRectangle(cornerRadius: 6))
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.bottom, 4)
-
-                if classesExpanded && sidebarTab == "projects" {
-                    if store.projects.isEmpty {
-                        Button(action: { store.showNewProjectSheet = true }) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "plus.circle")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(DMTheme.accentBlue)
-                                Text(L10n.t("New project...", "Nuevo proyecto..."))
-                                    .font(DMFont.regular(12.5))
-                                    .foregroundStyle(DMTheme.textSecondary)
-                                Spacer()
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5.5)
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        ForEach(store.projects) { proj in
-                            let isActiveProj = (store.activeProjectId == proj.id)
-                            Button(action: { store.openProject(proj) }) {
-                                HStack(spacing: 8) {
-                                    Image(systemName: isActiveProj ? "folder.fill.badge.gearshape" : "folder.badge.gearshape")
-                                        .font(.system(size: 12))
-                                        .hoverMotion(.tilt)
-                                        .foregroundStyle(isActiveProj ? DMTheme.accentBlue : DMTheme.textSecondary)
-                                    Text(proj.name)
-                                        .font(isActiveProj ? DMFont.medium(12.5) : DMFont.regular(12.5))
-                                        .foregroundStyle(isActiveProj ? DMTheme.textPrimary : DMTheme.textSecondary)
-                                        .lineLimit(1)
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5.5)
-                                .background(
-                                    isActiveProj ? DMTheme.elevated : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                )
-                            }
-                            .buttonStyle(.motion)
-                            if isActiveProj {
-                                ForEach(store.sidebarChats.filter { $0.workspacePath == proj.path }.prefix(6)) { conv in
-                                    Button(action: {
-                                        store.sidebarSection = .chat
-                                        store.loadConversation(conv.id)
-                                    }) {
-                                        Text(conv.title)
-                                            .font(DMFont.regular(11.5))
-                                            .foregroundStyle(DMTheme.textSecondary)
-                                            .lineLimit(1)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .padding(.leading, 30)
-                                            .padding(.vertical, 3)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                    }
-                } else if classesExpanded {
-                    ForEach(store.classes) { cls in
-                        let isClassSelected = store.sidebarSection == .classes && store.selectedClassId == cls.id
-                        let isSelectedRoot = isClassSelected && store.selectedClassSubfolder.isEmpty
-                        let isAttached = store.activeClassId == cls.id
-                        let topFolders = cls.subfolders.filter { !$0.contains("/") }
-                        VStack(alignment: .leading, spacing: 1) {
-                            Button(action: {
-                                store.selectedClassId = cls.id
-                                store.selectedClassSubfolder = ""
-                                store.sidebarSection = .classes
-                            }) {
-                                HStack(spacing: 8) {
-                                    Image(systemName: isClassSelected ? "book.closed.fill" : "book.closed")
-                                        .font(.system(size: 12))
-                                        .hoverMotion(.tilt)
-                                        .foregroundStyle(Color(hex: cls.colorHex))
-                                    Text(cls.name)
-                                        .font(isSelectedRoot ? DMFont.medium(12.5) : DMFont.regular(12.5))
-                                        .foregroundStyle(isSelectedRoot ? DMTheme.textPrimary : DMTheme.textSecondary)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    if isAttached {
-                                        Circle()
-                                            .fill(Color(hex: cls.colorHex))
-                                            .frame(width: 5.5, height: 5.5)
-                                    }
-                                    if !cls.materials.isEmpty {
-                                        Text("\(cls.materials.count)")
-                                            .font(DMFont.mono(10))
-                                            .foregroundStyle(DMTheme.textMuted)
-                                    }
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5.5)
-                                .background(
-                                    isSelectedRoot ? DMTheme.elevated : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                )
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.motion)
-                            .contextMenu {
-                                Button(L10n.newFolder) {
-                                    store.selectedClassId = cls.id
-                                    store.selectedClassSubfolder = ""
-                                    store.sidebarSection = .classes
-                                }
-                                Button(L10n.chatWithClass) { store.startChatWithClass(cls) }
-                                Button(L10n.revealInFinder) { store.revealClassFolder(cls) }
-                                Button(L10n.deleteClass, role: .destructive) { store.deleteClass(cls) }
-                            }
-
-                            if !topFolders.isEmpty && isClassSelected {
-                                ForEach(topFolders, id: \.self) { sf in
-                                    let sfActive = store.selectedClassSubfolder == sf || store.selectedClassSubfolder.hasPrefix(sf + "/")
-                                    Button(action: {
-                                        store.selectedClassId = cls.id
-                                        store.selectedClassSubfolder = sf
-                                        store.sidebarSection = .classes
-                                    }) {
-                                        HStack(spacing: 7) {
-                                            Image(systemName: sfActive ? "folder.fill" : "folder")
-                                                .font(.system(size: 11))
-                                                .foregroundStyle(sfActive ? Color(hex: cls.colorHex) : DMTheme.textMuted)
-                                            Text(sf)
-                                                .font(sfActive ? DMFont.medium(12) : DMFont.regular(12))
-                                                .foregroundStyle(sfActive ? DMTheme.textPrimary : DMTheme.textSecondary)
-                                                .lineLimit(1)
-                                            Spacer()
-                                        }
-                                        .padding(.leading, 26)
-                                        .padding(.trailing, 10)
-                                        .padding(.vertical, 4)
-                                        .background(
-                                            sfActive ? DMTheme.elevated : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        )
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                    }
-
-                    Button(action: { store.showNewClassSheet = true }) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(DMTheme.textMuted)
-                                .frame(width: 15)
-                            Text(L10n.newClass)
-                                .font(DMFont.regular(12))
-                                .foregroundStyle(DMTheme.textMuted)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4.5)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(5)
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.borderStrong))
-            .padding(.horizontal, 8)
-            .padding(.bottom, 12)
-
-            // Recents header
-            HStack {
-                Text(L10n.recents)
-                    .font(DMFont.demi(12))
-                    .foregroundStyle(DMTheme.textSecondary)
-                Spacer()
-            }
-            .padding(.horizontal, 18)
-            .padding(.bottom, 6)
-
-            // Clean chat list
-            ScrollView {
-                LazyVStack(spacing: 1) {
-                    if store.conversations.isEmpty {
-                        Text(L10n.emptyChats)
-                            .font(DMFont.regular(11.5))
-                            .foregroundStyle(DMTheme.textMuted)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        ForEach(store.sidebarChats) { conv in
-                            let isActive = store.sidebarSection == .chat && store.chainKey(conv.id) == store.chainKey(store.currentConvId ?? "")
-                            let isConvRunning = coordinator.isRunning(conv.id)
-                            let isConvQueued = coordinator.isQueued(conv.id)
-                            let hasConvApproval = coordinator.hasPendingApproval(conv.id)
-                            HStack(spacing: 8) {
-                                Text(conv.title.replacingOccurrences(of: "**", with: ""))
-                                    .font(isActive ? DMFont.medium(12.5) : DMFont.regular(12.5))
-                                    .foregroundStyle(isActive ? DMTheme.textPrimary : DMTheme.textSecondary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                if hasConvApproval {
-                                    Circle()
-                                        .fill(DMTheme.accentOrange)
-                                        .frame(width: 7, height: 7)
-                                        .help(L10n.t("Waiting for approval", "Esperando aprobación"))
-                                } else if isConvQueued {
-                                    Image(systemName: "clock")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(DMTheme.textMuted)
-                                        .help(L10n.t("Queued", "En cola"))
-                                } else if isConvRunning {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                        .help(L10n.t("Generating…", "Generando…"))
-                                } else if conv.isPaused {
-                                    Image(systemName: "pause.circle.fill")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(DMTheme.accentBlue)
-                                        .help(L10n.t("Paused", "En pausa"))
-                                }
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(
-                                isActive ? DMTheme.elevated : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(isActive ? DMTheme.borderStrong : Color.clear, lineWidth: 1)
-                            )
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                store.sidebarSection = .chat
-                                store.loadConversation(conv.id)
-                            }
-                            .contextMenu {
-                                Button(role: .destructive) {
-                                    store.deleteConversation(conv.id)
-                                } label: {
-                                    Label(L10n.deleteChat, systemImage: "trash")
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, 8)
-            }
-            .frame(maxHeight: .infinity)
-
-            Rectangle().fill(DMTheme.divider).frame(height: 1)
-
-            // Minimal footer matching OpenAI Skydive placement: profile/context card trigger left + settings right
-            HStack(spacing: 8) {
-                Button(action: {
-                    withAnimation(.easeOut(duration: 0.14)) {
-                        showProfileMenu.toggle()
-                    }
-                }) {
-                    HStack(spacing: 9) {
-                        ZStack {
-                            Circle()
-                                .fill(DMTheme.elevated.opacity(0.9))
-                                .frame(width: 26, height: 26)
-                                .overlay(Circle().strokeBorder(DMTheme.borderStrong, lineWidth: 1))
-                            Text("DM")
-                                .font(DMFont.bold(9.5))
-                                .foregroundStyle(DMTheme.brandGradient)
-                        }
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("DarkMatter")
-                                .font(DMFont.medium(12.5))
-                                .foregroundStyle(DMTheme.textPrimary)
-                            HStack(spacing: 4) {
-                                Circle().fill(statusColor).frame(width: 5.5, height: 5.5)
-                                Text(statusLabel)
-                                    .font(DMFont.regular(10.5))
-                                    .foregroundStyle(DMTheme.textMuted)
-                                    .lineLimit(1)
-                            }
-                        }
-                        Spacer(minLength: 4)
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 4)
-                    .background(
-                        showProfileMenu ? DMTheme.overlayTint : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                // Quick Settings gear button
-                SettingsSidebarButton {
-                    showProfileMenu = false
-                    store.showSettings = true
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 10)
-        }
-        .background(
-            FrostedBackground(
-                material: .sidebar,
-                blendingMode: .behindWindow,
-                tintColor: DMTheme.sidebarTint
-            )
-            .ignoresSafeArea()
-        )
-    }
-
-    private var statusColor: Color {
-        if engine.isConnected { return DMTheme.accentBlue }
-        if engine.managedRunning { return DMTheme.accentOrange }
-        return DMTheme.danger
-    }
-
-    private var statusLabel: String {
-        if let m = engine.liveModels.first {
-            return L10n.compactModelName(m.id)
-        }
-        if engine.managedRunning { return L10n.loadingEngine }
-        return L10n.offline
-    }
-}
-
-private struct SidebarNavRow: View {
-    let icon: String
-    let title: String
-    let badgeText: String?
-    let isActive: Bool
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 9) {
-                Image(systemName: icon)
-                    .font(.system(size: 13))
-                    .hoverMotion(.tilt)
-                    .foregroundStyle(isActive ? DMTheme.textPrimary : DMTheme.textSecondary)
-                    .frame(width: 18)
-                Text(title)
-                    .font(isActive ? DMFont.demi(12.5) : DMFont.medium(12.5))
-                    .foregroundStyle(isActive ? DMTheme.textPrimary : DMTheme.textSecondary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if let badgeText {
-                    Text(badgeText)
-                        .font(DMFont.regular(12))
-                        .foregroundStyle(DMTheme.textSecondary)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6.5)
-            .background(
-                (isActive || hovering) ? DMTheme.elevated.opacity(isActive ? 1 : 0.65) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.motion)
-        .onHover { hovering = $0 }
-    }
-}
-
 // MARK: - Center Chat View (ChatGPT-clean + Antigravity composer bar)
 
 private struct ChatMainView: View {
@@ -954,7 +473,7 @@ private struct ChatMainView: View {
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(showAddContext ? DMTheme.textPrimary : DMTheme.textSecondary)
                                 .modifier(PlusTurn(open: showAddContext))
-                                .modifier(ComposerControl(fill: showAddContext ? DMTheme.elevated : DMTheme.canvas, circle: true))
+                                .modifier(ComposerControl(fill: showAddContext ? DMTheme.selection : .clear, circle: true))
                         }
                         .buttonStyle(.motion)
                         .popover(isPresented: $showAddContext, arrowEdge: .top) {
@@ -967,74 +486,8 @@ private struct ChatMainView: View {
                         }
                         .help(L10n.addContext)
 
-                        // Switch compacto Local <-> Orchestrator
-                        LocalOrchestratorSwitch()
-
-                        // Compact model picker inside the chat bubble
-                        Menu {
-                            if !engine.liveModels.isEmpty {
-                                Section(L10n.activeModel) {
-                                    ForEach(engine.liveModels) { m in
-                                        Button(action: { store.selectedModel = m.id }) {
-                                            Label(L10n.compactModelName(m.id), systemImage: "checkmark.circle.fill")
-                                        }
-                                    }
-                                }
-                            }
-                            if !engine.sharedModels.isEmpty {
-                                Section(L10n.installedModels) {
-                                    ForEach(engine.sharedModels) { m in
-                                        let isLive = engine.liveModels.contains { $0.id == m.id }
-                                        let short = L10n.compactModelName(m.id)
-                                        Button(action: {
-                                            store.selectedModel = m.id
-                                            if !isLive {
-                                                let ctxOverride = (store.selectedPreset == .m4Fast) ? nil : store.reasoningLevel.serverContextLabel
-                                                engine.switchToModel(m.id, preset: store.selectedPreset, contextOverride: ctxOverride)
-                                            }
-                                        }) {
-                                            if isLive {
-                                                Label("\(short) · \(m.sizeHuman)", systemImage: "checkmark")
-                                            } else if m.ready {
-                                                Text("\(short) · \(m.sizeHuman) (\(m.source))")
-                                            } else {
-                                                Text("\(short) · \(m.sizeHuman) (\(L10n.downloading))")
-                                            }
-                                        }
-                                        .disabled(!m.ready && !isLive)
-                                    }
-                                }
-                            }
-                            Divider()
-                            Button(action: { engine.refreshSharedModels() }) {
-                                Label(L10n.refreshModels, systemImage: "arrow.clockwise")
-                            }
-                            Button(action: { store.showSettings = true }) {
-                                Label(L10n.engineSettings, systemImage: "gearshape")
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                if engine.managedRunning && !engine.isConnected {
-                                    ProgressView().controlSize(.mini).tint(DMTheme.accentOrange)
-                                } else {
-                                    Image(systemName: "sparkles")
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(DMTheme.brandGradient)
-                                }
-                                Text(compactDisplayModel)
-                                    .font(DMFont.medium(11.5))
-                                    .foregroundStyle(DMTheme.textSecondary)
-                                    .lineLimit(1)
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                    .foregroundStyle(DMTheme.textMuted)
-                            }
-                            .modifier(ComposerControl())
-                        }
-                        .menuStyle(.button)
-                        .buttonStyle(.plain)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
+                        // Local/orchestrator switch with the model of each side
+                        LocalOrchestratorSwitch(store: store, engine: engine)
 
                         // Compact always-visible Thinking Level button opening magnetic haptic slider popover
                         Button(action: {
@@ -1065,7 +518,7 @@ private struct ChatMainView: View {
                                         .foregroundStyle(DMTheme.textMuted)
                                 }
                             }
-                            .modifier(ComposerControl(fill: showThinkingPopover ? DMTheme.elevated : DMTheme.canvas))
+                            .modifier(ComposerControl(fill: showThinkingPopover ? DMTheme.selection : .clear))
                         }
                         .buttonStyle(.plain)
                         .fixedSize()
@@ -1166,7 +619,7 @@ private struct ChatMainView: View {
                                     .font(.system(size: 8, weight: .semibold))
                                     .foregroundStyle(DMTheme.textMuted)
                             }
-                            .modifier(ComposerControl(fill: store.activeClass.map { Color(hex: $0.colorHex).opacity(0.12) } ?? DMTheme.canvas))
+                            .modifier(ComposerControl(fill: store.activeClass.map { Color(hex: $0.colorHex).opacity(0.12) } ?? .clear))
                         }
                         .menuStyle(.button)
                         .buttonStyle(.plain)
@@ -1227,8 +680,8 @@ private struct ChatMainView: View {
                                 Image(systemName: "arrow.up")
                                     .font(.system(size: 15, weight: .bold))
                                     .hoverMotion(.nudge(x: 0, y: -2.5))
-                                    .foregroundStyle(empty ? Color(hex: 0xB4B4C0) : Color(nsColor: .textBackgroundColor))
-                                    .modifier(ComposerControl(fill: empty ? DMTheme.canvas : DMTheme.textPrimary, circle: true))
+                                    .foregroundStyle(empty ? DMTheme.textMuted : DMTheme.canvas)
+                                    .modifier(ComposerControl(fill: empty ? DMTheme.selection : DMTheme.textPrimary, circle: true))
                             }
                             .buttonStyle(.motion)
                             .disabled(empty)
@@ -1238,7 +691,7 @@ private struct ChatMainView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .background(DMTheme.composer, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .strokeBorder(
@@ -1322,15 +775,6 @@ private struct ChatMainView: View {
             return URL(fileURLWithPath: store.activeClassSubfolder).lastPathComponent
         }
         return cls.name
-    }
-
-    private var compactDisplayModel: String {
-        if engine.managedRunning && !engine.isConnected {
-            let loading = L10n.compactModelName(engine.activeManagedModel)
-            return loading.isEmpty ? L10n.loadingEngine : loading
-        }
-        let raw = store.selectedModel.isEmpty ? (engine.liveModels.first?.id ?? "") : store.selectedModel
-        return raw.isEmpty ? L10n.chooseModel : L10n.compactModelName(raw)
     }
 
     /// Uses explicit `update_plan` steps when the model called `update_plan`, or automatically
@@ -2004,7 +1448,7 @@ struct PauseButton: View {
                 }
             }
             .foregroundStyle(isPausing ? DMTheme.accentBlue : DMTheme.textPrimary)
-            .modifier(ComposerControl(fill: DMTheme.elevated, circle: !isPausing))
+            .modifier(ComposerControl(fill: DMTheme.selection, circle: !isPausing))
         }
         .buttonStyle(.motion)
         .disabled(isPausing && !canPauseNow)
@@ -2067,39 +1511,79 @@ struct PausedTaskCard: View {
     let onDiscard: () -> Void
 
     var body: some View {
-        HStack(spacing: 11) {
-            Image(systemName: "pause.circle.fill")
-                .font(.system(size: 20))
-                .foregroundStyle(DMTheme.accentBlue)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(record.title)
-                    .font(DMFont.demi(13))
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(L10n.t("Paused", "En pausa"))
+                    .font(DMFont.demi(13.5))
                     .foregroundStyle(DMTheme.textPrimary)
-                Text(record.detail)
-                    .font(DMFont.regular(11.5))
+                Spacer()
+                if let progress = record.progress {
+                    Text(progress).font(DMFont.regular(12.5)).foregroundStyle(DMTheme.textMuted)
+                }
+            }
+            .padding(.bottom, 10)
+            if record.plan.isEmpty {
+                line
+                Text(L10n.t("The work is saved. You can close the app and continue later.", "El trabajo está guardado. Puedes cerrar la app y continuar después."))
+                    .font(DMFont.regular(13))
                     .foregroundStyle(DMTheme.textSecondary)
-                    .lineLimit(2)
+                    .padding(.vertical, 9)
             }
-            Spacer(minLength: 8)
-            Button(L10n.t("End task", "Terminar"), action: onDiscard)
-                .buttonStyle(.plain)
-                .font(DMFont.medium(12))
-                .foregroundStyle(DMTheme.textSecondary)
-                .help(L10n.t("Ends the task here. The chat and the files stay.", "Termina la tarea aquí. El chat y los archivos se quedan."))
-            Button(action: onResume) {
-                Label(L10n.t("Continue", "Continuar"), systemImage: "play.fill")
-                    .font(DMFont.demi(12))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 7)
-                    .background(DMTheme.actionBlue, in: Capsule())
+            ForEach(record.plan) { step in
+                line
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(step.title)
+                        .font(DMFont.regular(13))
+                        .foregroundStyle(step.status == "pending" ? DMTheme.textSecondary : DMTheme.textPrimary)
+                        .lineLimit(2)
+                    Spacer(minLength: 8)
+                    pill(step.status)
+                }
+                .padding(.vertical, 8)
+                .accessibilityElement(children: .combine)
             }
-            .buttonStyle(.motion)
+            line
+            HStack(spacing: 16) {
+                Spacer()
+                Button(L10n.t("End task", "Terminar"), action: onDiscard)
+                    .buttonStyle(.plain)
+                    .font(DMFont.medium(12.5))
+                    .foregroundStyle(DMTheme.textSecondary)
+                    .help(L10n.t("Ends the task here. The chat and the files stay.", "Termina la tarea aquí. El chat y los archivos se quedan."))
+                Button(action: onResume) {
+                    Text(L10n.t("Continue", "Continuar"))
+                        .font(DMFont.demi(12.5))
+                        .foregroundStyle(DMTheme.canvas)
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 7)
+                        .background(DMTheme.textPrimary, in: Capsule())
+                }
+                .buttonStyle(.motion)
+            }
+            .padding(.top, 10)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.borderStrong))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
+    }
+
+    private var line: some View { Rectangle().fill(DMTheme.divider).frame(height: 1) }
+
+    private func pill(_ status: String) -> some View {
+        let (text, tone): (String, StatusTone?) = switch status {
+        case "done": (L10n.t("Done", "Listo"), .success)
+        case "in_progress": (L10n.t("Halfway", "A medias"), .warning)
+        case "failed": (L10n.t("Failed", "Falló"), .danger)
+        case "skipped": (L10n.t("Skipped", "Omitido"), nil)
+        default: (L10n.t("To do", "Falta"), nil)
+        }
+        return Text(text)
+            .font(DMFont.medium(11.5))
+            .foregroundStyle(tone?.foreground ?? DMTheme.textSecondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 2.5)
+            .background(tone?.background ?? DMTheme.elevated, in: Capsule())
+            .fixedSize()
     }
 }
 
@@ -2867,7 +2351,7 @@ private struct SidebarContextCard: View {
     }
 }
 
-private struct SettingsSidebarButton: View {
+struct SettingsSidebarButton: View {
     let action: () -> Void
     @State private var hovering = false
 
@@ -2949,7 +2433,7 @@ private struct ContextMenuRow: View {
 
 // MARK: - Two-Column Settings Workspace (Screenshot 2 style, technical controls at TOP)
 
-private enum SettingsCategory: String, CaseIterable, Identifiable {
+enum SettingsCategory: String, CaseIterable, Identifiable {
     case engine
     case imageGen
     case storage
@@ -4389,41 +3873,47 @@ private enum OrchestratorIcon {
 }
 
 private struct LocalOrchestratorSwitch: View {
+    @ObservedObject var store: AgentStore
+    @ObservedObject var engine: EngineManager
     @AppStorage(ChatProviderMode.defaultsKey) private var modeRaw: String = ChatProviderMode.local.rawValue
+    @AppStorage(CloudProvider.plannerKey) private var plannerRaw = CloudProvider.gemini.rawValue
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isHybrid: Bool {
         modeRaw == ChatProviderMode.hybrid.rawValue
     }
 
+    private var planner: CloudProvider { CloudProvider(rawValue: plannerRaw) ?? .gemini }
+
     var body: some View {
         HStack(spacing: 2) {
             option(.local, label: L10n.t("Local computer mode", "Modo local"), help: L10n.t("Local mode (Splash)", "Modo local (Splash)")) {
                 Image(systemName: "display")
-                    .font(.system(size: 16, weight: .regular))
-                    .foregroundStyle(!isHybrid ? Color.white : DMTheme.textPrimary.opacity(0.45))
-                    .scaleEffect(isHybrid ? 0.88 : 1)
+                    .font(.system(size: 14.5, weight: .regular))
+                    .foregroundStyle(!isHybrid ? Color.white : DMTheme.textMuted)
+                    .scaleEffect(isHybrid ? 0.9 : 1)
                     .hoverMotion(.grow)
             }
             option(.hybrid, label: L10n.t("DarkMatter orchestrator mode", "Modo híbrido de DarkMatter"), help: L10n.t("Hybrid mode (DarkMatter)", "Modo híbrido (DarkMatter)")) {
                 Image(nsImage: Self.orchestratorIcon)
-                    .renderingMode(.original)
+                    .renderingMode(isHybrid ? .original : .template)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
-                    .frame(width: 32, height: 32)
-                    .opacity(isHybrid ? 1.0 : 0.45)
+                    .frame(width: 28, height: 28)
+                    .foregroundStyle(DMTheme.textMuted)
                     .rotationEffect(.degrees(isHybrid ? 360 : 0))
-                    .scaleEffect(isHybrid ? 1 : 0.88)
+                    .scaleEffect(isHybrid ? 1 : 0.9)
                     .hoverMotion(.tilt)
             }
+            modelMenu
         }
         .background(alignment: .leading) {
             // One circle slides between both options instead of each one painting its own.
             Circle()
                 .fill(DMTheme.actionBlue)
-                .frame(width: 38, height: 38)
-                .offset(x: isHybrid ? 40 : 0)
+                .frame(width: 34, height: 34)
+                .offset(x: isHybrid ? 36 : 0)
         }
         // Every part moves together, once per change; nothing repeats while idle.
         .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.72), value: isHybrid)
@@ -4435,11 +3925,119 @@ private struct LocalOrchestratorSwitch: View {
     private static let orchestratorIcon = OrchestratorIcon.makeImage(size: 32)
 
     private func option<Icon: View>(_ mode: ChatProviderMode, label: String, help: String, @ViewBuilder icon: () -> Icon) -> some View {
-        Button { modeRaw = mode.rawValue } label: { icon().frame(width: 38, height: 38) }
+        Button { modeRaw = mode.rawValue } label: { icon().frame(width: 34, height: 34) }
             .buttonStyle(.motion)
             .accessibilityLabel(label)
             .accessibilityAddTraits(modeRaw == mode.rawValue ? .isSelected : [])
             .help(help)
+    }
+
+    /// Each side offers its own models: the ones on this Mac, or who plans in the cloud.
+    private var modelMenu: some View {
+        Menu {
+            if isHybrid {
+                Section(L10n.t("Plans in the cloud, works on your Mac", "Planea en la nube, trabaja en tu Mac")) {
+                    ForEach(CloudProvider.allCases) { provider in
+                        Button(action: { choose(provider) }) {
+                            if !provider.hasKey {
+                                Text(L10n.t("\(provider.name) · Add key…", "\(provider.name) · Agregar key…"))
+                            } else if provider == planner {
+                                Label(provider.name, systemImage: "checkmark")
+                            } else {
+                                Text(provider.name)
+                            }
+                        }
+                    }
+                }
+                Menu(L10n.t("Model on your Mac", "Modelo en tu Mac")) { localModels }
+            } else {
+                localModels
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if engine.managedRunning && !engine.isConnected {
+                    ProgressView().controlSize(.mini).tint(DMTheme.accentOrange)
+                }
+                Text(isHybrid ? planner.name : localName)
+                    .font(DMFont.medium(12))
+                    .foregroundStyle(DMTheme.textPrimary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(DMTheme.textMuted)
+            }
+            .padding(.leading, 7)
+            .padding(.trailing, 11)
+            .frame(height: 34)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(L10n.t("Model", "Modelo"))
+        .accessibilityValue(isHybrid ? planner.name : localName)
+    }
+
+    private func choose(_ provider: CloudProvider) {
+        if provider.hasKey {
+            plannerRaw = provider.rawValue
+        } else {
+            store.requestedSettingsCategory = SettingsCategory.engine.rawValue
+            store.showSettings = true
+        }
+    }
+
+    private var localName: String {
+        if engine.managedRunning && !engine.isConnected {
+            let loading = L10n.shortModelName(engine.activeManagedModel)
+            return loading.isEmpty ? L10n.loadingEngine : loading
+        }
+        let raw = store.selectedModel.isEmpty ? (engine.liveModels.first?.id ?? "") : store.selectedModel
+        return raw.isEmpty ? L10n.chooseModel : L10n.shortModelName(raw)
+    }
+
+    @ViewBuilder private var localModels: some View {
+            if !engine.liveModels.isEmpty {
+                Section(L10n.activeModel) {
+                    ForEach(engine.liveModels) { m in
+                        Button(action: { store.selectedModel = m.id }) {
+                            Label(L10n.compactModelName(m.id), systemImage: "checkmark.circle.fill")
+                        }
+                    }
+                }
+            }
+            if !engine.sharedModels.isEmpty {
+                Section(L10n.installedModels) {
+                    ForEach(engine.sharedModels) { m in
+                        let isLive = engine.liveModels.contains { $0.id == m.id }
+                        let short = L10n.compactModelName(m.id)
+                        Button(action: {
+                            store.selectedModel = m.id
+                            if !isLive {
+                                let ctxOverride = (store.selectedPreset == .m4Fast) ? nil : store.reasoningLevel.serverContextLabel
+                                engine.switchToModel(m.id, preset: store.selectedPreset, contextOverride: ctxOverride)
+                            }
+                        }) {
+                            if isLive {
+                                Label("\(short) · \(m.sizeHuman)", systemImage: "checkmark")
+                            } else if m.ready {
+                                Text("\(short) · \(m.sizeHuman) (\(m.source))")
+                            } else {
+                                Text("\(short) · \(m.sizeHuman) (\(L10n.downloading))")
+                            }
+                        }
+                        .disabled(!m.ready && !isLive)
+                    }
+                }
+            }
+            Divider()
+            Button(action: { engine.refreshSharedModels() }) {
+                Label(L10n.refreshModels, systemImage: "arrow.clockwise")
+            }
+            Button(action: { store.showSettings = true }) {
+                Label(L10n.engineSettings, systemImage: "gearshape")
+            }
     }
 }
 
@@ -4509,16 +4107,15 @@ private struct UnfoldIn: ViewModifier {
 // MARK: - Estilo común de los controles de la barra
 
 private struct ComposerControl: ViewModifier {
-    var fill: Color = DMTheme.canvas
+    var fill: Color = .clear
     var circle = false
-    private let height: CGFloat = 44 // igual al switch Local/Orquesta (38 + 3 + 3)
+    private let height: CGFloat = 40 // same as the local/orchestrator switch (34 + 3 + 3)
 
     func body(content: Content) -> some View {
         content
-            .padding(.horizontal, circle ? 0 : 14)
+            .padding(.horizontal, circle ? 0 : 9)
             .frame(width: circle ? height : nil, height: height)
             .background(fill, in: Capsule())
-            .overlay(Capsule().strokeBorder(DMTheme.border, lineWidth: 1))
             .contentShape(Capsule())
     }
 }

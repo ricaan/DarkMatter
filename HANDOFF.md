@@ -26,3 +26,4 @@
 - Faltan frente a Claude Code / Antigravity, por prioridad: procesos en segundo plano, avisos de macOS, modo plan, permisos por comando, cola de mensajes, buscar en chats, git, subagentes, navegador, dictado.
 - Pendiente (pedir permiso): textos solo en inglés en `EngineManager.swift` y `SplashUpdater.swift`.
 - Pendiente: recuperación de bloqueos y escalamiento a Gemini, acciones perdidas de Workspace, "Preparing tool calls" duplicado.
+- Hecho: rediseño aprobado por el usuario. Barra lateral en `ChatSidebar.swift` (los chats se agrupan por la carpeta del proyecto), colores en `Theme.swift` (`composer`, `selection`, `rowHover` son nuevos) y modelo dentro de `LocalOrchestratorSwitch`. `swift test` 96 (2 omitidos). Capturas con `DM_RENDER_DIR`.

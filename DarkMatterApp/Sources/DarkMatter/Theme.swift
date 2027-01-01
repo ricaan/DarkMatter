@@ -20,35 +20,38 @@ enum DMTheme {
     }
 
     // Tokens centralizados DarkMatter (rediseño)
-    static let canvas        = adaptive(light: 0xFFFFFF, dark: 0x0B0B10) // Fondo principal
-    static let sidebar       = adaptive(light: 0xF3F3F5, dark: 0x15151B) // Sidebar
-    static let dock          = adaptive(light: 0xF5F5F7, dark: 0x15151B)
-    static let surface       = adaptive(light: 0xF7F7F8, dark: 0x18181F) // Barra de chat, popover
-    static let elevated      = adaptive(light: 0xECECEF, dark: 0x262631) // Relleno controles / selección
-    static let hover         = adaptive(light: 0xE5E5EA, dark: 0x2E2E3B)
+    static let canvas        = adaptive(light: 0xFFFFFF, dark: 0x1F1F1F) // Fondo principal
+    static let sidebar       = adaptive(light: 0xF3F3F5, dark: 0x2A2929) // Sidebar
+    static let dock          = adaptive(light: 0xF5F5F7, dark: 0x2A2929)
+    static let surface       = adaptive(light: 0xF7F7F8, dark: 0x292929) // Tarjetas, popover
+    static let composer      = adaptive(light: 0xF7F7F8, dark: 0x3A3A3A) // Barra de chat
+    static let elevated      = adaptive(light: 0xECECEF, dark: 0x3A3A3A) // Relleno controles
+    static let hover         = adaptive(light: 0xE5E5EA, dark: 0x434343)
+    static let selection     = adaptive(light: 0xE2E2E6, dark: 0x484848) // Fila o control activo
+    static let rowHover      = adaptive(light: 0x000000, lightAlpha: 0.045, dark: 0x343333)
 
     // Burbuja de usuario
     static let userBubbleLightHex: UInt32 = 0xEAF3FD
-    static let userBubbleDarkHex: UInt32  = 0x1A3352
+    static let userBubbleDarkHex: UInt32  = 0x3A3A3A
     static let userBubble       = adaptive(light: userBubbleLightHex, dark: userBubbleDarkHex)
-    static let userBubbleBorder = adaptive(light: 0x3D63E0, lightAlpha: 0.16, dark: 0x8CA6FF, darkAlpha: 0.24)
+    static let userBubbleBorder = adaptive(light: 0x3D63E0, lightAlpha: 0.16, dark: 0x3A3A3A, darkAlpha: 0)
 
-    static let codeBg       = adaptive(light: 0xF5F5F7, dark: 0x0B0B10)
-    static let codeText     = adaptive(light: 0x1D1D22, dark: 0xF2F2F5)
-    static let overlayTint  = adaptive(light: 0x000000, lightAlpha: 0.055, dark: 0x262631, darkAlpha: 1.0)
-    static let sidebarTint  = adaptive(light: 0xF5F5F7, lightAlpha: 0.42, dark: 0x15151B, darkAlpha: 1.0)
-    static let glassTint    = adaptive(light: 0xFFFFFF, lightAlpha: 0.82, dark: 0x18181F, darkAlpha: 0.96)
-    static let tooltipTint  = adaptive(light: 0x18181B, lightAlpha: 0.90, dark: 0x18181F, darkAlpha: 0.96)
-    static let cloverIdle   = adaptive(light: 0x5E5E68, dark: 0x9A9AA6)
+    static let codeBg       = adaptive(light: 0xF5F5F7, dark: 0x191919)
+    static let codeText     = adaptive(light: 0x1D1D22, dark: 0xECECEC)
+    static let overlayTint  = adaptive(light: 0x000000, lightAlpha: 0.055, dark: 0x3A3A3A, darkAlpha: 1.0)
+    static let sidebarTint  = adaptive(light: 0xF5F5F7, lightAlpha: 0.42, dark: 0x2A2929, darkAlpha: 1.0)
+    static let glassTint    = adaptive(light: 0xFFFFFF, lightAlpha: 0.82, dark: 0x2C2C2C, darkAlpha: 0.97)
+    static let tooltipTint  = adaptive(light: 0x18181B, lightAlpha: 0.90, dark: 0x2C2C2C, darkAlpha: 0.97)
+    static let cloverIdle   = adaptive(light: 0x5E5E68, dark: 0xA3A3A3)
 
-    static let borderSidebar = adaptive(light: 0x000000, lightAlpha: 0.08, dark: 0x2A2A33)
-    static let border        = adaptive(light: 0x000000, lightAlpha: 0.10, dark: 0x34343F)
-    static let borderStrong  = adaptive(light: 0x000000, lightAlpha: 0.16, dark: 0x34343F)
-    static let divider       = adaptive(light: 0x000000, lightAlpha: 0.07, dark: 0x2A2A33)
+    static let borderSidebar = adaptive(light: 0x000000, lightAlpha: 0.08, dark: 0x383838)
+    static let border        = adaptive(light: 0x000000, lightAlpha: 0.10, dark: 0x3C3C3C)
+    static let borderStrong  = adaptive(light: 0x000000, lightAlpha: 0.16, dark: 0x4A4A4A)
+    static let divider       = adaptive(light: 0x000000, lightAlpha: 0.07, dark: 0x383838)
 
-    static let textPrimary   = adaptive(light: 0x141416, dark: 0xF2F2F5)
-    static let textSecondary = adaptive(light: 0x52525B, dark: 0xC9C9D2)
-    static let textMuted     = adaptive(light: 0x7A7A85, dark: 0x9A9AA6) // Terciario
+    static let textPrimary   = adaptive(light: 0x141416, dark: 0xECECEC)
+    static let textSecondary = adaptive(light: 0x52525B, dark: 0xC4C4C4)
+    static let textMuted     = adaptive(light: 0x7A7A85, dark: 0xA3A3A3) // Terciario
 
     // Acentos sólidos (sin degradados decorativos ni violeta)
     static let actionBlue        = Color(hex: 0x3D63E0) // Azul de acción

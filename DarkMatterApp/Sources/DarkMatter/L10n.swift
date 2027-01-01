@@ -254,6 +254,15 @@ enum L10n {
     }
 
     /// Friendly compact label for the composer model picker (e.g. "Inkling 2 Mini").
+    /// Family and size only ("Qwen4 35B"), for tight places.
+    static func shortModelName(_ raw: String) -> String {
+        let words = compactModelName(raw).split(separator: " ").map(String.init)
+        guard let size = words.firstIndex(where: { $0.range(of: #"^\d+(\.\d+)?[BM]$"#, options: [.regularExpression, .caseInsensitive]) != nil }) else {
+            return words.joined(separator: " ")
+        }
+        return words[...size].joined(separator: " ")
+    }
+
     static func compactModelName(_ raw: String) -> String {
         let last = raw.components(separatedBy: "/").last ?? raw
         let base = last.components(separatedBy: ":").first ?? last

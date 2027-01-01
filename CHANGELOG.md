@@ -15,7 +15,13 @@
 - Claude (Opus 5.6, Sonnet 5.6, Haiku 5.5) as a direct chat mode and as the hybrid planner. Its API key is stored in the macOS Keychain.
 - Result tables with colored statuses, selectable options to continue, and a reusable text box with copy and expand.
 
+- Chat search by title in the sidebar.
+
 ### Changed
+- Flat sidebar: navigation on top, then classes, and chats grouped by project in sections that remember whether they are open (`ChatSidebar.swift`).
+- Dark mode uses neutral graphite grays instead of blue-black; your messages are gray there too.
+- The local/hybrid switch includes the model: the ones on this Mac, or Claude or Gemini as the planner.
+- A paused task shows its plan as a list with the state of each step.
 - `package-app.sh` builds `build/DarkMatter.app` with the Splash engine included, so it runs without Splash.app.
 - The first-run screen shows the current features, with entrance animations that run once and hover movements.
 - The image generation animation and the working indicator are played by the system instead of redrawn by the app. The first one kept a CPU core busy (112% in a debug build) and now uses 0.3%. Both stop with Reduce Motion.

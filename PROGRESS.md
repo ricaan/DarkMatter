@@ -21,6 +21,7 @@
 - [x] MCP etapa 1: conexiones locales y web con permisos propios.
 - [x] «Ahorrar memoria» para Qwen4, medido con la configuración real de la app.
 - [x] Híbrido: la nube elige las herramientas conectadas y la Mac las ejecuta (nube simulada en los tests).
+- [x] Rediseño: barra lateral por proyectos, modo oscuro grafito, modelo dentro del interruptor y pausa en lista.
 - [ ] MCP etapa 2 (entrar con el navegador) y etapa 3 (pegar configuraciones).
 - [ ] Probar GitHub por MCP con un token real.
 - [x] Pausar y continuar una tarea, también después de cerrar la app; probado con Qwen4.

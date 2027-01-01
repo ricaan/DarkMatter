@@ -19,16 +19,11 @@ struct PauseRecord: Codable, Equatable {
 
     var title: String { L10n.t("Paused · step \(max(1, step))", "En pausa · paso \(max(1, step))") }
 
-    var detail: String {
+    /// Steps finished out of the plan, if there is one.
+    var progress: String? {
+        guard !plan.isEmpty else { return nil }
         let done = plan.filter { $0.status == "done" || $0.status == "skipped" }.count
-        guard !plan.isEmpty else {
-            return L10n.t("The work is saved. You can close the app and continue later.", "El trabajo está guardado. Puedes cerrar la app y continuar después.")
-        }
-        let current = plan.first { $0.status == "in_progress" }
-        let next = current ?? plan.first { $0.status == "pending" }
-        let label = current == nil ? L10n.t("Next", "Sigue") : L10n.t("In progress", "En curso")
-        return L10n.t("\(done) of \(plan.count) plan steps done", "\(done) de \(plan.count) pasos del plan listos")
-            + (next.map { " · \(label): \($0.title)" } ?? "")
+        return L10n.t("\(done) of \(plan.count)", "\(done) de \(plan.count)")
     }
 }
 

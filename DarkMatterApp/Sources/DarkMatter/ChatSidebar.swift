@@ -1,0 +1,353 @@
+import SwiftUI
+
+/// Chats under the project whose folder they work in; the rest have no project.
+struct ChatGroup: Identifiable, Equatable {
+    var project: ProjectRecord?
+    var chats: [ConversationSummary]
+    var id: String { project?.id ?? "none" }
+
+    /// Every project is listed, even without chats. A search keeps only the groups with a match.
+    static func make(chats: [ConversationSummary], projects: [ProjectRecord], search: String = "") -> [ChatGroup] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        func key(_ path: String) -> String { URL(fileURLWithPath: path).standardizedFileURL.path }
+        let found = query.isEmpty ? chats : chats.filter { $0.title.localizedStandardContains(query) }
+        let byFolder = Dictionary(grouping: found) { key($0.workspacePath) }
+        let folders = Set(projects.map { key($0.path) })
+        let groups = projects.map { ChatGroup(project: $0, chats: byFolder[key($0.path)] ?? []) }
+            + [ChatGroup(project: nil, chats: found.filter { !folders.contains(key($0.workspacePath)) })]
+        return query.isEmpty ? groups : groups.filter { !$0.chats.isEmpty }
+    }
+}
+
+struct ChatSidebarView: View {
+    @ObservedObject var store: AgentStore
+    @ObservedObject var engine: EngineManager
+    @ObservedObject var coordinator: ChatGenerationCoordinator
+    @Binding var showProfileMenu: Bool
+    /// Collapsed sections, kept when Settings opens or the app restarts.
+    @AppStorage("dm_sidebar_collapsed") private var collapsedRaw = ""
+    @State private var searching = false
+    @State private var search = ""
+    @FocusState private var searchFocused: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            navigation
+                .padding(.horizontal, 8)
+                .padding(.top, 42) // clear of the window buttons
+                .padding(.bottom, 4)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    if search.isEmpty { classes }
+                    chats
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 10)
+            }
+            .frame(maxHeight: .infinity)
+            Rectangle().fill(DMTheme.border).frame(height: 0.75)
+            footer
+        }
+        .background(
+            FrostedBackground(material: .sidebar, blendingMode: .behindWindow, tintColor: DMTheme.sidebarTint)
+                .ignoresSafeArea()
+        )
+    }
+
+    // MARK: Navigation
+
+    @ViewBuilder private var navigation: some View {
+        VStack(spacing: 1) {
+            SidebarRow(icon: "plus", title: L10n.t("New", "Nuevo"), motion: .quarterTurn) {
+                store.sidebarSection = .chat
+                store.newChat()
+            }
+            if searching {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 13)).frame(width: 18)
+                    TextField(L10n.t("Search chats", "Buscar chats"), text: $search)
+                        .textFieldStyle(.plain)
+                        .font(DMFont.regular(13))
+                        .foregroundStyle(DMTheme.textPrimary)
+                        .focused($searchFocused)
+                        .onExitCommand(perform: endSearch)
+                    Button(action: endSearch) {
+                        Image(systemName: "xmark").font(.system(size: 9.5, weight: .semibold)).frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.t("Close search", "Cerrar búsqueda"))
+                }
+                .foregroundStyle(DMTheme.textMuted)
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(DMTheme.selection, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .onAppear { searchFocused = true }
+            } else {
+                SidebarRow(icon: "magnifyingglass", title: L10n.t("Search", "Buscar")) { searching = true }
+            }
+            SidebarRow(icon: "doc.text", title: L10n.documentsTitle, selected: store.sidebarSection == .documents) {
+                store.scanWorkspaceDocuments()
+                store.sidebarSection = .documents
+            }
+            SidebarRow(icon: "powerplug", title: L10n.t("Connections", "Conexiones")) {
+                store.requestedSettingsCategory = SettingsCategory.connections.rawValue
+                store.showSettings = true
+            }
+            SidebarRow(
+                icon: "gauge.with.dots.needle.50percent", title: L10n.performanceTitle,
+                detail: store.lastTokPerSec > 0 ? String(format: "%.0f t/s", store.lastTokPerSec) : nil,
+                selected: store.sidebarSection == .performance
+            ) { store.sidebarSection = .performance }
+        }
+    }
+
+    private func endSearch() {
+        search = ""
+        searching = false
+    }
+
+    // MARK: Sections
+
+    private func isOpen(_ id: String) -> Bool { !collapsedRaw.split(separator: ",").contains(Substring(id)) }
+
+    private func toggle(_ id: String) {
+        var ids = collapsedRaw.split(separator: ",").map(String.init)
+        if let i = ids.firstIndex(of: id) { ids.remove(at: i) } else { ids.append(id) }
+        withAnimation(.easeInOut(duration: 0.14)) { collapsedRaw = ids.joined(separator: ",") }
+    }
+
+    @ViewBuilder private var classes: some View {
+        SidebarHeading(title: L10n.classesSection, isOpen: isOpen("classes"), toggle: { toggle("classes") },
+                       addIcon: "plus", addHelp: L10n.newClass) { store.showNewClassSheet = true }
+        if isOpen("classes") {
+            ForEach(store.classes) { cls in
+                let current = store.sidebarSection == .classes && store.selectedClassId == cls.id
+                SidebarRow(
+                    icon: current ? "folder.fill" : "folder", title: cls.name,
+                    detail: cls.materials.isEmpty ? nil : "\(cls.materials.count)",
+                    selected: current && store.selectedClassSubfolder.isEmpty,
+                    dot: store.activeClassId == cls.id ? Color(hex: cls.colorHex) : nil
+                ) { open(cls) }
+                .contextMenu {
+                    Button(L10n.newFolder) { open(cls) }
+                    Button(L10n.chatWithClass) { store.startChatWithClass(cls) }
+                    Button(L10n.revealInFinder) { store.revealClassFolder(cls) }
+                    Button(L10n.deleteClass, role: .destructive) { store.deleteClass(cls) }
+                }
+                if current {
+                    ForEach(cls.subfolders.filter { !$0.contains("/") }, id: \.self) { folder in
+                        SidebarRow(
+                            title: folder,
+                            selected: store.selectedClassSubfolder == folder || store.selectedClassSubfolder.hasPrefix(folder + "/"),
+                            indented: true
+                        ) { open(cls, folder) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func open(_ cls: ClassFolder, _ subfolder: String = "") {
+        store.selectedClassId = cls.id
+        store.selectedClassSubfolder = subfolder
+        store.sidebarSection = .classes
+    }
+
+    @ViewBuilder private var chats: some View {
+        let groups = ChatGroup.make(chats: store.sidebarChats, projects: store.projects, search: search)
+        if groups.isEmpty {
+            note(L10n.t("No chats found", "No se encontraron chats"))
+        }
+        ForEach(groups) { group in
+            let open = !search.isEmpty || isOpen(group.id)
+            if let project = group.project {
+                SidebarHeading(title: project.name, isOpen: open, toggle: { toggle(group.id) },
+                               addIcon: "plus", addHelp: L10n.t("New chat in this project", "Nuevo chat en este proyecto")) {
+                    store.sidebarSection = .chat
+                    store.newChat()
+                    store.openProject(project)
+                }
+            } else {
+                SidebarHeading(title: store.projects.isEmpty ? L10n.t("Chats", "Chats") : L10n.t("No project", "Sin proyecto"),
+                               isOpen: open, toggle: { toggle(group.id) },
+                               addIcon: "folder.badge.plus", addHelp: L10n.t("New project", "Nuevo proyecto")) {
+                    store.showNewProjectSheet = true
+                }
+            }
+            if open {
+                if group.chats.isEmpty {
+                    note(group.project == nil && store.conversations.isEmpty ? L10n.emptyChats : L10n.t("No chats yet", "Aún no hay chats"))
+                }
+                ForEach(group.chats, content: row)
+            }
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(DMFont.regular(12))
+            .foregroundStyle(DMTheme.textMuted)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+    }
+
+    private func row(_ chat: ConversationSummary) -> some View {
+        SidebarRow(
+            title: chat.title.replacingOccurrences(of: "**", with: ""),
+            selected: store.sidebarSection == .chat && store.chainKey(chat.id) == store.chainKey(store.currentConvId ?? ""),
+            state: state(of: chat)
+        ) {
+            store.sidebarSection = .chat
+            store.loadConversation(chat.id)
+        }
+        .contextMenu {
+            Button(role: .destructive) { store.deleteConversation(chat.id) } label: {
+                Label(L10n.deleteChat, systemImage: "trash")
+            }
+        }
+    }
+
+    private func state(of chat: ConversationSummary) -> SidebarRow.ChatState? {
+        if coordinator.hasPendingApproval(chat.id) { return .approval }
+        if coordinator.isQueued(chat.id) { return .queued }
+        if coordinator.isRunning(chat.id) { return .running }
+        return chat.isPaused ? .paused : nil
+    }
+
+    // MARK: Footer
+
+    private var footer: some View {
+        HStack(spacing: 6) {
+            Button {
+                withAnimation(.easeOut(duration: 0.14)) { showProfileMenu.toggle() }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(modelName)
+                        .foregroundStyle(DMTheme.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text("· \(engineState)")
+                        .foregroundStyle(DMTheme.textMuted)
+                        .fixedSize()
+                    Spacer(minLength: 0)
+                }
+                .font(DMFont.regular(12.5))
+                .padding(.horizontal, 8)
+                .frame(height: 30)
+                .background(showProfileMenu ? DMTheme.selection : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            SettingsSidebarButton {
+                showProfileMenu = false
+                store.showSettings = true
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+    }
+
+    private var modelName: String {
+        let id = engine.liveModels.first?.id ?? (engine.managedRunning ? engine.activeManagedModel : store.selectedModel)
+        return id.isEmpty ? "DarkMatter" : L10n.shortModelName(id)
+    }
+
+    private var engineState: String {
+        if engine.isConnected { return L10n.t("On", "Encendido") }
+        return engine.managedRunning ? L10n.t("Loading", "Cargando") : L10n.t("Off", "Apagado")
+    }
+}
+
+// MARK: - Pieces
+
+private struct SidebarHeading: View {
+    let title: String
+    let isOpen: Bool
+    let toggle: () -> Void
+    let addIcon: String
+    let addHelp: String
+    let add: () -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button(action: toggle) {
+                HStack(spacing: 5) {
+                    Text(title).font(DMFont.regular(12)).lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                        .rotationEffect(.degrees(isOpen ? 0 : -90))
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .accessibilityValue(isOpen ? L10n.t("Expanded", "Abierta") : L10n.t("Collapsed", "Cerrada"))
+            Button(action: add) {
+                Image(systemName: addIcon).font(.system(size: 11)).frame(width: 20, height: 20).contentShape(Rectangle())
+            }
+            .help(addHelp)
+            .accessibilityLabel(addHelp)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(DMTheme.textMuted)
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .padding(.top, 14)
+        .padding(.bottom, 3)
+    }
+}
+
+private struct SidebarRow: View {
+    enum ChatState { case approval, queued, running, paused }
+
+    var icon: String? = nil
+    let title: String
+    var detail: String? = nil
+    var selected = false
+    var indented = false
+    var dot: Color? = nil
+    var state: ChatState? = nil
+    var motion: HoverMotion = .tilt
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                if let icon {
+                    Image(systemName: icon).font(.system(size: 13)).hoverMotion(motion).frame(width: 18)
+                }
+                Text(title).font(DMFont.regular(13)).lineLimit(1)
+                Spacer(minLength: 4)
+                if let dot { Circle().fill(dot).frame(width: 6, height: 6) }
+                if let detail { Text(detail).font(DMFont.regular(11.5)).foregroundStyle(DMTheme.textMuted) }
+                if let state { mark(state) }
+            }
+            .foregroundStyle(selected ? DMTheme.textPrimary : DMTheme.textSecondary)
+            .padding(.leading, indented ? 38 : 10)
+            .padding(.trailing, 10)
+            .frame(height: 30)
+            .background(selected ? DMTheme.selection : hovering ? DMTheme.rowHover : .clear,
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.motion)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    @ViewBuilder private func mark(_ state: ChatState) -> some View {
+        switch state {
+        case .approval:
+            Circle().fill(DMTheme.accentOrange).frame(width: 7, height: 7)
+                .help(L10n.t("Waiting for approval", "Esperando aprobación"))
+        case .queued:
+            Image(systemName: "clock").font(.system(size: 10)).foregroundStyle(DMTheme.textMuted)
+                .help(L10n.t("Queued", "En cola"))
+        case .running:
+            ProgressView().controlSize(.mini).help(L10n.t("Generating…", "Generando…"))
+        case .paused:
+            Image(systemName: "pause").font(.system(size: 11))
+                .help(L10n.t("Paused", "En pausa"))
+        }
+    }
+}

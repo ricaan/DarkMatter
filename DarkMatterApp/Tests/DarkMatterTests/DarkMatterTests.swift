@@ -715,7 +715,7 @@ final class DarkMatterTests: XCTestCase {
                 }
             }
         }
-        XCTAssertGreaterThan(darkRGB.b, darkRGB.r) // recognizable blue identity in Dark Mode
+        XCTAssertEqual(darkRGB.b, darkRGB.r, accuracy: 0.005) // neutral graphite in Dark Mode
         XCTAssertLessThan(darkRGB.r, 0.25)
     }
 }
