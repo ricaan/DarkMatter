@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [3.5.1] - 2026-12-31
+
+Clearer tables, projects you can remove and a softer message box. The engine options for larger Macs were not tried on a real Mac with 32 GB or more.
+
+### Added
+- Projects can be removed from the sidebar with a secondary click or from the Chat menu. Their folder and files stay on the Mac, their chats go to Chats or to the Trash, and it can be undone.
+- A soft light moves slowly under the message box while you write, and shows through it. It stays still with Reduce motion.
+
+### Fixed
+- Columns of tables in answers line up, and long text wraps instead of being cut off.
+- The outline of the message box is a neutral gray instead of blue, and the row under it is centered.
+
+### Changed
+- On Macs with 32 GB or more the engine keeps more of each chat on the SSD (8 or 16 GB instead of 2), reads images in more detail and decides itself how much memory the Qwen4 table uses. Save memory also leaves more in RAM there. Checked with the engine's own option parser, not yet on a Mac that size.
+
 ## [3.5.0] - 2026-12-31
 
 A new chat starts as Chat or Work, unfinished projects are one click away, and DarkMatter uses the memory of larger Macs. The larger limits were checked with simulated Macs and models, not yet on a Mac with 32 GB or more.

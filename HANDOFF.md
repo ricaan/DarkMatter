@@ -27,7 +27,7 @@
 - Pendiente (pedir permiso): textos solo en inglés en `EngineManager.swift` y `SplashUpdater.swift`.
 - Pendiente: recuperación de bloqueos y escalamiento a Gemini, acciones perdidas de Workspace, "Preparing tool calls" duplicado.
 - Hecho: rediseño aprobado por el usuario. Barra lateral en `ChatSidebar.swift` (los chats se agrupan por la carpeta del proyecto), colores en `Theme.swift` (`composer`, `selection`, `rowHover` son nuevos) y modelo dentro de `LocalOrchestratorSwitch`. `swift test` 96 (2 omitidos). Capturas con `DM_RENDER_DIR`.
-- Versiones (última, 3.5.0): `./package-app.sh <carpeta>` crea la app, el ZIP y su SHA-256 sin tocar `build/`. Firma ad-hoc, sin notarizar. La web está en `Webpage/` (EN a mano, ES con `node i18n/build-es.mjs --touch`, se publica con Wrangler). Si se vuelve a empaquetar, cambian el SHA-256 y el tamaño de la página.
+- Versiones (última, 3.5.1): `./package-app.sh <carpeta>` crea la app, el ZIP y su SHA-256 sin tocar `build/`. Firma ad-hoc, sin notarizar. La web está en `Webpage/` (EN a mano, ES con `node i18n/build-es.mjs --touch`, se publica con Wrangler). Si se vuelve a empaquetar, cambian el SHA-256 y el tamaño de la página.
 - Hecho (3.4.0): lista de trabajo (`WorkLog.swift`, `UIMessage.notes` y `.plan`), relevo con notas del modelo (`HandoffController.notesQuestion`, `ProjectContext.replaceAutoNote`), skills (`SkillManager.swift`, `SkillsSettingsView.swift`), aviso de memoria (`MemoryWatch.swift`), clases opcionales (`ClassesFeature.swift`), proyectos siempre visibles. 112 pruebas (2 omitidas). Falta probar el relevo nuevo y las skills con un modelo real.
 - Botones de ventana: SwiftPM marca el ejecutable con el SDK 15 y macOS lo trata como app antigua. `package-app.sh` lo marca con el SDK real (`vtool`). Con `swift run` siguen pequeños.
 - No abrir una copia de la app para probar creyendo que `HOME` la aísla: las preferencias siguen siendo las reales.
@@ -36,4 +36,4 @@
 - Hecho (3.5.0): barra lateral con Proyectos y Chats fijos (`ChatSidebar.swift`) y `AgentStore.newGeneralChat()` para chats sin proyecto.
 - Hecho (3.5.0): chat nuevo con selector Chat / Trabajo (`NewChatView.swift`). `AgentStore.startNew()` abre el chat y `placeNewChat` crea el proyecto con el primer mensaje.
 - Hecho (3.5.0): sugerencias para seguir proyectos sin terminar (`UnfinishedWork.swift`), leídas del último plan guardado en cada chat.
-- Hecho (3.5.0): límites según la Mac y el modelo (`MacPower.swift`); bajo 32 GB no cambian. Pendiente, con permiso: opciones del motor en `EngineManager.buildServeArgs` (fijas para 16 GB).
+- Hecho (3.5.0): límites según la Mac y el modelo (`MacPower.swift`); bajo 32 GB no cambian. Hecho (3.5.1): tablas del chat (`ChatTableView`), quitar proyectos (`AgentStore.removeProject`), luz bajo el cuadro de mensaje (`Underglow`) y opciones del motor según la memoria (`MacPower.engineRoom`, usado en `EngineManager.buildServeArgs`).

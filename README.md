@@ -7,7 +7,7 @@
 ## Features
 
 - **Local AI models:** Qwen4 35B, Inkling and other models in the Splash catalog, with the engine included in the app.
-- **Chat or Work:** ask quick questions in Chat, or give the agent a task in Work, where each task gets its own project. Unfinished projects wait for you in every new chat.
+- **Chat or Work:** ask quick questions in Chat, or give the agent a task in Work, where each task gets its own project. Unfinished projects wait for you in every new chat. Remove a project from the sidebar with a secondary click; its folder stays on your Mac.
 - **Coding agent:** reads, writes and edits files, runs commands with your permission and follows your project's `AGENTS.md` and `CLAUDE.md`.
 - **Pause, continue and undo:** pause a task and pick it up later, even after closing the app, or undo the files the agent changed.
 - **Checks its own work:** choose commands per project, such as your tests. They run when the agent says it is done, and it fixes what fails, up to 3 rounds.
