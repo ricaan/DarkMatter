@@ -115,15 +115,15 @@ enum HandoffController {
     }
 
     /// Asked to the model before its context is left behind, so the next chat does not investigate again.
-    static let notesQuestion = """
+    static func notesQuestion(words: Int = 350) -> String { """
     Your context is almost full and another chat will continue this task without seeing this one. \
-    Write the notes it needs, in under 350 words and with exact paths, line numbers and names:
+    Write the notes it needs, in under \(words) words and with exact paths, line numbers and names:
     FOUND: causes already confirmed and facts already checked (test results with numbers).
     CHANGED: what you edited and why.
     DISCARDED: what you tried or read that is not worth repeating.
     NEXT: the exact next edit, with the file, the function and what to change.
     Write only the notes. Do not call tools.
-    """
+    """ }
 
     /// Builds the bootstrap prompt for the newly opened linked chat.
     static func buildResumePrompt(previousChatId: String, notes: String? = nil, madeProgress: Bool = true) -> String {

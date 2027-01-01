@@ -69,8 +69,10 @@ struct DarkMatterApp: App {
                     .keyboardShortcut(",", modifiers: .command)
             }
             CommandGroup(replacing: .newItem) {
-                Button(L10n.newChat) { store.sidebarSection = .chat; store.newChat() }
+                Button(L10n.newChat) { store.startNew() }
                     .keyboardShortcut("n", modifiers: .command)
+                Button(L10n.t("New Work Chat", "Nuevo chat de trabajo")) { store.startKind = .work; store.startNew() }
+                    .keyboardShortcut("n", modifiers: [.command, .option])
                 Button(L10n.t("New Project…", "Nuevo proyecto…")) { store.showNewProjectSheet = true }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                 Button("\(L10n.attachWorkspace)…") { store.pickWorkspace() }

@@ -420,7 +420,6 @@ struct FeatureTip: View {
 
     private var tips: [(String, String, () -> Void)] {
         [
-            (L10n.t("Set checks and the agent does not finish until they pass.", "Pon comprobaciones y el agente no termina hasta que pasen."), L10n.t("Set checks…", "Poner…"), { store.showChecks = true }),
             (L10n.t("Skills teach the agent how you like things done.", "Las skills le enseñan al agente cómo te gusta hacer las cosas."), L10n.t("See skills", "Ver skills"), { open(.skills) }),
             (L10n.t("A task can run by itself every day.", "Una tarea puede ejecutarse sola cada día."), L10n.t("Schedule…", "Programar…"), { open(.schedule) }),
             (L10n.t("It can create images on this Mac.", "Puede crear imágenes en esta Mac."), L10n.t("Set up images", "Configurar imágenes"), { open(.imageGen) }),

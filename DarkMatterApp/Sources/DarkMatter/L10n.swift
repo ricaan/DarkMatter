@@ -55,18 +55,7 @@ enum L10n {
 
     // Composer
     static var askPlaceholder: String { t("Ask DarkMatter…", "Pregúntale a DarkMatter…") }
-    static var welcomeTitle: String { t("How can I help?", "¿En qué te puedo ayudar?") }
     static var attachWorkspace: String { t("Open workspace folder", "Abrir carpeta de trabajo") }
-
-    // Starters
-    static var starterExplore: String { t("Explore files", "Explorar archivos") }
-    static var starterExplorePrompt: String { t("Explore this workspace with list_dir and summarize what is inside.", "Explora esta carpeta con list_dir y resume qué contiene.") }
-    static var starterWeb: String { t("Search the web", "Buscar en la web") }
-    static var starterWebPrompt: String { t("Search the web for the latest incoai/splash GitHub release notes with links.", "Busca en la web las últimas novedades de incoai/splash en GitHub con enlaces.") }
-    static var starterFile: String { t("Create a file", "Crear un archivo") }
-    static var starterFilePrompt: String { t("Create notes.md with a concise summary about Apple Silicon M4.", "Crea un archivo notes.md con un resumen corto sobre Apple Silicon y M4.") }
-    static var starterPlan: String { t("Plan a project", "Planear proyecto") }
-    static var starterPlanPrompt: String { t("Create a plan with update_plan to build a clean single-file pomodoro.html and save it.", "Haz un plan con update_plan para crear una app simple en pomodoro.html y créala.") }
 
     // Model menu
     static var activeModel: String { t("Active", "Activo") }

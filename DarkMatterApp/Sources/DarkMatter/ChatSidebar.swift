@@ -54,7 +54,7 @@ struct ChatSidebarView: View {
                 .padding(.top, 42) // clear of the window buttons
                 .padding(.bottom, 4)
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 1) {
+                LazyVStack(alignment: .leading, spacing: 1, pinnedViews: .sectionHeaders) {
                     if search.isEmpty, usesClasses { classes }
                     chats
                 }
@@ -79,8 +79,7 @@ struct ChatSidebarView: View {
     @ViewBuilder private var navigation: some View {
         VStack(spacing: 1) {
             SidebarRow(icon: "plus", title: L10n.t("New", "Nuevo"), motion: .quarterTurn) {
-                store.sidebarSection = .chat
-                store.newChat()
+                store.startNew()
             }
             if searching {
                 HStack(spacing: 10) {
@@ -160,7 +159,7 @@ struct ChatSidebarView: View {
                         SidebarRow(
                             title: folder,
                             selected: store.selectedClassSubfolder == folder || store.selectedClassSubfolder.hasPrefix(folder + "/"),
-                            indented: true
+                            indent: 38
                         ) { open(cls, folder) }
                     }
                 }
@@ -174,46 +173,66 @@ struct ChatSidebarView: View {
         store.sidebarSection = .classes
     }
 
+    /// Projects first, then the chats that belong to none. Both titles are always there and stay in sight while scrolling.
     @ViewBuilder private var chats: some View {
         let groups = ChatGroup.make(chats: store.sidebarChats, projects: store.projects, search: search, general: store.generalFolders)
-        if groups.isEmpty {
-            note(L10n.t("No chats found", "No se encontraron chats"))
+        let inProjects = groups.filter { $0.project != nil }
+        let general = groups.first { $0.project == nil }?.chats ?? []
+        let searches = !search.isEmpty
+        if groups.isEmpty { note(L10n.t("No chats found", "No se encontraron chats")) }
+
+        if !searches || !inProjects.isEmpty {
+            Color.clear.frame(height: 8)
+            Section {
+                if searches || isOpen("projects") {
+                    if inProjects.isEmpty {
+                        SidebarRow(icon: "plus", title: L10n.t("Add a project", "Agregar un proyecto"), quiet: true) { store.showNewProjectSheet = true }
+                    }
+                    ForEach(inProjects) { group in
+                        if let project = group.project { projectRows(project, group.chats, open: searches || isOpen(group.id)) }
+                    }
+                }
+            } header: {
+                SidebarHeading(title: L10n.t("Projects", "Proyectos"), isOpen: searches || isOpen("projects"), isPinned: true, toggle: { toggle("projects") },
+                               addIcon: "folder.badge.plus", addHelp: L10n.t("New project", "Nuevo proyecto")) {
+                    store.showNewProjectSheet = true
+                }
+            }
         }
-        if search.isEmpty {
-            // Always there, so projects can be found before the first one exists.
-            SidebarHeading(title: L10n.t("Projects", "Proyectos"), isOpen: nil, toggle: {},
-                           addIcon: "folder.badge.plus", addHelp: L10n.t("New project", "Nuevo proyecto")) {
-                store.showNewProjectSheet = true
-            }
-            if !groups.contains(where: { $0.project != nil }) {
-                note(L10n.t("No projects yet", "Aún no hay proyectos"))
-            }
-        }
-        ForEach(groups) { group in
-            let open = !search.isEmpty || isOpen(group.id)
-            if let project = group.project {
-                SidebarHeading(title: project.name, isOpen: open, isSub: true, toggle: { toggle(group.id) },
-                               addIcon: "plus", addHelp: L10n.t("New chat in this project", "Nuevo chat en este proyecto")) {
-                    store.sidebarSection = .chat
-                    store.newChat()
-                    store.openProject(project)
+        if !searches || !general.isEmpty {
+            Color.clear.frame(height: 8)
+            Section {
+                if searches || isOpen("none") {
+                    if general.isEmpty {
+                        SidebarRow(icon: "plus", title: L10n.newChat, quiet: true, action: store.newGeneralChat)
+                    }
+                    ForEach(general) { row($0) }
                 }
-            } else {
-                SidebarHeading(title: groups.count == 1 ? L10n.t("Chats", "Chats") : L10n.t("No project", "Sin proyecto"),
-                               isOpen: open, toggle: { toggle(group.id) },
-                               addIcon: "plus", addHelp: L10n.newChat) {
-                    store.sidebarSection = .chat
-                    store.newChat()
-                }
-            }
-            if open {
-                if group.chats.isEmpty {
-                    note(group.project == nil && store.conversations.isEmpty ? L10n.emptyChats : L10n.t("No chats yet", "Aún no hay chats"))
-                }
-                ForEach(group.chats, content: row)
+            } header: {
+                SidebarHeading(title: L10n.t("Chats", "Chats"), isOpen: searches || isOpen("none"), isPinned: true, toggle: { toggle("none") },
+                               addIcon: "plus", addHelp: L10n.t("New chat without a project", "Nuevo chat sin proyecto"), add: store.newGeneralChat)
             }
         }
     }
+
+    @ViewBuilder private func projectRows(_ project: ProjectRecord, _ chats: [ConversationSummary], open: Bool) -> some View {
+        let newChat = {
+            store.sidebarSection = .chat
+            store.newChat()
+            store.openProject(project)
+        }
+        SidebarHeading(title: project.name, isOpen: open, isSub: true, toggle: { toggle(project.id) },
+                       addIcon: "plus", addHelp: L10n.t("New chat in this project", "Nuevo chat en este proyecto"), add: newChat)
+        if open {
+            if chats.isEmpty {
+                SidebarRow(icon: "plus", title: L10n.newChat, quiet: true, indent: 25, action: newChat)
+            }
+            ForEach(chats) { row($0, indent: Self.chatIndent) }
+        }
+    }
+
+    /// Under the name of the project, not under its icon.
+    private static let chatIndent: CGFloat = 29
 
     private func note(_ text: String) -> some View {
         Text(text)
@@ -223,10 +242,11 @@ struct ChatSidebarView: View {
             .padding(.vertical, 5)
     }
 
-    private func row(_ chat: ConversationSummary) -> some View {
+    private func row(_ chat: ConversationSummary, indent: CGFloat = 10) -> some View {
         SidebarRow(
             title: L10n.chatTitle(chat.title),
             selected: store.sidebarSection == .chat && store.chainKey(chat.id) == store.chainKey(store.currentConvId ?? ""),
+            indent: indent,
             state: state(of: chat)
         ) {
             store.sidebarSection = .chat
@@ -298,6 +318,8 @@ private struct SidebarHeading: View {
     let isOpen: Bool?
     /// A project, under the "Projects" heading.
     var isSub = false
+    /// Stays at the top while its section scrolls, over the rows that pass under it.
+    var isPinned = false
     let toggle: () -> Void
     let addIcon: String
     let addHelp: String
@@ -330,8 +352,14 @@ private struct SidebarHeading: View {
         .foregroundStyle(DMTheme.textMuted)
         .padding(.leading, 10)
         .padding(.trailing, 6)
-        .padding(.top, isSub ? 4 : 14)
-        .padding(.bottom, 3)
+        .padding(.top, isSub ? 4 : isPinned ? 9 : 14)
+        .padding(.bottom, isPinned ? 5 : 3)
+        .background {
+            if isPinned {
+                FrostedBackground(material: .sidebar, blendingMode: .behindWindow, tintColor: DMTheme.sidebarTint)
+                    .padding(.horizontal, -8)
+            }
+        }
     }
 }
 
@@ -342,7 +370,9 @@ private struct SidebarRow: View {
     let title: String
     var detail: String? = nil
     var selected = false
-    var indented = false
+    /// An offer to add something, where a section is empty.
+    var quiet = false
+    var indent: CGFloat = 10
     var dot: Color? = nil
     var state: ChatState? = nil
     var motion: HoverMotion = .tilt
@@ -361,8 +391,8 @@ private struct SidebarRow: View {
                 if let detail { Text(detail).font(DMFont.regular(11.5)).foregroundStyle(DMTheme.textMuted) }
                 if let state { mark(state) }
             }
-            .foregroundStyle(selected ? DMTheme.textPrimary : DMTheme.textSecondary)
-            .padding(.leading, indented ? 38 : 10)
+            .foregroundStyle(selected ? DMTheme.textPrimary : quiet ? DMTheme.textMuted : DMTheme.textSecondary)
+            .padding(.leading, indent)
             .padding(.trailing, 10)
             .frame(height: 30)
             .background(selected ? DMTheme.selection : hovering ? DMTheme.rowHover : .clear,

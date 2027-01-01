@@ -88,8 +88,8 @@ struct MemoryOffer: ViewModifier {
             Button(L10n.t("Don't ask again", "No volver a preguntar")) { watch.neverAsk() }
         } message: {
             Text(L10n.t(
-                "Save memory frees about 2 GB, but Qwen4 answers more slowly. The model restarts; if a task is running, it pauses and then goes on by itself. You can turn it off in Settings.",
-                "Ahorrar memoria libera unos 2 GB, pero Qwen4 responde más lento. El modelo se reinicia; si hay una tarea en marcha, se pausa y luego sigue sola. Puedes apagarlo en Ajustes."
+                "Save memory frees \(SplashCatalog.hostMemoryGB < 32 ? "about 2 GB" : "several GB"), but Qwen4 answers more slowly. The model restarts; if a task is running, it pauses and then goes on by itself. You can turn it off in Settings.",
+                "Ahorrar memoria libera \(SplashCatalog.hostMemoryGB < 32 ? "unos 2 GB" : "varios GB"), pero Qwen4 responde más lento. El modelo se reinicia; si hay una tarea en marcha, se pausa y luego sigue sola. Puedes apagarlo en Ajustes."
             ))
         }
     }

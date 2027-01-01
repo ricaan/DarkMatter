@@ -145,10 +145,10 @@ enum EnginePreset: String, CaseIterable, Identifiable, Codable {
 
     var label: String {
         switch self {
-        case .m4Chat:   return L10n.t("M4 16GB Smart (Vision + Fast text, 32K)", "M4 16 GB Equilibrado (visión y texto rápido, 32K)")
-        case .m4Fast:   return L10n.t("M4 16GB Fast Text (No vision/think, 24K)", "M4 16 GB Texto rápido (sin visión ni razonamiento, 24K)")
-        case .m4Quiet:  return L10n.t("M4 16GB Quiet (Vision, 75% GPU, 32K)", "M4 16 GB Silencioso (visión, 75% de GPU, 32K)")
-        case .m4Vision: return L10n.t("M4 16GB Vision HD (1MP images, 32K)", "M4 16 GB Visión HD (imágenes de 1 MP, 32K)")
+        case .m4Chat:   return L10n.t("Balanced (images and fast text)", "Equilibrado (imágenes y texto rápido)")
+        case .m4Fast:   return L10n.t("Fast text (no images or thinking, 24K)", "Texto rápido (sin imágenes ni razonamiento, 24K)")
+        case .m4Quiet:  return L10n.t("Quiet (images, 75% GPU)", "Silencioso (imágenes, 75% de GPU)")
+        case .m4Vision: return L10n.t("Detailed images (1 MP)", "Imágenes con detalle (1 MP)")
         }
     }
 
@@ -351,6 +351,8 @@ struct ConversationSummary: Identifiable, Codable, Equatable {
     var workspacePath: String
     var messageCount: Int
     var isPaused = false
+    /// The last plan the agent wrote in this chat, to offer what is left of it.
+    var plan: [PlanStep]? = nil
 }
 
 struct SavedMessage: Codable {

@@ -25,8 +25,9 @@ struct ThinkingLevelPopoverView: View {
 
     private var needsServerResize: Bool {
         guard engine.isConnected, engine.managedRunning, store.selectedPreset != .m4Fast,
-              let live = liveContextTokens else { return false }
-        return abs(live - level.serverContextTokens) > 4096
+              // Compared with what was asked: the engine may serve less if the memory does not hold it.
+              let asked = ContextBudget.parseLabel(engine.activeManagedContext) else { return false }
+        return abs(asked - store.contextTokens(level)) > 4096
     }
 
     var body: some View {
@@ -91,7 +92,7 @@ struct ThinkingLevelPopoverView: View {
                 specTile(label: L10n.t("Effort", "Esfuerzo"), value: level.apiValue)
                 specTile(label: L10n.t("Think budget", "Presupuesto"), value: level.budgetLabel)
                 specTile(label: L10n.t("Output max", "Salida máx"), value: level.outputLabel)
-                specTile(label: L10n.t("Context", "Contexto"), value: level.serverContextLabel, highlight: needsServerResize)
+                specTile(label: L10n.t("Context", "Contexto"), value: store.contextLabel(level), highlight: needsServerResize)
             }
 
             // Pie
@@ -112,7 +113,7 @@ struct ThinkingLevelPopoverView: View {
                         store.applyContextTierForCurrentLevel()
                         dismiss()
                     }) {
-                        Text("\(liveLbl) → \(level.serverContextLabel)")
+                        Text("\(liveLbl) → \(store.contextLabel(level))")
                             .font(DMFont.demi(11.5))
                             .foregroundStyle(DMTheme.thinkingInk)
                             .padding(.horizontal, 10)

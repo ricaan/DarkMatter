@@ -123,7 +123,7 @@ final class StudyTests: XCTestCase {
         XCTAssertTrue(WindowLayout(width: 1100, sidebarHidden: false).showsSidebar)
         XCTAssertFalse(WindowLayout(width: 1100, sidebarHidden: true).showsSidebar)
         XCTAssertFalse(WindowLayout(width: 700, sidebarHidden: false).showsSidebar)
-        XCTAssertFalse(WindowLayout(width: 900, sidebarHidden: false).fitsInspector)
+        XCTAssertFalse(WindowLayout(width: 1000, sidebarHidden: false).fitsInspector)
         XCTAssertTrue(WindowLayout(width: 900, sidebarHidden: true).fitsInspector)
     }
 

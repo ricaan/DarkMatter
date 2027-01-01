@@ -11,9 +11,9 @@ enum ContextBudget {
     }
 
     /// Window to show in the UI: the running engine's, or the level's while no engine is up.
-    static func displayWindow(reported: Int?, level: ReasoningLevel) -> Int {
+    static func displayWindow(reported: Int?, expected: Int) -> Int {
         if let reported, reported > 0 { return reported }
-        return level.serverContextTokens
+        return expected
     }
 
     /// "48K" → 49152 (Splash uses K = 1024).

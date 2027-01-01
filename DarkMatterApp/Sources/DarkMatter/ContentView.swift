@@ -260,7 +260,7 @@ struct WindowLayout: Equatable {
     let width: CGFloat
     let sidebarHidden: Bool
 
-    var isNarrow: Bool { width < 820 }
+    var isNarrow: Bool { width < 920 } // the sidebar and the whole message bar
     var showsSidebar: Bool { !isNarrow && !sidebarHidden }
     var fitsInspector: Bool { width - (showsSidebar ? 236 : 0) >= 328 + 480 }
 }
@@ -316,6 +316,7 @@ private struct ChatMainView: View {
                 .accessibilityLabel(L10n.togglePanel)
             }
             .padding(.leading, headerInset)
+            .overlay { if store.messages.isEmpty { StartKindSwitch(store: store) } }
             .padding(.horizontal, 18)
             .padding(.top, 14)
             .padding(.bottom, 10)
@@ -330,9 +331,9 @@ private struct ChatMainView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     if store.messages.isEmpty {
-                        MinimalWelcomeView(store: store, engine: engine) { starter in
-                            draft = starter
-                            send()
+                        NewChatView(store: store, engine: engine) { starter in
+                            draft = NewChatView.fill(starter, over: draft)
+                            composerFocused.wrappedValue = true
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.top, 112)
@@ -595,7 +596,7 @@ private struct ChatMainView: View {
                                 // Con el motor en marcha se muestra su ventana real, no la que pediría el nivel.
                                 let ctxTokens = ContextBudget.displayWindow(
                                     reported: (engine.liveModels.first(where: { $0.id == store.selectedModel }) ?? engine.liveModels.first)?.maxModelLen,
-                                    level: store.reasoningLevel
+                                    expected: store.contextTokens(store.reasoningLevel)
                                 )
                                 if ctxTokens > 32768, !store.isPausing {
                                     Text("\(ctxTokens / 1024)K")
@@ -706,6 +707,11 @@ private struct ChatMainView: View {
                         )
                 )
                 .frame(maxWidth: 760)
+                if store.messages.isEmpty, store.startKind == .work {
+                    WorkBar(store: store, skills: store.skillManager, mcp: store.mcp)
+                        .frame(maxWidth: 760, alignment: .leading)
+                        .padding(.top, 8)
+                }
             }
             .padding(.horizontal, 28)
             .padding(.top, 6)
@@ -1132,154 +1138,6 @@ private struct DriveSetupSheetView: View {
     }
 }
 
-private struct MinimalWelcomeView: View {
-    @ObservedObject var store: AgentStore
-    @ObservedObject var engine: EngineManager
-    let onSelect: (String) -> Void
-
-    private var activeModelId: String {
-        if !store.selectedModel.isEmpty { return store.selectedModel }
-        if let first = engine.liveModels.first { return first.id }
-        return ""
-    }
-
-    private var liveModel: LiveModelInfo? {
-        engine.liveModels.first { $0.id == activeModelId } ?? engine.liveModels.first
-    }
-
-    private var supportsReasoning: Bool {
-        if let live = liveModel {
-            if live.reasoning { return true }
-        }
-        let lower = activeModelId.lowercased()
-        if lower.isEmpty { return store.enableThinking }
-        return lower.contains("inkling") || lower.contains("qwen4") || lower.contains("qwen3") || lower.contains("r1") || lower.contains("think")
-    }
-
-    private var supportsVision: Bool {
-        if let live = liveModel {
-            return live.vision
-        }
-        let lower = activeModelId.lowercased()
-        return lower.contains("vl") || lower.contains("vision") || lower.contains("qwen4-35b")
-    }
-
-    private var contextBadge: String? {
-        if let len = liveModel?.maxModelLen, len > 0 {
-            return len >= 1024 ? "\(len / 1024)K" : "\(len)"
-        }
-        return nil
-    }
-
-    var body: some View {
-        let starters = [
-            (L10n.starterExplore, L10n.starterExplorePrompt),
-            (L10n.starterWeb, L10n.starterWebPrompt),
-            (L10n.starterFile, L10n.starterFilePrompt),
-            (L10n.starterPlan, L10n.starterPlanPrompt)
-        ]
-
-        let activeFolderName = store.workspaceURL.lastPathComponent
-        let activeModelName = L10n.compactModelName(store.selectedModel)
-
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(L10n.welcomeTitle)
-                    .font(DMFont.bold(34))
-                    .foregroundStyle(DMTheme.textPrimary)
-
-                if store.selectedModel.isEmpty, engine.liveModels.isEmpty {
-                    HStack(spacing: 10) {
-                        Text(L10n.t("Choose a model to start.", "Elige un modelo para empezar."))
-                            .font(DMFont.regular(13.5))
-                            .foregroundStyle(DMTheme.textSecondary)
-                        Button(L10n.t("Choose model…", "Elegir modelo…")) {
-                            store.requestedSettingsCategory = SettingsCategory.engine.rawValue
-                            store.showSettings = true
-                        }
-                    }
-                } else {
-                    Text(L10n.t("It reads, writes and runs in your project with \(activeModelName).", "Lee, escribe y ejecuta en tu proyecto con \(activeModelName)."))
-                        .font(DMFont.regular(13.5))
-                        .foregroundStyle(DMTheme.textSecondary)
-                }
-            }
-
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 10)], spacing: 10) {
-                welcomeCard(
-                    icon: "folder",
-                    motion: .tilt,
-                    title: L10n.t("Explore files", "Explorar archivos"),
-                    subtitle: L10n.t("Look through \(activeFolderName)", "Revisa \(activeFolderName)"),
-                    action: { onSelect(L10n.starterExplorePrompt) }
-                )
-                welcomeCard(
-                    icon: "globe",
-                    motion: .spin,
-                    title: L10n.t("Search the web", "Buscar en la web"),
-                    subtitle: L10n.t("Find current information", "Encuentra datos actuales"),
-                    action: { onSelect(L10n.starterWebPrompt) }
-                )
-                welcomeCard(
-                    icon: "doc.badge.plus",
-                    motion: .grow,
-                    title: L10n.t("Create a file", "Crear un archivo"),
-                    subtitle: L10n.t("Draft a document or script", "Redacta un texto o script"),
-                    action: { onSelect(L10n.starterFilePrompt) }
-                )
-                welcomeCard(
-                    icon: "list.bullet.rectangle",
-                    motion: .tilt,
-                    title: L10n.t("Plan a project", "Planear un proyecto"),
-                    subtitle: L10n.t("Break work into steps", "Divide el trabajo en pasos"),
-                    action: { onSelect(L10n.starterPlanPrompt) }
-                )
-            }
-            FeatureTip(store: store)
-        }
-        .frame(maxWidth: 800, alignment: .leading)
-        .padding(.horizontal, 24)
-    }
-
-    private func welcomeCard(icon: String, motion: HoverMotion, title: String, subtitle: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: 16, weight: .regular))
-                    .foregroundStyle(DMTheme.iconBlue)
-                    .frame(height: 20)
-                    .hoverMotion(motion)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title)
-                        .font(DMFont.demi(13.5))
-                        .foregroundStyle(DMTheme.textPrimary)
-                    Text(subtitle)
-                        .font(DMFont.regular(12))
-                        .foregroundStyle(DMTheme.textSecondary)
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(HoverBorder())
-        }
-        .buttonStyle(.motion(lift: 3))
-    }
-
-    private func capabilityIcon(_ symbol: String, label: String, active: Bool, color: Color) -> some View {
-        HStack(spacing: 4.5) {
-            Image(systemName: symbol)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(active ? color : DMTheme.textMuted.opacity(0.4))
-            Text(label)
-                .font(DMFont.regular(11))
-                .foregroundStyle(active ? DMTheme.textSecondary : DMTheme.textMuted.opacity(0.45))
-        }
-        .help(active ? "\(label) ✓" : L10n.t("\(label) (not supported by current model)", "\(label) (no disponible en el modelo actual)"))
-    }
-}
-
 // MARK: - Messages + Compact Activity & Plan
 
 private struct MessageRow: View {
@@ -1291,7 +1149,7 @@ private struct MessageRow: View {
     private var start: Date? { earlier.first?.wrappedValue.timestamp ?? msg.timestamp }
 
     private var replyTimes: String {
-        let modelName = msg.replyModelLabel ?? "Qwen / Local"
+        let modelName = msg.replyModelLabel ?? "Local"
         if let end = msg.endedAt, !msg.isStreaming {
             return L10n.t("Started \(clock(start)) · Ended \(clock(end))", "Inicio \(clock(start)) · Fin \(clock(end))") + " · \(modelName)"
         }
@@ -2219,7 +2077,7 @@ private struct SidebarContextCard: View {
                     showChevron: false
                 ) {
                     dismissMenu()
-                    store.newChat()
+                    store.startNew()
                 }
             }
             .padding(6)
@@ -2619,7 +2477,7 @@ struct SettingsWorkspaceView: View {
 
             settingsRow(
                 title: L10n.engineLauncher,
-                description: L10n.t("M4 16 GB tuning profile with capped 2 GiB SSD prefix cache.", "Perfil optimizado para M4 16 GB con caché en disco limitada a 2 GiB.")
+                description: L10n.t("How the model uses this Mac's memory and graphics. The context adapts to the memory.", "Cómo usa el modelo la memoria y los gráficos de esta Mac. El contexto se adapta a la memoria.")
             ) {
                 Picker("", selection: $store.selectedPreset) {
                     ForEach(EnginePreset.allCases) { p in
@@ -3884,7 +3742,7 @@ private struct LocalOrchestratorSwitch: View {
                         Button(action: {
                             store.selectedModel = m.id
                             if !isLive {
-                                let ctxOverride = (store.selectedPreset == .m4Fast) ? nil : store.reasoningLevel.serverContextLabel
+                                let ctxOverride = (store.selectedPreset == .m4Fast) ? nil : store.contextLabel(store.reasoningLevel, model: m.id)
                                 engine.switchToModel(m.id, preset: store.selectedPreset, contextOverride: ctxOverride)
                             }
                         }) {

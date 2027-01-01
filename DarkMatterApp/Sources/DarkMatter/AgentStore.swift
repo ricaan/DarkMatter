@@ -33,6 +33,14 @@ final class AgentStore: ObservableObject {
     @Published var showNewProjectSheet: Bool = false
     @Published var projects: [ProjectRecord] = ProjectRecord.loadAll()
     @Published var activeProjectId: String? = nil
+    /// What the next new chat is for. The last choice is kept.
+    @Published var startKind: StartKind = .chat { didSet { UserDefaults.standard.set(startKind.rawValue, forKey: StartKind.key) } }
+    /// The project to go back to if the user tries "Chat" and returns to "Work" before writing.
+    private var folderBeforeChat: URL?
+    /// Where new projects are created.
+    var projectsFolder = isRunningTests
+        ? stateDir.appendingPathComponent("projects", isDirectory: true)
+        : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop/Coding projects", isDirectory: true)
     @Published var showDriveSetupSheet: Bool = false
     @Published var fileTree: [FileNode] = []
     @Published var artifacts: [ArtifactItem] = []
@@ -173,6 +181,8 @@ final class AgentStore: ObservableObject {
         try? FileManager.default.createDirectory(at: Self.convsDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: Self.classesRootDir, withIntermediateDirectories: true)
         loadConfig()
+        let savedKind = Self.isRunningTests ? nil : UserDefaults.standard.string(forKey: StartKind.key).flatMap(StartKind.init)
+        startKind = savedKind ?? (isGeneralFolder ? .chat : .work)
         ensureRecentWorkspace(workspaceURL)
         loadClasses()
         loadPerformanceRuns()
@@ -333,8 +343,8 @@ final class AgentStore: ObservableObject {
     func startChatWithClass(_ cls: ClassFolder, subfolder: String = "") {
         activeClassId = cls.id
         activeClassSubfolder = subfolder
-        sidebarSection = .chat
-        newChat()
+        startKind = .chat
+        startNew()
     }
 
     func startTutor(_ cls: ClassFolder, subfolder: String = "") {
@@ -539,7 +549,7 @@ final class AgentStore: ObservableObject {
     }
 
     /// Selects Qwen4 -> any Qwen -> first ready model automatically when no model is explicitly selected.
-    nonisolated static func preferredDefaultModel(shared: [SharedModelInfo], live: [LiveModelInfo]) -> String {
+    nonisolated static func preferredDefaultModel(shared: [SharedModelInfo], live: [LiveModelInfo], memoryGB: Int = SplashCatalog.hostMemoryGB) -> String {
         if let qwen4Live = live.first(where: { $0.id.lowercased().contains("qwen4") }) {
             return qwen4Live.id
         }
@@ -550,11 +560,10 @@ final class AgentStore: ObservableObject {
             return firstLive.id
         }
         let ready = shared.filter(\.ready)
-        if let qwen4 = ready.first(where: { $0.id.lowercased().contains("qwen4") }) {
-            return qwen4.id
-        }
-        if let qwen = ready.first(where: { $0.id.lowercased().contains("qwen") }) {
-            return qwen.id
+        guard !ready.isEmpty else { return "" }
+        let catalog = SplashCatalog.loadEntries()
+        for family in ["qwen4", "qwen"] {
+            if let model = MacPower.best(ready.filter { $0.id.lowercased().contains(family) }, memoryGB: memoryGB, catalog: catalog) { return model.id }
         }
         return ready.first?.id ?? ""
     }
@@ -572,6 +581,7 @@ final class AgentStore: ObservableObject {
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         workspaceBeforeTemp = nil
         workspaceURL = url.resolvingSymlinksInPath()
+        startKind = isGeneralFolder ? .chat : .work
         ensureRecentWorkspace(workspaceURL)
         saveConfig()
         refreshTree()
@@ -921,7 +931,8 @@ final class AgentStore: ObservableObject {
             let summary = ConversationSummary(
                 id: rec.id, title: rec.title, updatedAt: rec.updatedAt,
                 workspacePath: rec.workspacePath, messageCount: rec.messages.count,
-                isPaused: rec.paused != nil
+                isPaused: rec.paused != nil,
+                plan: rec.paused.flatMap { $0.plan.isEmpty ? nil : $0.plan } ?? UnfinishedWork.lastPlan(in: rec.messages)
             )
             fresh[url.lastPathComponent] = CachedSummary(modified: modified, size: size, chainId: rec.chainId, summary: summary)
             return summary
@@ -937,10 +948,9 @@ final class AgentStore: ObservableObject {
         let safeFolderName = trimmed
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
-        let rootDir = baseDirectory ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Desktop/Coding projects", isDirectory: true)
+        let rootDir = baseDirectory ?? projectsFolder
         let projectURL = rootDir.appendingPathComponent(safeFolderName, isDirectory: true)
-        try? FileManager.default.createDirectory(at: projectURL, withIntermediateDirectories: true)
+        guard (try? FileManager.default.createDirectory(at: projectURL, withIntermediateDirectories: true)) != nil else { return nil }
         ProjectContext.ensureProjectFiles(in: projectURL)
 
         let record = ProjectRecord(
@@ -955,13 +965,67 @@ final class AgentStore: ObservableObject {
         return record
     }
 
+    /// Tests never work in the real home folder.
+    private static let generalFolder = isRunningTests
+        ? stateDir.appendingPathComponent("general", isDirectory: true) : FileManager.default.homeDirectoryForCurrentUser
+
+    var isGeneralFolder: Bool { generalFolders.contains(workspaceURL.standardizedFileURL.path) }
+
     /// The folder used when the user has not chosen one: its chats belong to no project.
     private(set) lazy var generalFolders: Set<String> = {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        return Set([home, home.appendingPathComponent(".gemini/antigravity/scratch/anderssplash")].flatMap {
+        return Set([Self.generalFolder, home, home.appendingPathComponent(".gemini/antigravity/scratch/anderssplash")].flatMap {
             [$0.standardizedFileURL.path, $0.resolvingSymlinksInPath().standardizedFileURL.path]
         })
     }()
+
+    /// A chat in no project, also when the last one worked in a project's folder.
+    func newGeneralChat() {
+        startKind = .chat
+        startNew()
+    }
+
+    /// An empty chat of the last kind used. In "Work" its project is created with the first message.
+    func startNew() {
+        sidebarSection = .chat
+        newChat()
+        folderBeforeChat = nil
+        useGeneralFolder()
+    }
+
+    func chooseStart(_ kind: StartKind) {
+        guard kind != startKind else { return }
+        startKind = kind
+        guard workspaceBeforeTemp == nil else { return }
+        if kind == .chat {
+            folderBeforeChat = isGeneralFolder ? nil : workspaceURL
+            useGeneralFolder()
+        } else if let back = folderBeforeChat {
+            activeProjectId = projects.first { $0.url.standardizedFileURL == back.standardizedFileURL }?.id
+            workspaceURL = back
+            refreshTree()
+            refreshArtifacts()
+        }
+    }
+
+    func useGeneralFolder() {
+        guard !isGeneralFolder else { return }
+        activeProjectId = nil
+        workspaceURL = Self.generalFolder
+        refreshTree()
+        refreshArtifacts()
+    }
+
+    /// Before the first message: a "Chat" belongs to no project and a "Work" without one gets its own.
+    private func placeNewChat(_ text: String) {
+        guard workspaceBeforeTemp == nil else { return } // the user chose a folder for this chat
+        if startKind == .chat { return useGeneralFolder() }
+        guard isGeneralFolder else { return }
+        let base = StartKind.projectName(from: text.isEmpty ? attachedFiles.first?.name ?? "" : text)
+        var name = base, n = 2
+        while FileManager.default.fileExists(atPath: projectsFolder.appendingPathComponent(name).path) { name = "\(base) \(n)"; n += 1 }
+        _ = createProject(name: name)
+    }
 
     func openProject(_ project: ProjectRecord) {
         // A folder that only has chats is not a project yet: nothing is written in it.
@@ -970,6 +1034,7 @@ final class AgentStore: ObservableObject {
             return
         }
         ProjectContext.ensureProjectFiles(in: project.url)
+        startKind = .work
         activeProjectId = project.id
         workspaceURL = project.url
         workspaceBeforeTemp = nil
@@ -1622,7 +1687,7 @@ final class AgentStore: ObservableObject {
             : selectedModel
         guard !targetModel.isEmpty else { return }
         selectedModel = targetModel
-        let ctx = reasoningLevel.serverContextLabel
+        let ctx = contextLabel(reasoningLevel, model: targetModel)
         statusText = L10n.t("Resizing context to \(ctx)…", "Ajustando contexto a \(ctx)…")
         engine.switchToModel(targetModel, preset: selectedPreset, contextOverride: ctx, forceRestart: true)
     }
@@ -1728,7 +1793,7 @@ final class AgentStore: ObservableObject {
             : selectedModel
         guard !targetModel.isEmpty else { return }
         selectedModel = targetModel
-        let ctx = reasoningLevel.serverContextLabel
+        let ctx = contextLabel(reasoningLevel, model: targetModel)
         statusText = L10n.t("Switching to Vision HD (\(ctx))…", "Cambiando a Visión HD (\(ctx))…")
         engine.switchToModel(targetModel, preset: .m4Vision, contextOverride: ctx, forceRestart: true)
     }
@@ -1757,7 +1822,7 @@ final class AgentStore: ObservableObject {
 
     // MARK: - Agent Loop (Streaming OpenAI SSE to Splash)
 
-    private static func buildPromptBundle(text: String, attachments: [ChatAttachment], visionEnabled: Bool) -> (displayPrompt: String, modelPrompt: String, imageDataURLs: [String], imageThumbs: [Data]) {
+    private static func buildPromptBundle(text: String, attachments: [ChatAttachment], visionEnabled: Bool, documentCharacters: Int) -> (displayPrompt: String, modelPrompt: String, imageDataURLs: [String], imageThumbs: [Data]) {
         let nonImageNames = attachments.filter { !$0.isImage }.map { "📎 \($0.name)" }
         let imageNames = attachments.filter(\.isImage).map { "🖼 \($0.name)" }
         let allBadges = imageNames + nonImageNames
@@ -1795,7 +1860,7 @@ final class AgentStore: ObservableObject {
                 } else {
                     let snippet = att.extractedText.isEmpty
                         ? "(No extractable text found in \(att.name))"
-                        : String(att.extractedText.prefix(12_000))
+                        : String(att.extractedText.prefix(documentCharacters))
                     blocks.append("--- Attached file: \(att.name) (\(att.kind.uppercased())) ---\n\(snippet)\n--- End of \(att.name) ---")
                 }
             }
@@ -1938,13 +2003,13 @@ final class AgentStore: ObservableObject {
                         print("[HybridOrchestrator] OK — \(plan.steps.count) pasos")
                         if !plan.steps.isEmpty {
                             guide = HybridOrchestrator.guide(for: plan) + self.mcp.localGuide(for: plan)
-                            self.pendingOrchestratorLabel = "✦ \(provider.name) (\(plan.steps.count) pasos) → Qwen / Local"
+                            self.pendingOrchestratorLabel = "✦ \(provider.name) (\(L10n.t("\(plan.steps.count) steps", "\(plan.steps.count) pasos"))) → \(L10n.compactModelName(self.selectedModel))"
                         } else {
-                            self.pendingOrchestratorLabel = "\(provider.name) (sin pasos) → Qwen / Local"
+                            self.pendingOrchestratorLabel = "\(provider.name) (\(L10n.t("no steps", "sin pasos"))) → \(L10n.compactModelName(self.selectedModel))"
                         }
                     } catch {
                         print("[HybridOrchestrator] ERROR: \(error)")
-                        self.pendingOrchestratorLabel = "\(provider.name) (fallback) → Qwen / Local"
+                        self.pendingOrchestratorLabel = "\(provider.name) (\(L10n.t("no answer", "sin respuesta"))) → \(L10n.compactModelName(self.selectedModel))"
                     }
                     if Task.isCancelled {
                         self.pendingOrchestratorLabel = nil
@@ -2118,6 +2183,7 @@ final class AgentStore: ObservableObject {
             handoffState.resetForNewTask()
             stallCountForCurrentTask = 0
             stallRecoveryState = .generating
+            if currentConvId == nil, apiHistory.isEmpty { placeNewChat(text) }
         }
 
         // A message sent during a pause guides the paused task, which belongs to the local agent.
@@ -2178,7 +2244,7 @@ final class AgentStore: ObservableObject {
         let userDisplay: UIMessage
         var newSavedUser: SavedMessage? = nil
         if pendingTasks.isEmpty {
-            let bundle = Self.buildPromptBundle(text: text, attachments: attachments, visionEnabled: willUseVision)
+            let bundle = Self.buildPromptBundle(text: text, attachments: attachments, visionEnabled: willUseVision, documentCharacters: MacPower.documentCharacters(window: expectedWindow))
             newSavedUser = SavedMessage(
                 role: "user",
                 content: bundle.modelPrompt,
@@ -2192,7 +2258,7 @@ final class AgentStore: ObservableObject {
                 imageThumbnails: bundle.imageThumbs
             )
         } else {
-            let bundle = Self.buildPromptBundle(text: text, attachments: attachments, visionEnabled: willUseVision)
+            let bundle = Self.buildPromptBundle(text: text, attachments: attachments, visionEnabled: willUseVision, documentCharacters: MacPower.documentCharacters(window: expectedWindow))
             userMsgIndex = messages.count
             userDisplay = UIMessage(role: .user, text: bundle.displayPrompt)
         }
@@ -2359,7 +2425,7 @@ final class AgentStore: ObservableObject {
                     continue
                 }
                 let silentSecs = Int(Date().timeIntervalSince(session.lastModelActivityAt))
-                if let evaluated = Self.evaluateStallAlert(silentSeconds: silentSecs) {
+                if let evaluated = Self.evaluateStallAlert(silentSeconds: silentSecs, promptTokens: self.contextUsedTokens) {
                     if evaluated.id == "stall-crit" && self.stallRecoveryState == .generating {
                         self.stallCountForCurrentTask += 1
                         if self.stallCountForCurrentTask == 1 {
@@ -2407,8 +2473,9 @@ final class AgentStore: ObservableObject {
         }
     }
 
-    nonisolated static func evaluateStallAlert(silentSeconds: Int) -> ModelAlert? {
-        if silentSeconds >= 90 {
+    nonisolated static func evaluateStallAlert(silentSeconds: Int, promptTokens: Int = 0) -> ModelAlert? {
+        let extra = MacPower.extraSilence(promptTokens: promptTokens)
+        if silentSeconds >= 90 + extra {
             return ModelAlert(
                 id: "stall-crit",
                 severity: .critical,
@@ -2420,7 +2487,7 @@ final class AgentStore: ObservableObject {
                 action: .stop
             )
         }
-        if silentSeconds >= 45 {
+        if silentSeconds >= 45 + extra {
             return ModelAlert(
                 id: "stall-warn",
                 severity: .warning,
@@ -2550,7 +2617,7 @@ final class AgentStore: ObservableObject {
             // Pausing still keeps the message and its attachments.
             if Task.isCancelled, !isPausing { return }
             let willUseVision = selectedPreset.enablesVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision != false)
-            let bundle = Self.buildPromptBundle(text: rawUserText, attachments: resolved, visionEnabled: willUseVision)
+            let bundle = Self.buildPromptBundle(text: rawUserText, attachments: resolved, visionEnabled: willUseVision, documentCharacters: MacPower.documentCharacters(window: expectedWindow))
             mutateSession(turnConvId) { s in
                 if let uIdx = userMsgIndex, s.messages.indices.contains(uIdx) {
                     s.messages[uIdx].text = bundle.displayPrompt
@@ -2633,10 +2700,10 @@ final class AgentStore: ObservableObject {
                     let ctxOverride: String?
                     if selectedPreset == .m4Fast {
                         ctxOverride = nil
-                    } else if autoThinking && reasoningLevel.serverContextTokens < 49152 {
-                        ctxOverride = "48K"
+                    } else if autoThinking && reasoningLevel.stepIndex < ReasoningLevel.medium.stepIndex {
+                        ctxOverride = contextLabel(.medium, model: targetModel)
                     } else {
-                        ctxOverride = reasoningLevel.serverContextLabel
+                        ctxOverride = contextLabel(reasoningLevel, model: targetModel)
                     }
                     engine.startEngine(modelId: targetModel, preset: selectedPreset, contextOverride: ctxOverride)
                 } else {
@@ -2644,10 +2711,21 @@ final class AgentStore: ObservableObject {
                         s.statusText = L10n.t("Waiting for \(shortName)…", "Esperando a \(shortName)…")
                     }
                 }
-                let deadline = Date().addingTimeInterval(90)
-                while !engine.isConnected && Date() < deadline && !Task.isCancelled {
+                // A model of 100 GB takes minutes to load: while its process lives, keep waiting.
+                let startedLoading = Date()
+                var triedSmaller = false
+                while !engine.isConnected && !Task.isCancelled {
+                    let waited = Date().timeIntervalSince(startedLoading)
+                    guard waited < (engine.managedRunning ? 900 : 90) else { break }
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                     await engine.probe()
+                    mutateSession(turnConvId) { s in s.lastModelActivityAt = Date() }
+                    // It closed on a context larger than the usual one: once more with the usual one.
+                    let asked = ContextBudget.parseLabel(engine.activeManagedContext) ?? 0
+                    if !engine.isConnected, !engine.managedRunning, !triedSmaller, SplashCatalog.hostMemoryGB >= 32, asked > max(49_152, reasoningLevel.serverContextTokens) {
+                        triedSmaller = true
+                        engine.startEngine(modelId: targetModel, preset: selectedPreset, contextOverride: reasoningLevel.stepIndex < ReasoningLevel.medium.stepIndex ? "48K" : reasoningLevel.serverContextLabel)
+                    }
                 }
             }
         }
@@ -2761,7 +2839,8 @@ final class AgentStore: ObservableObject {
 
         // A new message gets the full step limit again; plain resuming does not.
         let earlier = hasNewMessage ? nil : resuming
-        var effectiveMaxSteps = max(Self.maxAgentSteps, earlier?.maxSteps ?? 0)
+        let stepBlock = MacPower.agentSteps(window: expectedWindow)
+        var effectiveMaxSteps = max(stepBlock, earlier?.maxSteps ?? 0)
         var stepGraceGranted = earlier?.graceGranted ?? false
         var askedForResults = false
         var continuations = earlier?.continuations ?? 0
@@ -2817,7 +2896,7 @@ final class AgentStore: ObservableObject {
             if step == effectiveMaxSteps, AutoContinue.isEnabled, continuations < AutoContinue.limit, workKeys.count > workAtLastContinuation {
                 continuations += 1
                 workAtLastContinuation = workKeys.count
-                effectiveMaxSteps += Self.maxAgentSteps
+                effectiveMaxSteps += stepBlock
                 showAutoContinue(continuations, in: turnConvId)
             } else if step == effectiveMaxSteps && !stepGraceGranted {
                 stepGraceGranted = true
@@ -2832,7 +2911,7 @@ final class AgentStore: ObservableObject {
                     ).messages
                 )
                 if close {
-                    let extra = max(1, Int((Double(Self.maxAgentSteps) * 0.25).rounded()))
+                    let extra = max(1, Int((Double(stepBlock) * 0.25).rounded()))
                     effectiveMaxSteps += extra
                 } else {
                     working.append(["role": "user", "content": "Step limit reached. Do not call any more tools. Summarize what is done and what is left, then stop."])
@@ -2850,13 +2929,13 @@ final class AgentStore: ObservableObject {
                             : L10n.t("The model will summarize. Reply 'continue' to resume.", "El modelo hará un resumen. Escribe 'continúa' para seguir.")
                     )
                 }
-            } else if step >= Self.stepLimitWarning && !stepGraceGranted {
+            } else if step >= effectiveMaxSteps - (Self.maxAgentSteps - Self.stepLimitWarning) && !stepGraceGranted {
                 mutateSession(turnConvId) { s in
                     s.modelAlert = ModelAlert(
                         id: "step-limit-near",
                         severity: .warning,
                         title: L10n.t("Approaching step limit (\(step)/\(effectiveMaxSteps))", "Cerca del límite de pasos (\(step)/\(effectiveMaxSteps))"),
-                        message: L10n.t("Long task may pause at step \(Self.maxAgentSteps).", "La tarea larga podría detenerse en el paso \(Self.maxAgentSteps).")
+                        message: L10n.t("Long task may pause at step \(effectiveMaxSteps).", "La tarea larga podría detenerse en el paso \(effectiveMaxSteps).")
                     )
                 }
             }
@@ -2884,12 +2963,12 @@ final class AgentStore: ObservableObject {
                         s.statusText = L10n.t("Saving what it learned for the next chat…", "Guardando lo aprendido para el siguiente chat…")
                     }
                     let notes = await askModel(
-                        HandoffController.notesQuestion, endpoint: endpoint,
+                        HandoffController.notesQuestion(words: liveMaxCtx >= MacPower.largeWindow ? 700 : 350), endpoint: endpoint,
                         messages: ContextBudget.fit(
                             working, window: liveMaxCtx, maxOutput: 1024, toolTokens: 256,
                             scale: tokenScale, currentRequest: rawUserText
                         ).messages,
-                        maxTokens: 900
+                        maxTokens: liveMaxCtx >= MacPower.largeWindow ? 1800 : 900
                     )?.trimmingCharacters(in: .whitespacesAndNewlines)
                     if Task.isCancelled { continue }
                     if isPausing {
@@ -2907,8 +2986,11 @@ final class AgentStore: ObservableObject {
                     let done = steps.filter { $0.status == "done" }.map { "- " + $0.title }.joined(separator: "\n")
                     let pending = steps.filter { $0.status != "done" }.map { "- " + $0.title }.joined(separator: "\n")
                     let summary = "Original request:\n\(goal)\n\nDone:\n\(done)\n\nPending:\n\(pending)\n\nFiles touched: \(turnChangedFiles.sorted().joined(separator: ", "))"
-                    let learned = notes.flatMap { $0.isEmpty ? nil : String($0.prefix(4000)) }
-                    ProjectContext.replaceAutoNote(summary + (learned.map { "\n\nNotes:\n\($0)" } ?? ""), in: preservedWorkspace)
+                    let learned = notes.flatMap { $0.isEmpty ? nil : String($0.prefix(liveMaxCtx >= MacPower.largeWindow ? 8000 : 4000)) }
+                    // A chat in no project leaves no files in the home folder: the next one gets the notes in its message.
+                    if !generalFolders.contains(preservedWorkspace.standardizedFileURL.path) {
+                        ProjectContext.replaceAutoNote(summary + (learned.map { "\n\nNotes:\n\($0)" } ?? ""), in: preservedWorkspace)
+                    }
                     mutateSession(prevId) { s in
                         if s.messages.indices.contains(msgIndex) {
                             s.messages[msgIndex].isStreaming = false
@@ -2983,7 +3065,7 @@ final class AgentStore: ObservableObject {
             }
             // Garantía final: ninguna petición supera la ventana real, aunque el relevo esté pausado o sea el paso 1.
             var request = ContextBudget.fit(
-                working, window: liveMaxCtx, maxOutput: level.maxOutputTokens, toolTokens: toolTokens,
+                working, window: liveMaxCtx, maxOutput: MacPower.maxOutput(level, window: liveMaxCtx), toolTokens: toolTokens,
                 scale: tokenScale, currentRequest: rawUserText
             )
             working = waitingCalls.isEmpty ? request.messages : untrimmed
@@ -3041,7 +3123,7 @@ final class AgentStore: ObservableObject {
                     "reasoning_effort": enableThinking ? level.apiValue : "none",
                     "preserve_thinking": enableThinking && level.preserveThinking
                 ]
-                if enableThinking, let budget = level.thinkingBudget, budget > 0 {
+                if enableThinking, let budget = MacPower.thinkingBudget(level, window: liveMaxCtx), budget > 0 {
                     payload["thinking_token_budget"] = min(budget, max(256, self.thinkingBudgetLimit))
                 }
                 if !selectedModel.isEmpty { payload["model"] = selectedModel }
@@ -3050,7 +3132,7 @@ final class AgentStore: ObservableObject {
                     payload["tool_choice"] = "auto"
                 }
 
-                var req = URLRequest(url: endpoint, timeoutInterval: 300)
+                var req = URLRequest(url: endpoint, timeoutInterval: 900)
                 req.httpMethod = "POST"
                 req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -3091,7 +3173,7 @@ final class AgentStore: ObservableObject {
                             tokenScale = min(3, tokenScale * 1.35)
                             tokenScaleByModel[selectedModel] = tokenScale
                             request = ContextBudget.fit(
-                                working, window: liveMaxCtx, maxOutput: level.maxOutputTokens, toolTokens: toolTokens,
+                                working, window: liveMaxCtx, maxOutput: MacPower.maxOutput(level, window: liveMaxCtx), toolTokens: toolTokens,
                                 scale: tokenScale, currentRequest: rawUserText
                             )
                             working = request.messages
@@ -3124,8 +3206,8 @@ final class AgentStore: ObservableObject {
                                 severity: .warning,
                                 title: L10n.t("Extended thinking (\(reasoningTokensThisStep) tok)", "Pensamiento extendido (\(reasoningTokensThisStep) tok)"),
                                 message: L10n.t(
-                                    "The model is still thinking without emitting tools yet. Splash will cap it at \(level.budgetLabel) tok or you can Stop.",
-                                    "El modelo sigue pensando sin lanzar herramientas aún. Splash lo limitará a \(level.budgetLabel) tok o puedes detener."
+                                    "The model is still thinking without emitting tools yet. Splash will cap it soon, or you can Stop.",
+                                    "El modelo sigue pensando sin lanzar herramientas aún. Splash lo limitará pronto o puedes detener."
                                 ),
                                 action: .stop
                             )
@@ -3845,7 +3927,7 @@ final class AgentStore: ObservableObject {
             var payload: [String: Any] = ["messages": fitted, "stream": false, "temperature": 0.2, "max_tokens": 2048, "reasoning_effort": "none"]
             if !selectedModel.isEmpty { payload["model"] = selectedModel }
             if !stops, !tools.isEmpty { payload["tools"] = tools; payload["tool_choice"] = "auto" }
-            var req = URLRequest(url: endpoint, timeoutInterval: 300)
+            var req = URLRequest(url: endpoint, timeoutInterval: 900)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.setValue("Bearer darkmatter-local", forHTTPHeaderField: "Authorization")
@@ -3975,7 +4057,7 @@ final class AgentStore: ObservableObject {
             "reasoning_effort": "none"
         ]
         if !selectedModel.isEmpty { payload["model"] = selectedModel }
-        var req = URLRequest(url: endpoint, timeoutInterval: 120)
+        var req = URLRequest(url: endpoint, timeoutInterval: 600)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Bearer darkmatter-local", forHTTPHeaderField: "Authorization")
