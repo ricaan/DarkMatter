@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # Empaqueta build/DarkMatter.app con el motor de Splash incluido, para usarla sin tener Splash.app.
 # ./package-app.sh <carpeta> arma ahí la app, el ZIP y su SHA-256 sin tocar build/, aunque DarkMatter esté abierta.
-# No toca dist/ ni /Applications. Origen del motor: SPLASH_RUNTIME o la Splash.app instalada.
+# Sin carpeta actualiza build/ y la copia de /Applications, que es la que abre el Dock. No toca dist/. Origen del motor: SPLASH_RUNTIME o la Splash.app instalada.
 set -euo pipefail
 
-VERSION="3.5.1"
+VERSION="3.6.0"
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 APP="$ROOT/build/DarkMatter.app"
+INSTALLED="/Applications/DarkMatter.app"
 RELEASE_DIR="${1:-}"
 RUNTIME="${SPLASH_RUNTIME:-/Applications/Splash.app/Contents/Resources/splash}"
 for f in install/launcher.py python/bin/python3 LICENSE THIRD_PARTY_NOTICES; do
   [[ -e "$RUNTIME/$f" ]] || { echo "ERROR: falta $RUNTIME/$f" >&2; exit 1; }
 done
-if [[ -z "$RELEASE_DIR" ]] && pgrep -f "$APP/Contents/MacOS/DarkMatter" >/dev/null; then
+if [[ -z "$RELEASE_DIR" ]] && pgrep -f "DarkMatter.app/Contents/MacOS/DarkMatter" >/dev/null; then
   echo "ERROR: cierra DarkMatter antes de empaquetar." >&2; exit 1
 fi
 
@@ -40,15 +41,22 @@ for f in "$ROOT"/DarkMatterApp/.build/rel/checkouts/*/{LICENSE,NOTICE}*; do
   [[ -f "$f" ]] && printf '\n===== %s =====\n\n' "$(basename "$(dirname "$f")")/$(basename "$f")" && cat "$f"
 done > "$NEW/Contents/Resources/ThirdPartyLicenses.txt"
 
-cp "$ROOT/assets/DarkMatter.icns" "$NEW/Contents/Resources/DarkMatter.icns"
 PLIST="$NEW/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleIconFile DarkMatter" "$PLIST" 2>/dev/null \
-  || /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string DarkMatter" "$PLIST"
-
 plist() { /usr/libexec/PlistBuddy -c "Set :$1 $2" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :$1 string $2" "$PLIST"; }
 plist CFBundleShortVersionString "$VERSION"
 plist CFBundleVersion "$VERSION"
 plist LSMinimumSystemVersion 15.0
+
+# Ícono por capas: macOS elige la versión clara u oscura por su cuenta, también con la app cerrada.
+mkdir "$WORK/icon"
+xcrun actool "$ROOT/assets/DarkMatter.icon" --compile "$WORK/icon" --app-icon DarkMatter --platform macosx \
+  --target-device mac --minimum-deployment-target 15.0 --output-partial-info-plist "$WORK/icon.plist" --errors >/dev/null
+for f in Assets.car DarkMatter.icns; do
+  [[ -s "$WORK/icon/$f" ]] || { echo "ERROR: no se pudo crear el ícono. Hace falta Xcode 26 o posterior." >&2; exit 1; }
+  cp "$WORK/icon/$f" "$NEW/Contents/Resources/$f"
+done
+plist CFBundleIconFile DarkMatter
+plist CFBundleIconName DarkMatter
 
 # Sin --deep: el Python y las bibliotecas de Splash conservan su firma original.
 codesign --force -s - "$NEW"
@@ -65,4 +73,12 @@ fi
 rm -rf "$APP/Contents"
 ditto --norsrc --noextattr "$NEW" "$APP"
 codesign --verify "$APP"
-echo "Listo: $APP ($(du -sh "$APP" | cut -f1 | tr -d ' '))"
+
+# Se copia al lado y se cambia al final: si algo falla, la app instalada queda como estaba.
+STAGED="/Applications/.DarkMatter-new.app"
+rm -rf "$STAGED"
+ditto --norsrc --noextattr "$NEW" "$STAGED"
+codesign --verify --strict "$STAGED"
+rm -rf "$INSTALLED"
+mv "$STAGED" "$INSTALLED"
+echo "Listo: $APP y $INSTALLED ($(du -sh "$APP" | cut -f1 | tr -d ' '))"

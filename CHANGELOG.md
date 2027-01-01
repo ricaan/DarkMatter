@@ -1,6 +1,44 @@
 # Changelog
 
-## [Unreleased]
+## [3.6.0] - 2027-01-01
+
+Answers start sooner, photos can be edited on your Mac, and the cloud asks for your permission first. Not tried yet: cloud modes with real keys in this version, VoiceOver, and a real Mac with 32 GB or more.
+
+### Added
+- Before the first message to Gemini or Claude, and before the first image request to a cloud service, DarkMatter says what leaves the Mac and asks. Cancel gives the message back. The permission can be withdrawn in Settings.
+- Every created image has Report a Problem, and sexual image requests are not created.
+- Settings: free the model's memory after 2, 10 or 30 minutes without messages, or now. Link to the privacy policy.
+- On Macs with less than 24 GB, a line explains Save memory the first time Qwen4 loads.
+- When the Mac runs low on memory, DarkMatter offers to free the model with any model, not only Qwen4.
+- Switching between Chat and Work is animated. With Reduce motion it only fades.
+- Installing mflux first says what is downloaded.
+
+### Fixed
+- Qwen4 read its instructions and tools again in every new chat and each time the app opened, because the request was written in a different order each time. Now it reuses them: with the model closed, "Hello" went from 15 to 7 seconds on an M4 with 16 GB in Low Power Mode, after the first use.
+- macOS could keep copies of searches and messages in the system cache, even after a chat was deleted. DarkMatter erases that cache and its cookies when it opens, and keeps no new copies there.
+- A message that only asks for a picture goes straight to the image model, without opening the chat model first.
+- A created picture is shown in the answer, also after opening the chat again. Before, it was inside the folded list of tools, and a connection error could appear in its place.
+- Vertical phone photos are no longer read lying on their side.
+- If the engine closes by itself, DarkMatter opens it again and repeats the step. It no longer waits 90 seconds for an engine that is not running.
+- The choices at the end of an answer are a card you can use also when the model forgets to mark them as choices.
+- Unfinished projects appear only in Work, not in Chat.
+- Stopping the engine, installing a skill from a ZIP and checking an engine update no longer freeze the window.
+
+### Changed
+- New icon: an eclipse, light in light mode and dark in dark mode. On macOS 26 and later the system picks the version, also while the app is closed.
+- The Gemini key moves from the app's preferences to the Keychain, and is no longer part of the web address of each request.
+- During a task chats are saved in the background. Without an engine DarkMatter checks for one every 10 seconds, or 30 in the background, instead of every 3.5.
+- Checking the engine no longer redraws the window when nothing changed, and the clock of each answer stops when the answer ends. Both save battery.
+- With a local model, loading starts with the third letter you write, also in Low Power Mode. It waits if the message may ask for a picture, or if the Mac is hot.
+- An installed model opens without contacting Hugging Face.
+- Photos can be edited: attach one and write what to change. It is done on this Mac with FLUX.2 klein, and the original is kept.
+- Permission questions say what will happen in plain words and show everything that will be used, in the style of the other cards.
+- Labels in Settings are neutral instead of orange.
+- The light is now behind the whole message box and follows the model: faint at rest, breathing while it thinks and even while it answers.
+- In Low Power Mode or when the Mac is hot, that light only changes its strength and the engine is checked half as often. When it is hot the agent does not go on by itself, and says so if work is left.
+- The automatic engine update check waits on metered networks, in Low Data Mode, in Low Power Mode and when the Mac is hot.
+- Scheduled tasks wait for their time instead of checking every 30 seconds, and pictures in a chat are not read again each time the row is drawn.
+- Copies built without the engine keep its updates in DarkMatter's own folder and no longer replace Splash.app.
 
 ## [3.5.1] - 2026-12-31
 
