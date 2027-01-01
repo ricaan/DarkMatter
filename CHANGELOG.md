@@ -2,6 +2,9 @@
 
 ## [Unreleased] - 2026-12-31
 ### Added
+- Undo: after a task, a card lists the files the agent wrote, edited or deleted and puts them back, or redoes them. It leaves alone files changed since, and does not cover terminal commands (`FileCheckpoint.swift`).
+- Every chat now follows the project's `AGENTS.md` and `CLAUDE.md`; before, only handoffs read them.
+- The engine keeps processed prompts on disk across restarts, encrypted and capped at 2 GB, with a button in Settings to delete them. First answer after a restart with a 3,200-token chat: 10.1 s before, 0.8 s now (Qwen4, M4 16 GB).
 - Pause: a button next to Stop that waits for the current step, saves the plan and the progress in the chat file, and lets the task continue later, even after closing the app. A second click while the model writes pauses at once (`TaskPause.swift`).
 - Language choice in Settings and on the first-run screen (macOS, Spanish or English), applied to the whole app at once.
 - Auto-continue (off by default): when the model stops with the task half done it goes on by itself, up to 5 times per message, and stops without new progress or when it needs an answer (`AutoContinue.swift`).
@@ -23,6 +26,9 @@
 ### Fixed
 - Image models download over 8 parallel connections, resume after an interruption, verify SHA-256 and no longer stop after 60 minutes (`ModelDownloadScript.swift`).
 - Texts that stayed in English or Spanish whatever the language: cloud settings, welcome cards, updates, tool activity, handoffs, image generation and Gemini errors.
+- Image requests in hybrid mode go to the local agent instead of a cloud model that only answers with text, and more ways of asking for an image are understood.
+- Images only start once the engine confirms the chat model left memory.
+- The thinking button no longer collapses when "Pause now" appears.
 - A message sent after Stop no longer leaves tool calls without an answer in the history, and reopened chats show when each answer started.
 - Image model downloads also keep what was written inside each 16 MB segment.
 - Language model downloads show the progress Splash reports: files already on disk count, the speed is the real one, and a failure shows Splash's own explanation (`SplashCatalog.swift`).
