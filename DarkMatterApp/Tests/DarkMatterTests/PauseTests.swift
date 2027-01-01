@@ -4,7 +4,7 @@ import Network
 @testable import DarkMatter
 
 /// Answers like Splash with a script, so each pause lands at a known moment.
-private final class ScriptedEngine: @unchecked Sendable {
+final class ScriptedEngine: @unchecked Sendable {
     struct Reply {
         var text = ""
         var calls: [(name: String, args: [String: Any])] = []

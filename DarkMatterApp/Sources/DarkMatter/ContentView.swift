@@ -773,6 +773,11 @@ private struct ChatMainView: View {
                                     .frame(maxWidth: 760)
                                     .frame(maxWidth: .infinity)
                             }
+                            if let changed = store.fileChanges, !changed.files.isEmpty, !store.isRunning, store.paused == nil {
+                                FileChangesCard(changes: changed, onToggle: store.toggleFileChanges)
+                                    .frame(maxWidth: 760)
+                                    .frame(maxWidth: .infinity)
+                            }
                             if let alert = store.modelAlert {
                                 ModelAlertBanner(alert: alert, onStop: {
                                     store.stopGeneration()
@@ -2005,6 +2010,46 @@ struct PauseButton: View {
         if canPauseNow { return L10n.t("Pausing when this step ends. Click to pause now and repeat the step later.", "Se pausa al terminar este paso. Haz clic para pausar ya y repetir el paso después.") }
         if isPausing { return L10n.t("Pausing when the running tool ends", "Se pausa cuando termine la herramienta en curso") }
         return L10n.t("Pause: saves the work to continue later", "Pausar: guarda el trabajo para continuar después")
+    }
+}
+
+struct FileChangesCard: View {
+    let changes: FileCheckpoint.Summary
+    let onToggle: () -> Void
+
+    var body: some View {
+        HStack(spacing: 11) {
+            Image(systemName: changes.undone ? "arrow.uturn.backward.circle" : "doc.badge.ellipsis")
+                .font(.system(size: 17))
+                .foregroundStyle(DMTheme.textSecondary)
+                .frame(width: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(changes.title)
+                    .font(DMFont.demi(13))
+                    .foregroundStyle(DMTheme.textPrimary)
+                Text(changes.detail)
+                    .font(DMFont.regular(11.5))
+                    .foregroundStyle(changes.conflicts.isEmpty ? DMTheme.textSecondary : DMTheme.warning)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 8)
+            Button(action: onToggle) {
+                Label(changes.undone ? L10n.t("Redo", "Rehacer") : L10n.t("Undo", "Deshacer"),
+                      systemImage: changes.undone ? "arrow.uturn.forward" : "arrow.uturn.backward")
+                    .font(DMFont.demi(12))
+                    .foregroundStyle(DMTheme.textPrimary)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 7)
+                    .background(DMTheme.elevated, in: Capsule())
+                    .overlay(Capsule().strokeBorder(DMTheme.border))
+            }
+            .buttonStyle(.motion)
+            .help(L10n.t("Only files the agent wrote, edited or deleted. Commands it ran are not undone.", "Solo los archivos que el agente escribió, editó o borró. Los comandos que ejecutó no se deshacen."))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
     }
 }
 

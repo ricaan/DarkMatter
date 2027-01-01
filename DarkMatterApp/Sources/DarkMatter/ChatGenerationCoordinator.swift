@@ -34,6 +34,7 @@ struct ConversationSessionState {
     var pauseRequest: PauseRequest? = nil
     var isRunningTool: Bool = false
     var paused: PauseRecord? = nil
+    var checkpoint: FileCheckpoint? = nil
 
     var approvalContinuation: CheckedContinuation<ApprovalDecision, Never>? = nil
     var runTask: Task<Void, Never>? = nil

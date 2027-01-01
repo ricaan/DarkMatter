@@ -62,6 +62,22 @@ enum ProjectContext {
         try content.write(to: url, atomically: true, encoding: .utf8)
     }
 
+    /// The rules the user wrote for this project, for every chat. Only changes when the files do.
+    static func instructions(in workspace: URL, limit: Int = 6000) -> String {
+        var texts: [String] = []
+        for name in ["AGENTS.md", "CLAUDE.md"] {
+            guard let raw = try? String(contentsOf: workspace.appendingPathComponent(name), encoding: .utf8) else { continue }
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isTemplate = text == "# AGENTS.md\n\nProject instructions shared across chats."
+            if text.isEmpty || isTemplate || text.hasPrefix("{\\rtf") || texts.contains(where: { $0.hasSuffix(text) }) { continue }
+            texts.append("### \(name)\n" + text)
+        }
+        guard !texts.isEmpty else { return "" }
+        var all = texts.joined(separator: "\n\n")
+        if all.count > limit { all = String(all.prefix(limit)) + "\n… (cut: read the file for the rest)" }
+        return "\n\nProject instructions written by the user:\n" + all
+    }
+
     /// Reads the shared project markdown files for prompt injection / handoff.
     static func loadSharedContext(in workspace: URL) -> [String: String] {
         var result: [String: String] = [:]

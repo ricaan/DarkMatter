@@ -98,6 +98,7 @@ final class AgentStore: ObservableObject {
     /// While the current step can still be cut short with a second click.
     @Published var canPauseNow: Bool = false
     @Published var paused: PauseRecord? = nil
+    @Published var fileChanges: FileCheckpoint.Summary? = nil
 
     @Published var sidebarSection: SidebarSection = .chat
     @Published var showInspector: Bool = false
@@ -998,6 +999,8 @@ final class AgentStore: ObservableObject {
         let now = state.pauseRequest == .afterStep && !state.isRunningTool
         if canPauseNow != now { canPauseNow = now }
         if paused != state.paused { paused = state.paused }
+        let changed = state.checkpoint?.summary
+        if fileChanges != changed { fileChanges = changed }
     }
 
     private func mutateSession(_ id: String, _ block: (inout ConversationSessionState) -> Void) {
@@ -1106,6 +1109,7 @@ final class AgentStore: ObservableObject {
             s.modelAlert = nil
             s.isRunning = false
             s.paused = rec.paused
+            s.checkpoint = FileCheckpoint.load(rec.id)
             s.statusText = rec.paused?.title ?? L10n.t("Ready", "Listo")
         }
         if let loaded = coordinator.session(for: rec.id) {
@@ -1131,6 +1135,7 @@ final class AgentStore: ObservableObject {
             newChat(saveCurrent: false)
         }
         try? FileManager.default.removeItem(at: Self.convsDir.appendingPathComponent("\(id).json"))
+        FileCheckpoint.delete(id)
         conversations.removeAll { $0.id == id }
         refreshConversations()
     }
@@ -1161,6 +1166,7 @@ final class AgentStore: ObservableObject {
         isPausing = false
         canPauseNow = false
         paused = nil
+        fileChanges = nil
         isRunning = false
         isGeneratingImage = false
         imageGenProgress = 0.0
@@ -1225,6 +1231,16 @@ final class AgentStore: ObservableObject {
             s.statusText = L10n.t("Ready", "Listo")
         }
         saveCurrentConversation()
+    }
+
+    /// Undoes the agent's latest file changes, or puts them back.
+    func toggleFileChanges() {
+        guard let id = currentConvId, !coordinator.isRunning(id),
+              var checkpoint = coordinator.session(for: id)?.checkpoint else { return }
+        checkpoint.toggle()
+        checkpoint.save(id)
+        mutateSession(id) { s in s.checkpoint = checkpoint }
+        refreshTree()
     }
 
     private func startResumed(_ id: String, record: PauseRecord, request: String, hasNewMessage: Bool) {
@@ -2179,7 +2195,7 @@ final class AgentStore: ObservableObject {
         return """
         You are DarkMatter, a local macOS agentic coding, design & research assistant.
         OS: macOS | Workspace: \(effectiveWorkspace.path) | Mode: \(permissionMode.rawValue) | Tools: \(capText)
-        \(classBlock)\(skillBlock)
+        \(classBlock)\(skillBlock)\(ProjectContext.instructions(in: effectiveWorkspace))
 
         Rules:
         - If something unclear would change the result, ask first and stop: no tool calls until the user answers.
@@ -2585,6 +2601,15 @@ final class AgentStore: ObservableObject {
         // Tools the pause left waiting run first, without asking the model again.
         let changedInPause = resuming.map { TaskPause.changedFiles(since: $0.files, workspace: turnWorkspaceURL) } ?? []
         var waitingCalls = resuming == nil ? [] : TaskPause.unansweredCalls(in: seedHistory)
+        if var checkpoint = coordinator.session(for: turnConvId)?.checkpoint, checkpoint.needsNote {
+            // Right before the user's message, so it stays the last thing the model reads.
+            let at = working.lastIndex { $0["role"] as? String == "user" } ?? working.count
+            working.insert(["role": "user", "content": checkpoint.note], at: at)
+            checkpoint.needsNote = false
+            checkpoint.save(turnConvId)
+            mutateSession(turnConvId) { s in s.checkpoint = checkpoint }
+        }
+        var continuesCheckpoint = resuming != nil
         var pauseNote = resuming == nil ? nil : TaskPause.note(changed: changedInPause, hasNewMessage: hasNewMessage)
 
         // Single UIMessage shared across all steps of this turn in THIS conversation only.
@@ -3317,6 +3342,8 @@ final class AgentStore: ObservableObject {
                 } else {
                     progressHandler = nil
                 }
+                let undoURL = FileCheckpoint.target(tool: call.function.name, args: argsObj, workspace: turnWorkspaceURL)
+                let undoVersion = undoURL.map { url in Result { try FileCheckpoint.Version.read(url) } }
                 let res = await ToolEngine.execute(
                     name: call.function.name,
                     args: argsObj,
@@ -3338,6 +3365,15 @@ final class AgentStore: ObservableObject {
                     }
                 }
                 mutateSession(turnConvId) { s in s.isRunningTool = false }
+                if res.ok, let undoURL, let undoVersion {
+                    let path = ToolEngine.relativePath(workspace: turnWorkspaceURL, url: undoURL)
+                    let old = continuesCheckpoint ? coordinator.session(for: turnConvId)?.checkpoint : nil
+                    var checkpoint = old.flatMap { $0.undone ? nil : $0 } ?? FileCheckpoint(workspace: turnWorkspaceURL.path)
+                    continuesCheckpoint = true
+                    checkpoint.record(path, before: undoVersion, url: undoURL)
+                    checkpoint.save(turnConvId)
+                    mutateSession(turnConvId) { s in s.checkpoint = checkpoint }
+                }
                 unusedPause = nil
                 let durMs = Int(Date().timeIntervalSince(tTool) * 1000)
 
