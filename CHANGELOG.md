@@ -1,5 +1,25 @@
 # Changelog
 
+## [Unreleased]
+
+## [3.6.1] - 2027-01-01
+
+Write to the agent while it works, read without the chat moving, and a new accent color. Not tried yet: the new messages with a real model and in hybrid mode, cloud modes with real keys, VoiceOver, and a real Mac with 32 GB or more.
+
+### Added
+- Settings → General → Orange accent: uses the orange of the icon in the whole app. It changes at once and keeps the draft.
+- Messages can be sent while the agent works. It reads them when the running step ends, before the next one, and adds them to the task. Until then they can be taken back. Cloud answers and pictures have no steps, so the message goes as soon as they end.
+- While you read further up, a button with three moving dots shows that the model is writing below. It changes when the agent needs your permission or has finished, and one click goes to the latest message.
+
+### Changed
+- The accent is light blue instead of violet blue, in buttons, icons, links and the light behind the message box. Text on it is dark.
+
+### Fixed
+- The chat no longer jumps to the bottom with every new word while you read further up.
+- A message sent with Return while the agent worked was lost.
+- The DarkMatter menu showed Settings… twice.
+- In hybrid mode, an answer from the cloud could stop the task of another open chat.
+
 ## [3.6.0] - 2027-01-01
 
 Answers start sooner, photos can be edited on your Mac, and the cloud asks for your permission first. Not tried yet: cloud modes with real keys in this version, VoiceOver, and a real Mac with 32 GB or more.

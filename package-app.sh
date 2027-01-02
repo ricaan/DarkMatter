@@ -4,7 +4,7 @@
 # Sin carpeta actualiza build/ y la copia de /Applications, que es la que abre el Dock. No toca dist/. Origen del motor: SPLASH_RUNTIME o la Splash.app instalada.
 set -euo pipefail
 
-VERSION="3.6.0"
+VERSION="3.6.1"
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 APP="$ROOT/build/DarkMatter.app"
 INSTALLED="/Applications/DarkMatter.app"
