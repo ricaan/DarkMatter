@@ -32,8 +32,8 @@ See every feature with screenshots in the [feature guide (PDF)](https://anderssl
 
 ## Requirements
 
-- A Mac with Apple Silicon (M1 or later)
-- macOS 15 or later
+- A Mac with Apple Silicon (M3 or later)
+- macOS 26.4 or later
 - 16 GB of memory recommended for Qwen4
 - Models are downloaded from inside the app
 
@@ -75,7 +75,7 @@ Apache License 2.0. DarkMatter uses [Splash](https://github.com/incoai/splash) b
 - **Para programar:** comprueba su trabajo con tus comandos, usa skills, recuerda datos entre chats y ejecuta tareas programadas.
 
 - **Próximamente, DarkMatter para iPhone:** sigue tus chats, aprueba acciones con Face ID y pausa o detén tareas de tu Mac, con cifrado de extremo a extremo. Está en desarrollo y todavía no está disponible.
-- **Requisitos:** Mac con Apple Silicon, macOS 15 o posterior y 16 GB de memoria recomendados para Qwen4.
+- **Requisitos:** Mac con Apple Silicon (M3 o posterior), macOS 26.4 o posterior y 16 GB de memoria recomendados para Qwen4.
 - **Instalar:** descarga el ZIP de [Releases](https://github.com/ricaan/DarkMatter/releases/latest), descomprímelo y mueve `DarkMatter.app` a Aplicaciones. La primera vez, macOS la bloquea porque no está notarizada: ve a **Ajustes del Sistema → Privacidad y seguridad** y haz clic en **Abrir de todos modos**.
 - **Privacidad:** en modo local, tus chats y archivos se quedan en tu Mac. La búsqueda web, las conexiones, las descargas y los modos en la nube usan internet. Lee la [auditoría de privacidad (PDF)](https://andersslabs.com/assets/docs/darkmatter-auditoria-de-privacidad-es.pdf) y la [guía de funciones (PDF)](https://andersslabs.com/assets/docs/darkmatter-funciones-es.pdf).
 
