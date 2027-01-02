@@ -81,8 +81,7 @@ struct NewClassSheetView: View {
                         dismiss()
                     }
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(DMTheme.actionBlue)
+                .accentButton()
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
@@ -227,8 +226,7 @@ struct ClassWorkspaceView: View {
                         Label(L10n.chatWithClass, systemImage: "sparkles")
                             .font(DMFont.demi(12))
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DMTheme.actionBlue)
+                    .accentButton()
                     .controlSize(.small)
                 }
                 .padding(.horizontal, 32)
@@ -246,8 +244,7 @@ struct ClassWorkspaceView: View {
                         Button(L10n.createFolder) {
                             submitNewFolder(in: cls.id)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(DMTheme.actionBlue)
+                        .accentButton()
                         .controlSize(.small)
                         .disabled(newFolderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         Button(L10n.cancel) {
@@ -417,8 +414,7 @@ struct ClassWorkspaceView: View {
                     .font(DMFont.medium(14))
                     .foregroundStyle(DMTheme.textSecondary)
                 Button(L10n.newClass) { store.showNewClassSheet = true }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DMTheme.actionBlue)
+                    .accentButton()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(DMTheme.canvas)
@@ -469,7 +465,7 @@ private struct ClassMaterialRow: View {
         switch mat.kind {
         case "pdf": return ("PDF", DMTheme.danger)
         case "pptx": return ("PPT", DMTheme.accentOrange)
-        case "docx": return ("DOC", DMTheme.accentBlue)
+        case "docx": return ("DOC", DMTheme.accent)
         default: return ("TXT", DMTheme.textSecondary)
         }
     }
@@ -556,8 +552,7 @@ private struct ExtractedTextSheet: View {
                 }
                 Spacer()
                 Button(L10n.done) { dismiss() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DMTheme.actionBlue)
+                    .accentButton()
                     .controlSize(.small)
             }
             .padding(16)

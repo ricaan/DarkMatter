@@ -221,7 +221,7 @@ struct NewChatView: View {
         VStack(alignment: .leading, spacing: 8) {
             Image(systemName: card.icon)
                 .font(.system(size: 16, weight: .regular))
-                .foregroundStyle(DMTheme.iconBlue)
+                .foregroundStyle(DMTheme.accent)
                 .frame(height: 20)
                 .hoverMotion(card.motion)
             VStack(alignment: .leading, spacing: 3) {

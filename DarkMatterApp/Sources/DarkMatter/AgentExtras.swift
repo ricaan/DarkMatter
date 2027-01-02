@@ -128,7 +128,7 @@ struct MemorySettingsView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .toggleStyle(.switch).tint(DMTheme.actionBlue)
+            .toggleStyle(.switch).tint(DMTheme.accent)
             editor(L10n.t("About you", "Sobre ti"), limit: AgentMemory.userLimit, text: .init(get: { memory.user }, set: { memory.user = $0 }))
             editor(L10n.t("About \(store.workspaceURL.lastPathComponent)", "Sobre \(store.workspaceURL.lastPathComponent)"), limit: AgentMemory.projectLimit,
                    text: .init(get: { memory.project(store.workspaceURL) }, set: { memory.setProject(store.workspaceURL, $0) }))
@@ -211,7 +211,7 @@ struct ChecksSheet: View {
                 Spacer()
                 Button(L10n.cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(L10n.save) { store.projectChecks.set(text.components(separatedBy: "\n"), for: store.workspaceURL); dismiss() }
-                    .buttonStyle(.borderedProminent).tint(DMTheme.actionBlue)
+                    .accentButton()
                     .keyboardShortcut(.return, modifiers: .command)
             }
         }
@@ -357,7 +357,7 @@ struct ScheduleSettingsView: View {
                     Spacer(minLength: 12)
                     Button(L10n.t("Run now", "Ejecutar")) { if let i = schedule.tasks.firstIndex(where: { $0.id == task.id }) { schedule.run(i, store) } }
                     Button(L10n.t("Edit…", "Editar…")) { editing = task }
-                    Toggle("", isOn: $task.enabled).labelsHidden().toggleStyle(.switch).tint(DMTheme.actionBlue).accessibilityLabel(task.prompt)
+                    Toggle("", isOn: $task.enabled).labelsHidden().toggleStyle(.switch).tint(DMTheme.accent).accessibilityLabel(task.prompt)
                 }
                 .padding(.vertical, 12)
                 line
@@ -440,7 +440,7 @@ private struct ScheduledTaskSheet: View {
                     if let i = schedule.tasks.firstIndex(where: { $0.id == task.id }) { schedule.tasks[i] = task } else { schedule.tasks.append(task) }
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent).tint(DMTheme.actionBlue)
+                .accentButton()
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(task.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -479,7 +479,7 @@ struct FeatureTip: View {
             let tip = tips[seen]
             HStack(spacing: 12) {
                 Text(tip.0).foregroundStyle(DMTheme.textSecondary)
-                Button(tip.1) { tip.2(); seen += 1 }.buttonStyle(.plain).foregroundStyle(DMTheme.accentBlue)
+                Button(tip.1) { tip.2(); seen += 1 }.buttonStyle(.plain).foregroundStyle(DMTheme.accent)
                 Button(L10n.t("Got it", "Entendido")) { seen += 1 }.buttonStyle(.plain).foregroundStyle(DMTheme.textMuted)
             }
             .font(DMFont.regular(12.5))

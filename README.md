@@ -10,6 +10,7 @@
 - **Chat or Work:** ask quick questions in Chat, or give the agent a task in Work, where each task gets its own project. Unfinished projects wait for you in every new chat. Remove a project from the sidebar with a secondary click; its folder stays on your Mac.
 - **Coding agent:** reads, writes and edits files, runs commands with your permission and follows your project's `AGENTS.md` and `CLAUDE.md`.
 - **Pause, continue and undo:** pause a task and pick it up later, even after closing the app, or undo the files the agent changed.
+- **Write while it works:** send another message during a task. The agent reads it before the next step and adds it to what it is doing.
 - **Checks its own work:** choose commands per project, such as your tests. They run when the agent says it is done, and it fixes what fails, up to 3 rounds.
 - **Agent Skills:** works with the open `SKILL.md` format, including the skills you already have for Claude Code. The agent can propose new ones and you decide.
 - **Memory and scheduled tasks:** short facts kept on your Mac that you can edit, and tasks that run daily or weekly while the app is open.

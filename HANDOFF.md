@@ -3,7 +3,25 @@
 App nativa de macOS (SwiftUI, arm64) con un agente que usa modelos locales mediante el motor Splash, y Gemini o Claude como opción.
 
 ## Objetivo actual
-3.6.0 publicada en GitHub y en andersslabs.com el 2027-01-01. La web y los PDF se hacen en `../Webpage` (`pdf/build.py`).
+3.6.1 publicada en GitHub y en andersslabs.com el 2027-01-01. La web y los PDF se hacen en `../Webpage` (`pdf/build.py`).
+
+Siguiente idea del usuario, en otro chat: controlar la app desde un iPhone, con su web como intermediaria.
+
+## 3.6.1: acento azul claro y naranja
+- El azul violeta pasó a azul claro en botones, íconos, enlaces y la luz del cuadro de mensaje. Ajustes > General > «Acento naranja» usa el naranja del ícono; se guarda en `dm_orange_accent` y cambia al instante.
+- Los colores están en `DMTheme.Palette` (`Theme.swift`): `accentFill` para fondos, siempre con texto `onAccent` (oscuro); `accent` para íconos, líneas e interruptores. Los botones principales usan `.accentButton()`.
+- El azul exacto de la muestra (`#EAF3FD`) casi no se ve sobre blanco: queda en la burbuja y los botones usan `#B9DAFB`. El naranja de los botones es el de la muestra (`#F7CEBF`).
+- La ventana y Ajustes se reconstruyen con `.id` (idioma y acento). Una vista nueva debe leer los colores de `DMTheme`, no guardarlos en un `static let`.
+
+## 3.6.1: mensajes durante el trabajo y lectura sin saltos
+- `FollowUps.swift` tiene las piezas nuevas. Un mensaje enviado mientras el agente trabaja espera en `followUps` (por chat) y `readFollowUps()`, dentro de `runAgentLoop`, lo lee antes del siguiente paso. El chat guarda el texto tal cual; la nota para el modelo (`FollowUp.note`) solo va en la petición.
+- La nube directa y las imágenes no tienen pasos: `settleFollowUps` lo envía al terminar. Con Detener, Pausar o un error, el texto vuelve al cuadro (`returnFollowUps`). Los mensajes en espera no se guardan en disco: se pierden si se cierra la app.
+- Con texto escrito, el botón Enviar ocupa el lugar de Pausar; Detener sigue siempre visible.
+- `ChatFollow` decide si el chat baja solo: se apaga cuando el usuario sube y vuelve al llegar al final. `JumpToLatestButton` muestra tres puntos (escribiendo), una mano (pide permiso) o una flecha (terminó).
+- «Settings…» del menú lo pone la escena `Settings`; no añadir otro.
+- `AgentStore` ya no escucha `dm.stopLocalAgent`: detenía el chat que estuviera abierto. `EngineManager` sí, y cierra el motor tras una respuesta de la nube en modo híbrido, aunque otro chat lo esté usando. Sin cambiar: hay que preguntar antes de tocar ese archivo.
+- El chat usa una lista perezosa: su altura es estimada y al corregirse también mueve la vista. `isArriving` evita confundirlo con el usuario subiendo; era la causa de los 2 fallos intermitentes de las pruebas. No añadir un `scrollTo` sin animar al final de la bajada: queda pendiente y devuelve al usuario abajo.
+- Sin probar: con un modelo real y en modo híbrido.
 
 ## Terminado en 3.6.0
 - Arreglos de la auditoría de App Review, CPU y memoria: permiso antes de enviar a la nube, límites y reporte de imágenes, key de Gemini en el Llavero, guardado en segundo plano.
@@ -20,9 +38,9 @@ App nativa de macOS (SwiftUI, arm64) con un agente que usa modelos locales media
 - El modelo instalado se abre con `--offline`; si el motor se cerró solo, el siguiente intento puede usar internet.
 - Privacidad: `PrivateNetwork` borra la caché y las cookies del sistema al abrir, y no guarda nuevas.
 - Ícono nuevo (eclipse), claro y oscuro, y el mismo logo dentro de la app.
-- La copia de `/Applications` es una 3.6.0 anterior, sin los tres puntos de arranque y privacidad. Falta instalar la final.
 
 ## Falta
+- Las capturas de la web y de los PDF tienen el color anterior.
 - Ver el ícono oscuro en el Dock. Hoy sale claro con la Mac en modo oscuro. Siguiente paso: que el usuario elija Oscuro y Automático en Ajustes del Sistema > Apariencia > «Estilo de íconos y widgets», y comprobarlo.
 - Auditoría de eficiencia (`docs/Auditoria-Eficiencia-Apple-DarkMatter.pdf`):
   - 2, guardar solo lo nuevo de cada chat: pide copia de seguridad y migración. 12, `@Observable`: al final.
@@ -49,12 +67,15 @@ App nativa de macOS (SwiftUI, arm64) con un agente que usa modelos locales media
 - Web: `../Webpage` (sin git; español con `node i18n/build-es.mjs --touch`, se publica con Wrangler).
 
 ## Compilar y probar
-- En `DarkMatterApp/`: `swift build` y `swift test`. Última vez: 192 pruebas, 0 fallos, 16 omitidas (11 renders que piden `DM_RENDER_DIR` y 5 que piden un modelo real). `testRealPhotoEdit` (`DM_REAL_PHOTO` y `DM_RENDER_DIR`) pasó: 78 s a 768 px. Con `DM_REAL_MODEL`, `testRealEngineOpensAgainAfterItCloses` cierra Qwen4 a mitad de una tarea: pasó.
+- En `DarkMatterApp/`: `swift build` y `swift test`. Última vez: 198 pruebas, 0 fallos, 16 omitidas (11 renders que piden `DM_RENDER_DIR` y 5 que piden un modelo real). `testRealPhotoEdit` (`DM_REAL_PHOTO` y `DM_RENDER_DIR`) pasó: 78 s a 768 px. Con `DM_REAL_MODEL`, `testRealEngineOpensAgainAfterItCloses` cierra Qwen4 a mitad de una tarea: pasó.
 - `EngineManager` cierra al crearse el motor que nombra `engine.pid`. Por eso ese archivo depende de `AgentStore.stateDir`: antes las pruebas cerraban el motor que el usuario tenía abierto.
 - `./package-app.sh`: con DarkMatter cerrada, actualiza `build/` y `/Applications`. Pide Xcode 26 o posterior y Splash.app instalada.
 - `./package-app.sh <carpeta>`: solo crea el ZIP y su SHA-256.
 
+- Capturas de la app con datos de ejemplo: copiar `docs/prueba-capturas.swift.txt` a `Tests/DarkMatterTests/TmpWebShot.swift`, correr `testEnglish`, `testSpanish` o `testSwitch` con `DM_RENDER_DIR` (carpeta de salida) y `DM_PICS=docs/fotos-ejemplo` (ruta completa; `DM_ORANGE=1` para el naranja) y quitarla al terminar.
+
 ## Problemas conocidos
+- Los interruptores encendidos salen grises en los renders y en ventanas inactivas: macOS quita el color si la ventana no está activa. Con la ventana activa muestran el acento (probado en una ventana simulada, azul y naranja). No hay que cambiar `.tint(DMTheme.accent)`.
 - Si el Dock muestra un ícono viejo, hay que apartar `com.apple.dock.iconcache` (en la carpeta de `getconf DARWIN_USER_CACHE_DIR`) y reiniciarlo.
 - En macOS 15 se espera que el ícono salga siempre claro (sin probar). `assets/DarkMatter.icns` es el anterior y ya no se usa.
 - Abrir una copia de la app no aísla las preferencias: usa las reales, aunque se cambie `HOME`.

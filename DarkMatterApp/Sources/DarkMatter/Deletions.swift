@@ -89,7 +89,7 @@ struct DeletionNotices: ViewModifier {
                         Button(L10n.t("Undo", "Deshacer")) { center.undo(deletion) }
                             .buttonStyle(.plain)
                             .font(DMFont.demi(13))
-                            .foregroundStyle(DMTheme.accentBlue)
+                            .foregroundStyle(DMTheme.accent)
                     }
                     .padding(.horizontal, 16)
                     .frame(height: 40)

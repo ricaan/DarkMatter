@@ -502,7 +502,7 @@ enum ToolEngine {
                         Button("Count: \\(count)") {
                             count += 1
                         }
-                        .buttonStyle(.borderedProminent)
+                        .accentButton()
                     }
                     .padding(32)
                     .frame(minWidth: 380, minHeight: 280)

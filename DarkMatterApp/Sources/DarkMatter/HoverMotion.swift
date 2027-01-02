@@ -104,6 +104,6 @@ struct HoverBorder: View {
 
     var body: some View {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .strokeBorder(hovered ? DMTheme.accentBlue : DMTheme.border.opacity(0.55), lineWidth: 1)
+            .strokeBorder(hovered ? DMTheme.accent : DMTheme.border.opacity(0.55), lineWidth: 1)
     }
 }

@@ -78,7 +78,7 @@ struct UnfinishedRow: View {
                 HStack(spacing: 10) {
                     Image(systemName: item.chat.isPaused ? "pause" : "folder")
                         .font(.system(size: 13))
-                        .foregroundStyle(DMTheme.iconBlue)
+                        .foregroundStyle(DMTheme.accent)
                         .frame(width: 18)
                     Text(item.project).font(DMFont.medium(13)).foregroundStyle(DMTheme.textPrimary).lineLimit(1).layoutPriority(1)
                     Text(item.detail).font(DMFont.regular(12)).foregroundStyle(DMTheme.textSecondary).lineLimit(1)

@@ -140,7 +140,7 @@ struct SkillsSettingsView: View {
                 Toggle("", isOn: .init(get: { !skills.disabled.contains(skill.id) }, set: { skills.setEnabled(skill.id, $0) }))
                     .labelsHidden()
                     .toggleStyle(.switch)
-                    .tint(DMTheme.actionBlue)
+                    .tint(DMTheme.accent)
                     .accessibilityLabel(skill.name)
             }
             .padding(.vertical, 13)

@@ -31,6 +31,7 @@ struct ContentView: View {
     @AppStorage("dm_appearance") private var appearanceRaw: String = AppearancePreference.system.rawValue
     @AppStorage("dm_completed_onboarding") private var completedOnboarding: Bool = false
     @AppStorage(L10n.languageKey) private var languageRaw: String = AppLanguage.system.rawValue
+    @AppStorage(DMTheme.Palette.orangeKey) private var orangeAccent = false
     @State private var showOnboarding: Bool = false
     @State private var draft: String = ""
     @State private var showProfileMenu: Bool = false
@@ -49,7 +50,7 @@ struct ContentView: View {
     var body: some View {
         GeometryReader { geo in main(WindowLayout(width: geo.size.width, sidebarHidden: sidebarHidden)) }
             // Rebuilds every view with the new texts; the draft lives here, outside, so it is kept.
-            .id(languageRaw)
+            .id("\(languageRaw) \(orangeAccent)")
             .environment(\.locale, L10n.locale)
             .overlayPreferenceValue(DownloadsButtonAnchorKey.self) { anchor in
                 if completedOnboarding && !showOnboarding {
@@ -283,6 +284,8 @@ private struct ChatMainView: View {
     @State private var showThinkingPopover = false
     @AppStorage(DMFont.chatScaleKey) private var chatScale = 1.0
     @State private var isChatDropTargeted = false
+    @State private var follow = ChatFollow()
+    @State private var arrival: Task<Void, Never>?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -404,7 +407,7 @@ private struct ChatMainView: View {
                                             .font(.system(size: 11))
                                             .foregroundStyle(DMTheme.textMuted)
                                     } else {
-                                        ProgressView().controlSize(.mini).tint(DMTheme.actionBlue)
+                                        ProgressView().controlSize(.mini).tint(DMTheme.accent)
                                     }
                                     Text(store.statusText)
                                         .font(DMFont.regular(12))
@@ -412,6 +415,11 @@ private struct ChatMainView: View {
                                 }
                                 .frame(maxWidth: 760, alignment: .leading)
                                 .frame(maxWidth: .infinity)
+                            }
+                            ForEach(store.followUps) { item in
+                                FollowUpRow(item: item, hasSteps: store.canPause && !store.isGeneratingImage) { store.returnFollowUps(only: item) }
+                                    .frame(maxWidth: 760)
+                                    .frame(maxWidth: .infinity)
                             }
                             Color.clear.frame(height: 16).id("bottom")
                         }
@@ -422,17 +430,46 @@ private struct ChatMainView: View {
                 }
                 // Settings and the other sections rebuild this view: start at the latest message again.
                 .defaultScrollAnchor(store.messages.isEmpty ? .top : .bottom, for: .initialOffset)
-                .onChange(of: store.currentConvId) { _, _ in
-                    proxy.scrollTo("bottom", anchor: .bottom)
-                }
-                .onChange(of: store.messages.count) { _, _ in
-                    withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("bottom", anchor: .bottom) }
-                }
-                .onChange(of: store.messages.last?.text.count ?? 0) { _, _ in
-                    if store.isRunning {
+                .onScrollGeometryChange(for: ChatFollow.Geometry.self) { g in
+                    ChatFollow.Geometry(top: g.visibleRect.minY, visible: g.visibleRect.height, content: g.contentSize.height)
+                } action: { old, new in
+                    var next = follow
+                    next.moved(from: old, to: new)
+                    if next != follow { follow = next }
+                    // Also what is not text: a permission card, a picture, the list of steps.
+                    if next.isOn, new.distance > 1, store.isRunning && new.content > old.content || next.isArriving && (new.content != old.content || new.top < old.top) {
                         proxy.scrollTo("bottom", anchor: .bottom)
                     }
                 }
+                .onChange(of: store.isRunning) { _, _ in
+                    if follow.isOn { goToLatest(proxy) }
+                }
+                .onChange(of: ChatPlace(chat: store.currentConvId, start: store.messages.first?.id)) { old, new in
+                    // A long task that moves to a new chat keeps its messages: whoever reads above stays there.
+                    guard old.start != new.start || !store.isRunning else { return }
+                    goToLatest(proxy, animated: false)
+                }
+                .onChange(of: store.messages.count) { _, _ in
+                    // What the user has just sent is always shown.
+                    let sent = store.messages.last.map { $0.role == .user && !$0.text.hasPrefix(HandoffController.resumePrefix) } ?? false
+                    if sent || follow.isOn { goToLatest(proxy) }
+                }
+                .onChange(of: store.followUps.count) { old, new in
+                    if new > old || follow.isOn { goToLatest(proxy) }
+                }
+                .onChange(of: store.messages.last?.text.count ?? 0) { _, _ in
+                    if store.isRunning, follow.isOn {
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if !follow.isOn, !store.messages.isEmpty {
+                        JumpToLatestButton(kind: store.pendingApproval != nil ? .approval : store.isRunning ? .writing : .idle) { goToLatest(proxy) }
+                            .padding(.bottom, 10)
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.85, anchor: .bottom)))
+                    }
+                }
+                .animation(.easeOut(duration: 0.16), value: follow.isOn)
             }
 
             // Antigravity-style compact composer bubble WITH model picker & permission pill inside
@@ -455,10 +492,10 @@ private struct ChatMainView: View {
                             Button { store.tutorMode.toggle() } label: {
                                 Text(store.tutorMode ? L10n.t("Tutor on", "Tutor activado") : L10n.t("Tutor", "Tutor"))
                                     .font(DMFont.medium(11))
-                                    .foregroundStyle(store.tutorMode ? .white : DMTheme.textSecondary)
+                                    .foregroundStyle(store.tutorMode ? DMTheme.onAccent : DMTheme.textSecondary)
                                     .padding(.horizontal, 8)
                                     .frame(height: 20)
-                                    .background(store.tutorMode ? DMTheme.actionBlue : DMTheme.overlayTint, in: Capsule())
+                                    .background(store.tutorMode ? DMTheme.accentFill : DMTheme.overlayTint, in: Capsule())
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -489,7 +526,7 @@ private struct ChatMainView: View {
                                         if att.isProcessing {
                                             ProgressView()
                                                 .controlSize(.mini)
-                                                .tint(DMTheme.actionBlue)
+                                                .tint(DMTheme.accent)
                                                 .frame(width: 14, height: 14)
                                         } else if let nsImg = ChatImageCache.thumbnail(att) {
                                             Image(nsImage: nsImg)
@@ -500,7 +537,7 @@ private struct ChatMainView: View {
                                         } else {
                                             Image(systemName: "paperclip")
                                                 .font(.system(size: 10))
-                                                .foregroundStyle(DMTheme.accentBlue)
+                                                .foregroundStyle(DMTheme.accent)
                                         }
                                         Text(att.name)
                                             .font(DMFont.medium(11))
@@ -674,8 +711,13 @@ private struct ChatMainView: View {
                         .fixedSize()
 
                         // Send / Stop circular button
+                        let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.attachedFiles.isEmpty
                         if store.isRunning {
-                            if store.canPause && !store.isGeneratingImage {
+                            if !empty, !store.isPausing {
+                                // In the place of Pause, so the bar keeps its width.
+                                sendButton(enabled: !store.attachedFiles.contains(where: \.isProcessing))
+                                    .help(L10n.t("Send: it is read before the next step", "Enviar: se lee antes del siguiente paso"))
+                            } else if store.canPause && !store.isGeneratingImage {
                                 PauseButton(isPausing: store.isPausing, canPauseNow: store.canPauseNow, action: store.pauseGeneration)
                             }
                             Button(action: { store.stopGeneration() }) {
@@ -688,17 +730,7 @@ private struct ChatMainView: View {
                             .help(L10n.t("Stop: ends the task", "Detener: termina la tarea"))
                             .accessibilityLabel(L10n.t("Stop", "Detener"))
                         } else {
-                            let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.attachedFiles.isEmpty
-                            Button(action: send) {
-                                Image(systemName: "arrow.up")
-                                    .font(.system(size: 15, weight: .bold))
-                                    .hoverMotion(.nudge(x: 0, y: -2.5))
-                                    .foregroundStyle(empty ? DMTheme.textMuted : DMTheme.canvas)
-                                    .modifier(ComposerControl(fill: empty ? DMTheme.selection : DMTheme.textPrimary, circle: true))
-                            }
-                            .buttonStyle(.motion)
-                            .disabled(empty)
-                            .accessibilityLabel(L10n.t("Send message", "Enviar mensaje"))
+                            sendButton(enabled: !empty)
                         }
                     }
                 }
@@ -734,7 +766,7 @@ private struct ChatMainView: View {
                     VStack(spacing: 10) {
                         Image(systemName: "arrow.down.doc.fill")
                             .font(.system(size: 32))
-                            .foregroundStyle(DMTheme.brandGradient)
+                            .foregroundStyle(DMTheme.accent)
                         Text(L10n.t("Drop files or images to attach", "Suelta archivos o imágenes para adjuntar"))
                             .font(DMFont.demi(15))
                             .foregroundStyle(DMTheme.textPrimary)
@@ -746,7 +778,7 @@ private struct ChatMainView: View {
                     .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(DMTheme.brandGradient, style: StrokeStyle(lineWidth: 2, dash: [8, 5]))
+                            .strokeBorder(DMTheme.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 5]))
                     )
                 }
                 .allowsHitTesting(false)
@@ -799,12 +831,41 @@ private struct ChatMainView: View {
         return { store.sendPrompt($0) }
     }
 
-    /// A message that was not sent to the cloud goes back to the box.
+    /// A message that was not sent goes back to the box, above what is already written there.
     private func takeBack(_ text: String?) {
         guard let text else { return }
         store.returnedDraft = nil
-        if draft.isEmpty { draft = text }
+        draft = draft.isEmpty ? text : text + "\n\n" + draft
         composerFocused.wrappedValue = true
+    }
+
+    private func goToLatest(_ proxy: ScrollViewProxy, animated: Bool = true) {
+        follow.isOn = true
+        follow.isArriving = true
+        withAnimation(animated && !reduceMotion ? .easeOut(duration: 0.15) : nil) { proxy.scrollTo("bottom", anchor: .bottom) }
+        arrival?.cancel()
+        arrival = Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { follow.isArriving = false }
+        }
+    }
+
+    private struct ChatPlace: Equatable {
+        var chat: String?
+        var start: String?
+    }
+
+    private func sendButton(enabled: Bool) -> some View {
+        Button(action: send) {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 15, weight: .bold))
+                .hoverMotion(.nudge(x: 0, y: -2.5))
+                .foregroundStyle(enabled ? DMTheme.canvas : DMTheme.textMuted)
+                .modifier(ComposerControl(fill: enabled ? DMTheme.textPrimary : DMTheme.selection, circle: true))
+        }
+        .buttonStyle(.motion)
+        .disabled(!enabled)
+        .accessibilityLabel(L10n.t("Send message", "Enviar mensaje"))
     }
 
     private func send() {
@@ -859,7 +920,7 @@ private struct AddContextPopoverView: View {
                     icon: "externaldrive.badge.icloud",
                     title: L10n.ctxDrive,
                     trailing: store.isDriveLinked() ? L10n.driveLinked : L10n.ctxSetup,
-                    trailingColor: store.isDriveLinked() ? DMTheme.success : DMTheme.accentBlue
+                    trailingColor: store.isDriveLinked() ? DMTheme.success : DMTheme.accent
                 ) {
                     dismiss()
                     store.showDriveSetupSheet = true
@@ -912,7 +973,7 @@ private struct AddContextPopoverView: View {
                 if !store.projects.isEmpty {
                     Rectangle().fill(DMTheme.divider).frame(height: 1).padding(.vertical, 3)
                     ForEach(store.projects) { proj in
-                        popRow(icon: "folder.badge.gearshape", title: proj.name, iconColor: DMTheme.accentBlue) {
+                        popRow(icon: "folder.badge.gearshape", title: proj.name, iconColor: DMTheme.accent) {
                             store.openProject(proj)
                             dismiss()
                         }
@@ -1009,7 +1070,7 @@ private struct AddContextPopoverView: View {
         iconColor: Color = DMTheme.textSecondary,
         showChevron: Bool = false,
         trailing: String? = nil,
-        trailingColor: Color = DMTheme.accentBlue,
+        trailingColor: Color = DMTheme.accent,
         action: @escaping () -> Void
     ) -> some View {
         AddContextRowView(
@@ -1081,14 +1142,13 @@ private struct DriveSetupSheetView: View {
             HStack {
                 Image(systemName: "externaldrive.badge.icloud")
                     .font(.system(size: 18))
-                    .foregroundStyle(DMTheme.accentBlue)
+                    .foregroundStyle(DMTheme.accent)
                 Text(L10n.t("Connect Local Drive", "Conectar Drive local"))
                     .font(DMFont.bold(16))
                     .foregroundStyle(DMTheme.textPrimary)
                 Spacer()
                 Button(L10n.done) { dismiss() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DMTheme.actionBlue)
+                    .accentButton()
                     .controlSize(.small)
             }
 
@@ -1112,7 +1172,7 @@ private struct DriveSetupSheetView: View {
                         let linked = store.recentWorkspaces.contains { $0.resolvingSymlinksInPath().path == item.url.resolvingSymlinksInPath().path }
                         HStack {
                             Image(systemName: "folder.fill")
-                                .foregroundStyle(DMTheme.accentBlue)
+                                .foregroundStyle(DMTheme.accent)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(item.label)
                                     .font(DMFont.demi(13))
@@ -1129,7 +1189,8 @@ private struct DriveSetupSheetView: View {
                                 dismiss()
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(linked ? DMTheme.success : DMTheme.accentBlue)
+                            .tint(linked ? DMTheme.success : DMTheme.accentFill)
+                            .foregroundStyle(linked ? Color.white : DMTheme.onAccent)
                             .controlSize(.small)
                         }
                         .padding(11)
@@ -1350,7 +1411,7 @@ struct PauseButton: View {
                         .font(DMFont.medium(11.5))
                 }
             }
-            .foregroundStyle(isPausing ? DMTheme.accentBlue : DMTheme.textPrimary)
+            .foregroundStyle(isPausing ? DMTheme.accent : DMTheme.textPrimary)
             .modifier(ComposerControl(fill: DMTheme.selection, circle: !isPausing))
         }
         .buttonStyle(.motion)
@@ -1561,7 +1622,7 @@ struct CompactActivityView: View {
                 .padding(.leading, 10)
                 .overlay(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 1)
-                        .fill(DMTheme.actionBlue.opacity(0.45))
+                        .fill(DMTheme.accent.opacity(0.45))
                         .frame(width: 2)
                 }
             }
@@ -1677,8 +1738,7 @@ private struct CompactToolRow: View {
                                 NSWorkspace.shared.open(URL(fileURLWithPath: pdf))
                             }
                             .font(DMFont.demi(11))
-                            .buttonStyle(.borderedProminent)
-                            .tint(DMTheme.actionBlue)
+                            .accentButton()
                             .controlSize(.small)
                             Button(L10n.showInFinder) {
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: pdf)])
@@ -1696,7 +1756,7 @@ private struct CompactToolRow: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(src.title)
                                         .font(DMFont.demi(11.5))
-                                        .foregroundStyle(DMTheme.accentBlue)
+                                        .foregroundStyle(DMTheme.accent)
                                     if !src.snippet.isEmpty {
                                         Text(src.snippet)
                                             .font(DMFont.regular(11))
@@ -1747,7 +1807,7 @@ private struct CompactToolRow: View {
 
     private var statusColor: Color {
         if call.ok == false { return DMTheme.danger }
-        if call.ok == true { return DMTheme.accentBlue }
+        if call.ok == true { return DMTheme.accent }
         return DMTheme.accentOrange
     }
 }
@@ -1863,8 +1923,7 @@ private struct CollapsibleRightPanel: View {
                                         store.saveOpenFile()
                                     }
                                     .font(DMFont.demi(10.5))
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(DMTheme.actionBlue)
+                                    .accentButton()
                                     .controlSize(.small)
                                 }
                                 if store.previewMarkdown {
@@ -1908,7 +1967,7 @@ private struct CollapsibleRightPanel: View {
                                             }
                                             .font(DMFont.regular(10))
                                             .buttonStyle(.plain)
-                                            .foregroundStyle(DMTheme.accentBlue)
+                                            .foregroundStyle(DMTheme.accent)
                                         }
                                         if !ch.diff.isEmpty { DiffView(diff: ch.diff) }
                                     }
@@ -1928,7 +1987,7 @@ private struct CollapsibleRightPanel: View {
                                         HStack {
                                             Text(art.title)
                                                 .font(DMFont.regular(11.5))
-                                                .foregroundStyle(DMTheme.accentBlue)
+                                                .foregroundStyle(DMTheme.accent)
                                                 .lineLimit(1)
                                             Spacer()
                                         }
@@ -2227,6 +2286,7 @@ struct SettingsWorkspaceView: View {
     @ObservedObject var engine: EngineManager
     @AppStorage("dm_appearance") private var appearanceRaw: String = AppearancePreference.system.rawValue
     @AppStorage(L10n.languageKey) private var languageRaw: String = AppLanguage.system.rawValue
+    @AppStorage(DMTheme.Palette.orangeKey) private var orangeAccent = false
     @AppStorage(AutoContinue.key) private var autoContinue: Bool = false
     @AppStorage(EngineManager.saveMemoryKey) private var saveMemory: Bool = false
     @AppStorage(EngineManager.idleReleaseKey) private var idleRelease = EngineManager.idleReleaseDefault
@@ -2418,7 +2478,7 @@ struct SettingsWorkspaceView: View {
                         .background(isSel ? DMTheme.overlayTint : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(isSel ? DMTheme.accentBlue.opacity(0.85) : Color.clear, lineWidth: 1.25)
+                                .strokeBorder(isSel ? DMTheme.accent.opacity(0.85) : Color.clear, lineWidth: 1.25)
                         )
                         .contentShape(Rectangle())
                     }
@@ -2510,7 +2570,7 @@ struct SettingsWorkspaceView: View {
                 Toggle("", isOn: $saveMemory)
                     .labelsHidden()
                     .toggleStyle(.switch)
-                    .tint(DMTheme.actionBlue)
+                    .tint(DMTheme.accent)
                     .accessibilityLabel(L10n.t("Save memory", "Ahorrar memoria"))
                     .disabled(store.coordinator.anyRunning)
                     .onChange(of: saveMemory) { _, _ in
@@ -2718,6 +2778,24 @@ struct SettingsWorkspaceView: View {
             }
 
             settingsRow(
+                title: L10n.t("Orange accent", "Acento naranja"),
+                description: L10n.t("Uses the orange of the icon instead of light blue.", "Usa el naranja del ícono en vez del azul claro.")
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { orangeAccent },
+                    set: { new in
+                        orangeAccent = new
+                        // The new colour rebuilds Settings: come back to this page.
+                        DispatchQueue.main.async { store.requestedSettingsCategory = SettingsCategory.general.rawValue }
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(DMTheme.accent)
+                .accessibilityLabel(L10n.t("Orange accent", "Acento naranja"))
+            }
+
+            settingsRow(
                 title: L10n.t("Language", "Idioma"),
                 description: L10n.t("Changes the whole app at once. The model answers in the language you write in.", "Cambia toda la app al momento. El modelo responde en el idioma en que le escribes.")
             ) {
@@ -2739,7 +2817,7 @@ struct SettingsWorkspaceView: View {
                 description: L10n.t("For students: folders with your documents, and answers that cite the page. Turning it off hides them without deleting anything.",
                                     "Para estudiantes: carpetas con tus documentos y respuestas que citan la página. Al apagarlo se ocultan, sin borrar nada.")
             ) {
-                Toggle("", isOn: $usesClasses).labelsHidden().toggleStyle(.switch).tint(DMTheme.actionBlue)
+                Toggle("", isOn: $usesClasses).labelsHidden().toggleStyle(.switch).tint(DMTheme.accent)
                     .accessibilityLabel(L10n.classesSection)
                     .onChange(of: usesClasses) { _, on in
                         guard !on else { return }
@@ -2757,7 +2835,7 @@ struct SettingsWorkspaceView: View {
                     "Si el modelo se detiene con la tarea a medias, sigue solo, hasta \(AutoContinue.limit) veces por mensaje. Para si no hay avance o si necesita tu respuesta."
                 )
             ) {
-                Toggle("", isOn: $autoContinue).labelsHidden().toggleStyle(.switch).tint(DMTheme.actionBlue)
+                Toggle("", isOn: $autoContinue).labelsHidden().toggleStyle(.switch).tint(DMTheme.accent)
             }
 
             settingsRow(
@@ -2786,28 +2864,28 @@ struct SettingsWorkspaceView: View {
                 title: L10n.webLabel,
                 description: L10n.t("Lets the agent search and open web pages.", "Permite al agente buscar y abrir páginas web.")
             ) {
-                Toggle("", isOn: $store.enableWeb).labelsHidden().toggleStyle(.switch).tint(DMTheme.actionBlue)
+                Toggle("", isOn: $store.enableWeb).labelsHidden().toggleStyle(.switch).tint(DMTheme.accent)
             }
 
             settingsRow(
                 title: L10n.filesLabel,
                 description: L10n.t("Allows reading, writing, editing, and creating PDFs inside the workspace.", "Permite leer, escribir y editar archivos, y crear PDF, en la carpeta de trabajo.")
             ) {
-                Toggle("", isOn: $store.enableFiles).labelsHidden().toggleStyle(.switch).tint(DMTheme.actionBlue)
+                Toggle("", isOn: $store.enableFiles).labelsHidden().toggleStyle(.switch).tint(DMTheme.accent)
             }
 
             settingsRow(
                 title: L10n.shellLabel,
                 description: L10n.t("Allows running local shell commands with confirmation in Ask mode.", "Permite ejecutar comandos locales con confirmación en modo Preguntar.")
             ) {
-                Toggle("", isOn: $store.enableShell).labelsHidden().toggleStyle(.switch).tint(DMTheme.actionBlue)
+                Toggle("", isOn: $store.enableShell).labelsHidden().toggleStyle(.switch).tint(DMTheme.accent)
             }
 
             settingsRow(
                 title: L10n.thinkLabel,
                 description: L10n.t("Enables expandable reasoning traces before responses.", "Activa el bloque desplegable de razonamiento antes de responder.")
             ) {
-                Toggle("", isOn: $store.enableThinking).labelsHidden().toggleStyle(.switch).tint(DMTheme.actionBlue)
+                Toggle("", isOn: $store.enableThinking).labelsHidden().toggleStyle(.switch).tint(DMTheme.accent)
             }
 
             settingsRow(
@@ -2883,7 +2961,7 @@ private struct FileTreeRow: View {
                     Color.clear.frame(width: 10)
                     Image(systemName: "doc.text")
                         .font(.system(size: 10.5))
-                        .foregroundStyle(isActive ? DMTheme.accentBlue : DMTheme.textMuted)
+                        .foregroundStyle(isActive ? DMTheme.accent : DMTheme.textMuted)
                 }
                 Text(node.name)
                     .font(DMFont.regular(11.5))
@@ -2927,7 +3005,7 @@ private struct CapToggle: View {
                 Text(title).font(DMFont.medium(11.5))
                 Spacer()
                 Circle()
-                    .fill(isOn ? DMTheme.accentBlue : DMTheme.borderStrong)
+                    .fill(isOn ? DMTheme.accent : DMTheme.borderStrong)
                     .frame(width: 7, height: 7)
             }
             .padding(.horizontal, 10)
@@ -2990,7 +3068,7 @@ struct MarkdownBlockView: View {
                 case .quote(let content):
                     HStack(spacing: 0) {
                         Rectangle()
-                            .fill(DMTheme.brandGradient)
+                            .fill(DMTheme.accent)
                             .frame(width: 3)
                         inlineText(content, font: DMFont.regular(14 * DMFont.chatScale), color: DMTheme.textSecondary)
                             .lineSpacing(4.5)
@@ -3033,13 +3111,13 @@ struct MarkdownBlockView: View {
                 .font(font)
                 .foregroundStyle(color)
                 .textSelection(.enabled)
-                .tint(DMTheme.actionBlue)
+                .tint(DMTheme.accent)
         }
         return Text(content)
             .font(font)
             .foregroundStyle(color)
             .textSelection(.enabled)
-            .tint(DMTheme.actionBlue)
+            .tint(DMTheme.accent)
     }
 
     enum Block: Equatable {
@@ -3249,7 +3327,7 @@ private struct DiffView: View {
                     let isHdr = line.hasPrefix("@@") || line.hasPrefix("+++") || line.hasPrefix("---")
                     Text(line)
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(isAdd ? DMTheme.success : (isDel ? DMTheme.danger : (isHdr ? DMTheme.accentBlue : DMTheme.textSecondary)))
+                        .foregroundStyle(isAdd ? DMTheme.success : (isDel ? DMTheme.danger : (isHdr ? DMTheme.accent : DMTheme.textSecondary)))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
@@ -3301,7 +3379,7 @@ private struct SplashUpdateBanner: View {
                 if updater.isInstalling {
                     ProgressView(value: updater.progressFraction)
                         .frame(width: 90)
-                        .tint(DMTheme.actionBlue)
+                        .tint(DMTheme.accent)
                 } else {
                     Button(L10n.releaseNotes) { updater.openReleasePage() }
                         .font(DMFont.medium(11))
@@ -3313,8 +3391,7 @@ private struct SplashUpdateBanner: View {
                         }
                     }
                     .font(DMFont.demi(11))
-                    .buttonStyle(.borderedProminent)
-                    .tint(DMTheme.actionBlue)
+                    .accentButton()
                     .controlSize(.small)
                     Button(action: { updater.dismissBanner() }) {
                         Image(systemName: "xmark")
@@ -3376,10 +3453,10 @@ private struct SplashUpdatesSettingsBlock: View {
                         }
                         .buttonStyle(.plain)
                         .font(DMFont.demi(12.5))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(DMTheme.onAccent)
                         .padding(.horizontal, 14)
                         .frame(height: 32)
-                        .background(Color(hex: 0x3D63E0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(DMTheme.accentFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                 }
             }
@@ -3389,7 +3466,7 @@ private struct SplashUpdatesSettingsBlock: View {
 
         if updater.isInstalling {
             ProgressView(value: updater.progressFraction)
-                .tint(Color(hex: 0x3D63E0))
+                .tint(DMTheme.accent)
                 .padding(.horizontal, 0)
                 .padding(.bottom, 12)
         }
@@ -3407,7 +3484,7 @@ private struct SplashUpdatesSettingsBlock: View {
             Toggle("", isOn: $updater.autoCheck)
                 .labelsHidden()
                 .toggleStyle(.switch)
-                .tint(Color(hex: 0x3D63E0))
+                .tint(DMTheme.accent)
                 .accessibilityLabel(L10n.t("Auto-check on launch", "Buscar al abrir"))
         }
         .padding(.horizontal, 0)
@@ -3426,7 +3503,7 @@ private struct SplashUpdatesSettingsBlock: View {
             Toggle("", isOn: $updater.autoInstall)
                 .labelsHidden()
                 .toggleStyle(.switch)
-                .tint(Color(hex: 0x3D63E0))
+                .tint(DMTheme.accent)
                 .accessibilityLabel(L10n.t("Auto-install updates", "Instalar actualizaciones automáticamente"))
         }
         .padding(.horizontal, 0)
@@ -3534,18 +3611,18 @@ private struct LocalOrchestratorSwitch: View {
             option(.local, label: L10n.t("Local computer mode", "Modo local"), help: L10n.t("Local mode (Splash)", "Modo local (Splash)")) {
                 Image(systemName: "display")
                     .font(.system(size: 14.5, weight: .regular))
-                    .foregroundStyle(!isHybrid ? Color.white : DMTheme.textMuted)
+                    .foregroundStyle(!isHybrid ? DMTheme.onAccent : DMTheme.textMuted)
                     .scaleEffect(isHybrid ? 0.9 : 1)
                     .hoverMotion(.grow)
             }
             option(.hybrid, label: L10n.t("DarkMatter orchestrator mode", "Modo híbrido de DarkMatter"), help: L10n.t("Hybrid mode (DarkMatter)", "Modo híbrido (DarkMatter)")) {
                 Image(nsImage: Self.orchestratorIcon)
-                    .renderingMode(isHybrid ? .original : .template)
+                    .renderingMode(.template)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 28, height: 28)
-                    .foregroundStyle(DMTheme.textMuted)
+                    .foregroundStyle(isHybrid ? DMTheme.onAccent : DMTheme.textMuted)
                     .rotationEffect(.degrees(isHybrid ? 360 : 0))
                     .scaleEffect(isHybrid ? 1 : 0.9)
                     .hoverMotion(.tilt)
@@ -3555,7 +3632,7 @@ private struct LocalOrchestratorSwitch: View {
         .background(alignment: .leading) {
             // One circle slides between both options instead of each one painting its own.
             Circle()
-                .fill(DMTheme.actionBlue)
+                .fill(DMTheme.accentFill)
                 .frame(width: 34, height: 34)
                 .offset(x: isHybrid ? 36 : 0)
         }
@@ -3602,7 +3679,7 @@ private struct LocalOrchestratorSwitch: View {
         } label: {
             HStack(spacing: 5) {
                 if engine.managedRunning && !engine.isConnected {
-                    ProgressView().controlSize(.mini).tint(DMTheme.actionBlue)
+                    ProgressView().controlSize(.mini).tint(DMTheme.accent)
                 }
                 Text(isHybrid ? planner.name : localName)
                     .font(DMFont.medium(12))
@@ -3714,7 +3791,7 @@ private struct NewProjectSheetView: View {
                     _ = store.createProject(name: name)
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
+                .accentButton()
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }

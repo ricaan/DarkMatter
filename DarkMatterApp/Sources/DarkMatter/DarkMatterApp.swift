@@ -66,10 +66,7 @@ struct DarkMatterApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1320, height: 820)
         .commands {
-            CommandGroup(replacing: .appSettings) {
-                Button("\(L10n.settings)…") { store.showSettings = true }
-                    .keyboardShortcut(",", modifiers: .command)
-            }
+            // "Settings…" (⌘,) comes from the Settings scene below; adding one here shows it twice.
             CommandGroup(replacing: .newItem) {
                 Button(L10n.newChat) { store.startNew() }
                     .keyboardShortcut("n", modifiers: .command)
@@ -160,10 +157,11 @@ struct SettingsWindow: View {
     @ObservedObject var store: AgentStore
     @AppStorage("dm_appearance") private var appearanceRaw = AppearancePreference.system.rawValue
     @AppStorage(L10n.languageKey) private var languageRaw = AppLanguage.system.rawValue
+    @AppStorage(DMTheme.Palette.orangeKey) private var orangeAccent = false
 
     var body: some View {
         SettingsWorkspaceView(store: store, engine: store.engine)
-            .id(languageRaw)
+            .id("\(languageRaw) \(orangeAccent)")
             .environment(\.locale, L10n.locale)
             .preferredColorScheme((AppearancePreference(rawValue: appearanceRaw) ?? .system).colorScheme)
             .frame(width: 880, height: 640)

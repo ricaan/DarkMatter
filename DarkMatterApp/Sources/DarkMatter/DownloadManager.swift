@@ -347,7 +347,7 @@ struct DownloadsToolbarButton: View {
                         Circle()
                             .trim(from: 0, to: max(0.05, min(1, prog)))
                             .stroke(
-                                DMTheme.accentBlue,
+                                DMTheme.accent,
                                 style: StrokeStyle(lineWidth: 2, lineCap: .round)
                             )
                             .rotationEffect(.degrees(-90))
@@ -355,13 +355,13 @@ struct DownloadsToolbarButton: View {
                     } else {
                         Circle()
                             .trim(from: 0, to: 0.35)
-                            .stroke(DMTheme.accentBlue, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                            .stroke(DMTheme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                             .rotationEffect(.degrees(-90))
                             .frame(width: 19, height: 19)
                     }
                     Image(systemName: "arrow.down")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(DMTheme.accentBlue)
+                        .foregroundStyle(DMTheme.accent)
                 } else {
                     Image(systemName: "arrow.down.circle")
                         .font(.system(size: 13.5))
@@ -377,7 +377,7 @@ struct DownloadsToolbarButton: View {
             .overlay(alignment: .topTrailing) {
                 if downloads.hasUnreadCompletion && !downloads.hasActive {
                     Circle()
-                        .fill(DMTheme.accentBlue)
+                        .fill(DMTheme.accent)
                         .frame(width: 6.5, height: 6.5)
                         .offset(x: -4, y: 4)
                 }
@@ -446,10 +446,10 @@ struct DownloadsDropdownCard: View {
                 if downloads.hasActive {
                     Text("\(downloads.activeItems.count)")
                         .font(DMFont.mono(10, weight: .semibold))
-                        .foregroundStyle(DMTheme.accentBlue)
+                        .foregroundStyle(DMTheme.accent)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
-                        .background(DMTheme.accentBlue.opacity(0.14), in: Capsule())
+                        .background(DMTheme.accent.opacity(0.14), in: Capsule())
                 }
                 Spacer()
                 if downloads.items.contains(where: { $0.state != .running }) {
@@ -558,7 +558,7 @@ struct DownloadsDropdownCard: View {
                 } else if downloads.canRetry(item) {
                     Button(L10n.t("Retry", "Reintentar")) { downloads.retry(item.id) }
                         .font(DMFont.medium(11))
-                        .foregroundStyle(DMTheme.accentBlue)
+                        .foregroundStyle(DMTheme.accent)
                         .buttonStyle(.borderless)
                         .disabled(downloads.isDownloading(item.id))
                 }
@@ -568,11 +568,11 @@ struct DownloadsDropdownCard: View {
                 if let p = item.progress {
                     ProgressView(value: max(0.01, min(1.0, p)))
                         .progressViewStyle(.linear)
-                        .tint(DMTheme.actionBlue)
+                        .tint(DMTheme.accent)
                 } else {
                     ProgressView()
                         .progressViewStyle(.linear)
-                        .tint(DMTheme.actionBlue)
+                        .tint(DMTheme.accent)
                 }
             }
 
@@ -594,7 +594,7 @@ struct DownloadsDropdownCard: View {
     private func statusIcon(_ state: DownloadState) -> some View {
         switch state {
         case .running:
-            ProgressView().controlSize(.mini).tint(DMTheme.actionBlue)
+            ProgressView().controlSize(.mini).tint(DMTheme.accent)
         case .completed:
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 12))

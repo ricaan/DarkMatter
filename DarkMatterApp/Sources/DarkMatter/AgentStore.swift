@@ -122,6 +122,8 @@ final class AgentStore: ObservableObject {
     @Published var canPauseNow: Bool = false
     @Published var paused: PauseRecord? = nil
     @Published var fileChanges: FileCheckpoint.Summary? = nil
+    /// Messages the agent reads before its next step.
+    @Published var followUps: [FollowUp] = []
 
     @Published var sidebarSection: SidebarSection = .chat
     @Published var showInspector: Bool = false
@@ -222,14 +224,7 @@ final class AgentStore: ObservableObject {
                 }
             }
         }
-    
-        NotificationCenter.default.addObserver(
-            forName: NSNotification.Name("dm.stopLocalAgent"),
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.stopGeneration() }
-        }
+        coordinator.onTaskEnd = { [weak self] id in self?.settleFollowUps(id) }
     }
 
     // MARK: - Class Folders (dedicated folder + local PDF/PPTX/DOCX indexing)
@@ -1207,6 +1202,7 @@ final class AgentStore: ObservableObject {
         if paused != state.paused { paused = state.paused }
         let changed = state.checkpoint?.summary
         if fileChanges != changed { fileChanges = changed }
+        if followUps != state.followUps { followUps = state.followUps }
     }
 
     private func mutateSession(_ id: String, _ block: (inout ConversationSessionState) -> Void) {
@@ -1286,6 +1282,7 @@ final class AgentStore: ObservableObject {
         // restore it directly so streamed chunks are preserved seamlessly!
         if let existing = coordinator.session(for: id) {
             applySessionToView(existing)
+            if !existing.isRunning { returnFollowUps(id) }
             refreshTree()
             return
         }
@@ -1394,6 +1391,7 @@ final class AgentStore: ObservableObject {
         canPauseNow = false
         paused = nil
         fileChanges = nil
+        followUps = []
         isRunning = false
         isGeneratingImage = false
         imageGenProgress = 0.0
@@ -1428,6 +1426,46 @@ final class AgentStore: ObservableObject {
         if currentConvId == id, let updated = coordinator.session(for: id) {
             applySessionToView(updated)
         }
+        returnFollowUps(id)
+    }
+
+    // MARK: - Messages sent while it works
+
+    private func addFollowUp(_ text: String, to id: String) {
+        guard !attachedFiles.contains(where: \.isProcessing) else {
+            returnedDraft = text
+            return
+        }
+        let item = FollowUp(text: text, attachments: attachedFiles)
+        attachedFiles = []
+        mutateSession(id) { s in s.followUps.append(item) }
+    }
+
+    /// Puts a message the agent has not read back in the message box; without `item`, all of them.
+    func returnFollowUps(_ id: String? = nil, only item: FollowUp? = nil) {
+        // Another chat's messages wait until it is opened.
+        guard let id = id ?? currentConvId, id == currentConvId, let all = coordinator.session(for: id)?.followUps else { return }
+        let back = item.map { one in all.filter { $0 == one } } ?? all
+        guard !back.isEmpty else { return }
+        mutateSession(id) { s in s.followUps.removeAll { back.contains($0) } }
+        attachedFiles = back.flatMap(\.attachments) + attachedFiles
+        let text = back.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
+        if !text.isEmpty { returnedDraft = text }
+    }
+
+    /// Some answers have no next step (the cloud, a picture): what was sent meanwhile goes as the next message.
+    private func settleFollowUps(_ id: String) {
+        guard currentConvId == id, let session = coordinator.session(for: id), !session.isRunning, !session.followUps.isEmpty else { return }
+        guard session.paused == nil, let last = session.messages.last, last.role == .assistant, last.errorText == nil else {
+            returnFollowUps(id)
+            return
+        }
+        let waiting = session.followUps
+        mutateSession(id) { s in s.followUps = [] }
+        let held = attachedFiles
+        attachedFiles = waiting.flatMap(\.attachments)
+        sendPrompt(waiting.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n"))
+        attachedFiles += held
     }
 
     // MARK: - Pause
@@ -2009,6 +2047,7 @@ final class AgentStore: ObservableObject {
                 )
                 switch route {
                 case .answer(let reply):
+                    // EngineManager listens to it.
                     NotificationCenter.default.post(name: NSNotification.Name("dm.stopLocalAgent"), object: nil)
                     let modelTag = provider.replyLabel
                     self.mutateSession(targetConvId) { s in
@@ -2251,6 +2290,10 @@ final class AgentStore: ObservableObject {
     func sendPrompt(_ rawText: String) {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachedFiles.isEmpty else { return }
+        if !isResumingHandoff, let id = currentConvId, coordinator.isRunning(id) {
+            addFollowUp(text, to: id)
+            return
+        }
         if let (provider, content) = cloudDestination(text), !cloudConsent.isAllowed(provider.name, content) {
             cloudConsent.request(provider.name, content) { [weak self] yes in
                 if yes { self?.sendPrompt(rawText) } else { self?.returnedDraft = rawText }
@@ -2803,15 +2846,22 @@ final class AgentStore: ObservableObject {
             selectedModel = firstLive.id
         }
 
-        let tools = ToolEngine.toolSchemas(
-            enableFiles: enableFiles,
-            enableShell: enableShell,
-            enableWeb: enableWeb,
-            mode: turnMode,
-            hasActiveClass: turnActiveClass != nil,
-            includeImageGen: enableImageGen && (Self.promptRequestsImageGen(rawUserText) || (pictureInChat != nil && DirectImage.mentionsEdit(rawUserText))),
-            hasMemory: AgentMemory.isEnabled
-        ) + mcp.agentSchemas
+        func asksForPicture(_ text: String) -> Bool {
+            enableImageGen && (Self.promptRequestsImageGen(text) || (lastPicture(in: turnConvId, workspace: turnWorkspaceURL) != nil && DirectImage.mentionsEdit(text)))
+        }
+        func toolList(pictures: Bool) -> [[String: Any]] {
+            ToolEngine.toolSchemas(
+                enableFiles: enableFiles,
+                enableShell: enableShell,
+                enableWeb: enableWeb,
+                mode: turnMode,
+                hasActiveClass: turnActiveClass != nil,
+                includeImageGen: pictures,
+                hasMemory: AgentMemory.isEnabled
+            ) + mcp.agentSchemas
+        }
+        var hasPictureTool = asksForPicture(rawUserText)
+        var tools = toolList(pictures: hasPictureTool)
 
         let modelHasVision = engine.liveModels.first(where: { $0.id == selectedModel })?.vision ?? false
         let activeModelSupportsVision = modelHasVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision == true)
@@ -2821,7 +2871,7 @@ final class AgentStore: ObservableObject {
             "content": systemPrompt(mode: turnMode, tutor: initialSession.tutor)
         ]]
         let context = projectContext(workspace: turnWorkspaceURL, activeClass: turnActiveClass, subfolder: turnActiveSubfolder, guide: guide)
-        let toolTokens = ContextBudget.toolSchemaTokens(tools) + ContextBudget.textTokens(context)
+        var toolTokens = ContextBudget.toolSchemaTokens(tools) + ContextBudget.textTokens(context)
         let seedHistory = coordinator.session(for: turnConvId)?.apiHistory ?? []
         for m in seedHistory {
             var dict: [String: Any] = ["role": m.role]
@@ -2943,8 +2993,70 @@ final class AgentStore: ObservableObject {
                 files: TaskPause.fileTimes(in: session?.apiHistory ?? [], workspace: turnWorkspaceURL)
             ))
         }
+        /// The user's messages that joined this task while it ran.
+        var addedRequests: [String] = []
+        var hasFollowUps: Bool { !Task.isCancelled && coordinator.session(for: turnConvId)?.followUps.isEmpty == false }
+        func readFollowUps() {
+            guard let waiting = coordinator.session(for: turnConvId)?.followUps else { return }
+            var shown: [UIMessage] = []
+            var saved: [SavedMessage] = []
+            for item in waiting {
+                let bundle = Self.buildPromptBundle(
+                    text: item.text, attachments: item.attachments, visionEnabled: activeModelSupportsVision,
+                    documentCharacters: MacPower.documentCharacters(window: expectedWindow)
+                )
+                shown.append(UIMessage(role: .user, text: bundle.displayPrompt, imageThumbnails: bundle.imageThumbs, timestamp: Date()))
+                saved.append(SavedMessage(
+                    role: "user", content: bundle.modelPrompt,
+                    image_data_urls: bundle.imageDataURLs.isEmpty ? nil : bundle.imageDataURLs, timestamp: Date()
+                ))
+                let text = skillManager.expanding(bundle.modelPrompt) + FollowUp.note
+                let images = bundle.imageDataURLs.map { ["type": "image_url", "image_url": ["url": $0]] as [String: Any] }
+                working.append(["role": "user", "content": images.isEmpty ? text : [["type": "text", "text": text]] + images])
+                if !item.text.isEmpty { addedRequests.append(item.text) }
+            }
+            mutateSession(turnConvId) { s in
+                s.followUps = []
+                s.apiHistory += saved
+                // The work so far stays above the message, and what comes next goes below it.
+                var label: String?
+                if s.messages.indices.contains(msgIndex) {
+                    let now = s.messages[msgIndex]
+                    label = now.replyModelLabel
+                    if now.text.isEmpty, now.reasoning.isEmpty, now.toolCalls.isEmpty, now.notes.isEmpty {
+                        s.messages.remove(at: msgIndex)
+                    } else {
+                        s.messages[msgIndex].isStreaming = false
+                        s.messages[msgIndex].elapsedSeconds = max(1, Int(Date().timeIntervalSince(turnStart)))
+                        s.messages[msgIndex].endedAt = Date()
+                    }
+                }
+                turnStart = Date()
+                var next = UIMessage(role: .assistant, isStreaming: true, startedAt: turnStart)
+                next.replyModelLabel = label
+                s.messages += shown + [next]
+                msgIndex = s.messages.count - 1
+            }
+            combinedReasoning = ""
+            finalVisibleText = ""
+            // The same a new message gets.
+            effectiveMaxSteps = max(effectiveMaxSteps, step + stepBlock)
+            stepGraceGranted = false
+            finishedWithMaxSteps = false
+            askedForResults = false
+            continuations = 0
+            handoffState.resetForNewTask()
+            if !hasPictureTool, waiting.contains(where: { asksForPicture($0.text) }) {
+                hasPictureTool = true
+                tools = toolList(pictures: true)
+                toolTokens = ContextBudget.toolSchemaTokens(tools) + ContextBudget.textTokens(context)
+            }
+            if let snap = coordinator.session(for: turnConvId) {
+                saveConversationSnapshot(id: turnConvId, title: turnTitle, workspacePath: turnWorkspacePath, messages: snap.apiHistory)
+            }
+        }
         turnStarted = true
-        while step < effectiveMaxSteps {
+        while step < effectiveMaxSteps || hasFollowUps {
             if isPausing {
                 pauseHere(afterStep: step)
                 return
@@ -2953,6 +3065,7 @@ final class AgentStore: ObservableObject {
                 working.append(["role": "user", "content": note])
                 pauseNote = nil
             }
+            if waitingCalls.isEmpty, hasFollowUps { readFollowUps() }
             step += 1
             if Task.isCancelled { break }
             let level = reasoningLevel
@@ -3053,6 +3166,7 @@ final class AgentStore: ObservableObject {
                     let chain = chainByConv[prevId] ?? prevId
                     chainByConv[prevId] = chain
                     let goal = HandoffController.goal(previous: chainGoal[chain], latest: rawUserText)
+                        + addedRequests.map { "\n\nAdded by the user during the work:\n" + $0 }.joined()
                     chainGoal[chain] = goal
                     let steps = previous?.planSteps ?? []
                     let done = steps.filter { $0.status == "done" }.map { "- " + $0.title }.joined(separator: "\n")
@@ -3094,7 +3208,10 @@ final class AgentStore: ObservableObject {
                     if let newId = self.currentConvId {
                         self.chainByConv[newId] = chain
                         self.currentConvTitle = turnTitle
+                        let unread = coordinator.session(for: prevId)?.followUps ?? []
+                        mutateSession(prevId) { s in s.followUps = [] }
                         self.mutateSession(newId) { s in
+                            s.followUps = unread
                             s.title = turnTitle
                             s.messages = (previous?.messages ?? []) + s.messages
                             s.planSteps = steps
@@ -3474,6 +3591,9 @@ final class AgentStore: ObservableObject {
             }
             // Resumed tools: the request for them is already in the history.
             if resumedCalls.isEmpty { working.append(asstDict) }
+
+            // It finished, but the user has added something meanwhile.
+            if sortedCalls.isEmpty, !isPausing, hasFollowUps { continue }
 
             // Terminó de trabajar sin escribir nada: pedir los resultados una sola vez.
             if sortedCalls.isEmpty, !Task.isCancelled, !askedForResults, turnToolCallsCount > 0, step < effectiveMaxSteps,

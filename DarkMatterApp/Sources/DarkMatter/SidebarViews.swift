@@ -93,7 +93,7 @@ struct PerformanceWorkspaceView: View {
                             unit: "tok/s",
                             footnote: avgTokPerSec > 0 ? "\(L10n.avgSpeed): \(String(format: "%.1f", avgTokPerSec))" : activeModelLabel,
                             icon: "speedometer",
-                            accent: DMTheme.accentBlue
+                            accent: DMTheme.accent
                         )
                         PerfMetricCard(
                             title: L10n.lastTTFT,
@@ -201,7 +201,7 @@ struct PerformanceWorkspaceView: View {
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                     Text(String(format: "%.1f t/s", run.tokPerSec))
                                         .font(DMFont.mono(11.5, weight: .semibold))
-                                        .foregroundStyle(DMTheme.accentBlue)
+                                        .foregroundStyle(DMTheme.accent)
                                         .frame(width: 90, alignment: .trailing)
                                     Text("\(run.ttftMs) ms")
                                         .font(DMFont.mono(11.5))
@@ -422,7 +422,7 @@ private struct DocumentHistoryRow: View {
     private var iconInfo: (name: String, color: Color) {
         switch item.kind {
         case "pdf": return ("doc.fill", DMTheme.accentOrange)
-        case "artifact": return ("doc.richtext.fill", DMTheme.accentBlue)
+        case "artifact": return ("doc.richtext.fill", DMTheme.accent)
         default: return ("doc.text.fill", DMTheme.textSecondary)
         }
     }
@@ -490,8 +490,7 @@ private struct DocumentHistoryRow: View {
                         store.openDocumentInApp(item)
                     }
                     .font(DMFont.demi(11.5))
-                    .buttonStyle(.borderedProminent)
-                    .tint(DMTheme.actionBlue)
+                    .accentButton()
                     .controlSize(.small)
 
                     Button(action: { store.revealDocument(item) }) {
@@ -621,8 +620,7 @@ struct WorkspaceBrowserView: View {
                     Label(L10n.newChatHere, systemImage: "plus")
                         .font(DMFont.demi(12))
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(DMTheme.actionBlue)
+                .accentButton()
                 .controlSize(.small)
             }
             .padding(.horizontal, 32)
@@ -827,7 +825,7 @@ private struct WorkspaceEntryRow: View {
         if entry.isDirectory { return ("folder.fill", DMTheme.accentOrange) }
         let ext = entry.url.pathExtension.lowercased()
         if ext == "pdf" { return ("doc.fill", DMTheme.danger) }
-        if ext == "md" { return ("doc.richtext", DMTheme.accentBlue) }
+        if ext == "md" { return ("doc.richtext", DMTheme.accent) }
         return ("doc.text", DMTheme.textSecondary)
     }
 

@@ -42,10 +42,10 @@ struct StudySection: View {
 
     @ViewBuilder private func buttons(_ due: Int) -> some View {
         if data.cards.isEmpty {
-            Button(L10n.t("Make cards", "Crear tarjetas"), action: makeCards).buttonStyle(.borderedProminent).tint(DMTheme.actionBlue).disabled(cls.materials.isEmpty)
+            Button(L10n.t("Make cards", "Crear tarjetas"), action: makeCards).accentButton().disabled(cls.materials.isEmpty)
         } else {
             Button(due == 0 ? L10n.t("Cards (\(data.cards.count))", "Tarjetas (\(data.cards.count))") : L10n.t("Review \(due) cards", "Repasar \(due) tarjetas")) { sheet = .cards }
-                .buttonStyle(.borderedProminent).tint(DMTheme.actionBlue)
+                .accentButton()
             Button(L10n.t("Practice exam", "Examen de práctica")) { sheet = .quiz }.disabled(data.cards.count < 2)
             Button(L10n.t("More cards", "Más tarjetas"), action: makeCards).disabled(cls.materials.isEmpty)
         }
@@ -135,7 +135,7 @@ private struct SourceLine: View {
             }
             .buttonStyle(.plain)
             .font(DMFont.medium(12))
-            .foregroundStyle(DMTheme.accentBlue)
+            .foregroundStyle(DMTheme.accent)
         }
     }
 }
@@ -184,7 +184,7 @@ struct CardReviewSheet: View {
                         }
                     } else {
                         Button(L10n.t("Show answer", "Ver respuesta")) { showsAnswer = true }
-                            .buttonStyle(.borderedProminent).tint(DMTheme.actionBlue)
+                            .accentButton()
                             .keyboardShortcut(.space, modifiers: [])
                     }
                 }
@@ -252,7 +252,7 @@ struct QuizSheet: View {
                 HStack {
                     Spacer()
                     Button(L10n.t("Next", "Siguiente")) { at += 1; chosen = nil }
-                        .buttonStyle(.borderedProminent).tint(DMTheme.actionBlue)
+                        .accentButton()
                         .keyboardShortcut(.defaultAction).disabled(chosen == nil)
                 }
             } else {
@@ -321,7 +321,7 @@ struct StudyPlanSheet: View {
                     let plan = StudyPlanner.make(materials: cls.materials, exam: exam, minutesPerDay: minutes)
                     if let plan { study.update(cls) { $0.plan = plan } }
                 }
-                .buttonStyle(.borderedProminent).tint(DMTheme.actionBlue)
+                .accentButton()
             }
             if let plan = study.data(cls).plan {
                 if plan.neededPerDay > plan.minutesPerDay {
@@ -334,7 +334,7 @@ struct StudyPlanSheet: View {
                         ForEach(plan.days) { day in
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(day.date.formatted(.dateTime.weekday(.wide).day().month(.wide).locale(L10n.locale)))
-                                    .font(DMFont.medium(12.5)).foregroundStyle(Calendar.current.isDateInToday(day.date) ? DMTheme.accentBlue : DMTheme.textSecondary)
+                                    .font(DMFont.medium(12.5)).foregroundStyle(Calendar.current.isDateInToday(day.date) ? DMTheme.accent : DMTheme.textSecondary)
                                 ForEach(day.items) { PlanItemRow(study: study, cls: cls, item: $0) }
                             }
                         }
@@ -379,7 +379,7 @@ private struct EssaySheet: View {
                     dismiss()
                     store.startStudyChat(cls, prompt: StudyPrompts.essay(rubric: rubric), files: [essay] + (rubricFile.map { [$0] } ?? []))
                 }
-                .buttonStyle(.borderedProminent).tint(DMTheme.actionBlue)
+                .accentButton()
                 .keyboardShortcut(.defaultAction)
                 .disabled(essay == nil || (rubricFile == nil && rubric.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }

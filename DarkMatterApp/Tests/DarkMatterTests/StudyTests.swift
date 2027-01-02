@@ -110,10 +110,15 @@ final class StudyTests: XCTestCase {
 
     func testTextColorsReachTheContrastOfTheGuidelines() {
         // Over the grayest light background and the lightest dark one.
-        for text: UInt32 in [0x52525B, 0x62626B, 0x3D63E0, 0xA85A00, 0xC62828, 0x04704F] {
+        for text: UInt32 in [0x52525B, 0x62626B, 0xA85A00, 0xC62828, 0x04704F] {
             XCTAssertGreaterThanOrEqual(DMTheme.contrast(text, 0xF3F3F5), 4.5, String(text, radix: 16))
         }
         XCTAssertGreaterThanOrEqual(DMTheme.contrast(0xFFFFFF, 0xC62828), 4.5)
+        for accent in [DMTheme.Palette.blue, .orange] {
+            XCTAssertGreaterThanOrEqual(DMTheme.contrast(accent.lineLightHex, 0xF3F3F5), 4.5)
+            XCTAssertGreaterThanOrEqual(DMTheme.contrast(accent.lineDarkHex, 0x3A3A3A), 4.5)
+            XCTAssertGreaterThanOrEqual(DMTheme.contrast(accent.inkHex, accent.fillHex), 7)
+        }
         for color: UInt32 in [0xFF8A3D, 0x38BDF8, 0x34D399, 0xA78BFA, 0xF472B6, 0xFBBF24] {
             XCTAssertGreaterThanOrEqual(DMTheme.contrast(DMTheme.readable(color), 0xF3F3F5), 4.5)
         }

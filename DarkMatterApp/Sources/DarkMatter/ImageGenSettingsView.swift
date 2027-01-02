@@ -40,7 +40,7 @@ struct ImageGenSettingsView: View {
                 Toggle(L10n.t("On-Demand Image Generation", "Generación de imágenes bajo demanda"), isOn: $store.enableImageGen)
                     .labelsHidden()
                     .toggleStyle(.switch)
-                    .tint(DMTheme.actionBlue)
+                    .tint(DMTheme.accent)
                     .onChange(of: store.enableImageGen) { _, _ in store.saveConfig() }
             }
 
@@ -86,8 +86,7 @@ struct ImageGenSettingsView: View {
                             Text(L10n.t("DarkMatter downloads mflux, MLX and Python 3.12 from the internet into its own folder. If uv is missing, it is installed with Homebrew.",
                                         "DarkMatter descarga mflux, MLX y Python 3.12 de internet en su propia carpeta. Si falta uv, se instala con Homebrew."))
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(DMTheme.actionBlue)
+                        .accentButton()
                         .controlSize(.small)
                         .disabled(installing)
                     } else {
@@ -178,8 +177,7 @@ struct ImageGenSettingsView: View {
                                     let hfTok = KeychainHelper.load(account: ImageGenerator.keychainHF)
                                     downloads.startModelDownload(model, hfToken: hfTok)
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .tint(DMTheme.actionBlue)
+                                .accentButton()
                                 .controlSize(.small)
                                 .disabled(!mfluxInstalled || downloads.hasActive)
                             }
@@ -191,11 +189,11 @@ struct ImageGenSettingsView: View {
                             if let p = dlItem.progress {
                                 ProgressView(value: max(0.02, min(1.0, p)))
                                     .progressViewStyle(.linear)
-                                    .tint(DMTheme.actionBlue)
+                                    .tint(DMTheme.accent)
                             } else {
                                 ProgressView()
                                     .progressViewStyle(.linear)
-                                    .tint(DMTheme.actionBlue)
+                                    .tint(DMTheme.accent)
                             }
                             HStack {
                                 Text(dlItem.detailLine)
@@ -425,8 +423,7 @@ struct ImageGenSettingsView: View {
                         savedFlags[account] = true
                     }
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(DMTheme.actionBlue)
+                .accentButton()
                 .controlSize(.small)
                 .disabled(draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 

@@ -42,8 +42,8 @@ enum DMTheme {
     // Burbuja de usuario
     static let userBubbleLightHex: UInt32 = 0xEAF3FD
     static let userBubbleDarkHex: UInt32  = 0x3A3A3A
-    static let userBubble       = adaptive(light: userBubbleLightHex, dark: userBubbleDarkHex)
-    static let userBubbleBorder = adaptive(light: 0x3D63E0, lightAlpha: 0.16, dark: 0x3A3A3A, darkAlpha: 0)
+    static var userBubble: Color { palette.bubble }
+    static var userBubbleBorder: Color { palette.bubbleBorder }
 
     static let codeBg       = adaptive(light: 0xF5F5F7, dark: 0x191919)
     static let codeText     = adaptive(light: 0x1D1D22, dark: 0xECECEC)
@@ -63,9 +63,38 @@ enum DMTheme {
     static let textSecondary = adaptive(light: 0x52525B, dark: 0xC4C4C4, strongLight: 0x2C2C32, strongDark: 0xECECEC)
     static let textMuted     = adaptive(light: 0x62626B, dark: 0xA3A3A3, strongLight: 0x3A3A41, strongDark: 0xDADADA) // Terciario
 
-    // Acentos sólidos (sin degradados decorativos ni violeta)
-    static let actionBlue        = Color(hex: 0x3D63E0) // Azul de acción
-    static let iconBlue          = adaptive(light: 0x3D63E0, dark: 0x8CA6FF) // Azul para íconos
+    /// The accent of the whole app: light blue, or the orange of the icon. Solid colours, never violet.
+    struct Palette {
+        static let orangeKey = "dm_orange_accent"
+        /// Under text or an icon in `inkHex`. It is pale, so it never carries meaning alone.
+        let fillHex, inkHex: UInt32
+        /// Icons, links, outlines and switches: the same hue, dark enough to be seen on white.
+        let lineLightHex, lineDarkHex: UInt32
+        let fill, ink, line, bubble, bubbleBorder, glow, glowSecond: Color
+
+        init(fill: UInt32, ink: UInt32, lineLight: UInt32, lineDark: UInt32, bubble: UInt32, glow: UInt32, glowSecond: UInt32) {
+            (fillHex, inkHex, lineLightHex, lineDarkHex) = (fill, ink, lineLight, lineDark)
+            self.fill = Color(hex: fill)
+            self.ink = Color(hex: ink)
+            line = adaptive(light: lineLight, dark: lineDark)
+            self.bubble = adaptive(light: bubble, dark: userBubbleDarkHex)
+            bubbleBorder = adaptive(light: lineLight, lightAlpha: 0.16, dark: 0x3A3A3A, darkAlpha: 0)
+            self.glow = adaptive(light: glow, lightAlpha: 0.38, dark: glow, darkAlpha: 0.44)
+            self.glowSecond = adaptive(light: glowSecond, lightAlpha: 0.42, dark: glowSecond, darkAlpha: 0.34)
+        }
+
+        static let blue = Palette(fill: 0xB9DAFB, ink: 0x132647, lineLight: 0x1B69B6, lineDark: 0x9CCBFA,
+                                  bubble: userBubbleLightHex, glow: 0x5AABF2, glowSecond: 0x9CCBFA)
+        static let orange = Palette(fill: 0xF7CEBF, ink: 0x14171A, lineLight: 0xB5480F, lineDark: 0xFFB199,
+                                    bubble: 0xFDF0EB, glow: 0xF0916F, glowSecond: 0xF7CEBF)
+    }
+
+    /// Read again when the windows are rebuilt, which changing the setting does.
+    static var palette: Palette { UserDefaults.standard.bool(forKey: Palette.orangeKey) ? .orange : .blue }
+    static var accent: Color { palette.line }
+    static var accentFill: Color { palette.fill }
+    static var onAccent: Color { palette.ink }
+
     static let thinkingOrange    = adaptive(light: 0xA85A00, dark: 0xFF9D57) // Reservado para thinking
     static let thinkingOrangeBg  = adaptive(light: 0xFBE9DA, dark: 0x2E1E18) // Fondo círculo cerebrito
     static let thinkingInk       = adaptive(light: 0xFFFFFF, dark: 0x1C0F06) // Texto sobre Auto activo
@@ -73,12 +102,10 @@ enum DMTheme {
     // Alias compatibles para no romper vistas existentes
     static let accentOrange      = thinkingOrange
     static let accentOrangeLight = thinkingOrange
-    static let accentBlue        = iconBlue
-    static let accentBlueDeep    = actionBlue
 
-    /// Under the message box while writing: the action blue and a cooler neighbor.
-    static let glow       = adaptive(light: 0x3D63E0, lightAlpha: 0.34, dark: 0x5B7CF0, darkAlpha: 0.50)
-    static let glowSecond = adaptive(light: 0x6C8BEB, lightAlpha: 0.30, dark: 0x7A8FD8, darkAlpha: 0.38)
+    /// Behind the message box: the accent and a lighter neighbor.
+    static var glow: Color { palette.glow }
+    static var glowSecond: Color { palette.glowSecond }
 
     static let success = adaptive(light: 0x04704F, dark: 0x34D399)
     static let warning = adaptive(light: 0xA85A00, dark: 0xFBBF24)
@@ -107,13 +134,6 @@ enum DMTheme {
         }
         return out
     }
-
-    // Sin degradados decorativos: planos con el azul de acción
-    static let brandGradient = LinearGradient(
-        colors: [actionBlue, actionBlue],
-        startPoint: .top,
-        endPoint: .bottom
-    )
 
     static let diffAddBg = Color(hex: 0x34D399).opacity(0.14)
     static let diffDelBg = Color(hex: 0xF87171).opacity(0.14)
@@ -209,6 +229,13 @@ extension NSColor {
             blue: CGFloat(hex & 0xFF) / 255.0,
             alpha: CGFloat(alpha)
         )
+    }
+}
+
+extension View {
+    /// The main action of a screen: the system button in the accent, with dark text because the accent is light.
+    func accentButton() -> some View {
+        buttonStyle(.borderedProminent).tint(DMTheme.accentFill).foregroundStyle(DMTheme.onAccent)
     }
 }
 

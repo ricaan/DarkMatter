@@ -10,6 +10,8 @@ final class ScriptedEngine: @unchecked Sendable {
         var calls: [(name: String, args: [String: Any])] = []
         /// Sends the text and never finishes.
         var hangs = false
+        /// Seconds before it answers.
+        var delay = 0.0
     }
     private let listener: NWListener
     private let queue = DispatchQueue(label: "scripted-engine")
@@ -75,7 +77,8 @@ final class ScriptedEngine: @unchecked Sendable {
             let args = String(decoding: try! JSONSerialization.data(withJSONObject: call.args), as: UTF8.self)
             out += chunk(["tool_calls": [["index": i, "id": "call-\(_requests.count)-\(i)", "function": ["name": call.name, "arguments": args]]]])
         }
-        send("text/event-stream", out + chunk([:], reply.calls.isEmpty ? "stop" : "tool_calls") + "data: [DONE]\n\n")
+        let whole = out + chunk([:], reply.calls.isEmpty ? "stop" : "tool_calls") + "data: [DONE]\n\n"
+        queue.asyncAfter(deadline: .now() + reply.delay) { send("text/event-stream", whole) }
     }
 }
 

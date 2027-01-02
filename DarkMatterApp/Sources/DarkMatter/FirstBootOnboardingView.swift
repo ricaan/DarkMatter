@@ -131,7 +131,7 @@ struct FirstBootOnboardingView: View {
                 HStack(spacing: 11) {
                     Image(systemName: "graduationcap")
                         .font(.system(size: 15))
-                        .foregroundStyle(DMTheme.accentBlue)
+                        .foregroundStyle(DMTheme.accent)
                         .frame(width: 22)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(L10n.t("Are you studying?", "¿Estudias?"))
@@ -146,7 +146,7 @@ struct FirstBootOnboardingView: View {
                 }
             }
             .toggleStyle(.switch)
-            .tint(DMTheme.actionBlue)
+            .tint(DMTheme.accent)
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
@@ -172,10 +172,10 @@ struct FirstBootOnboardingView: View {
                 Button(action: onFinish) {
                     Text(L10n.t("Start", "Empezar"))
                         .font(DMFont.demi(13))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(DMTheme.onAccent)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 9)
-                        .background(DMTheme.brandGradient, in: Capsule())
+                        .background(DMTheme.accentFill, in: Capsule())
                 }
                 .buttonStyle(.motion)
                 .keyboardShortcut(.defaultAction)
@@ -229,8 +229,7 @@ struct FirstBootOnboardingView: View {
                             NSWorkspace.shared.open(u)
                         }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DMTheme.actionBlue)
+                    .accentButton()
                     .controlSize(.small)
                 }
                 .padding(.horizontal, 14)
@@ -280,10 +279,10 @@ struct FirstBootOnboardingView: View {
                 }) {
                     Text(L10n.t("Start with DarkMatter", "Comenzar con DarkMatter"))
                         .font(DMFont.demi(13))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(DMTheme.onAccent)
                         .padding(.horizontal, 18)
                         .padding(.vertical, 9)
-                        .background(DMTheme.brandGradient, in: Capsule())
+                        .background(DMTheme.accentFill, in: Capsule())
                 }
                 .buttonStyle(.motion)
             }
@@ -306,11 +305,11 @@ struct FirstBootOnboardingView: View {
                             .foregroundStyle(DMTheme.textPrimary)
                         Text("\(entry.minMemoryGB) GB+")
                             .font(DMFont.mono(10, weight: .semibold))
-                            .foregroundStyle(entry.isRecommendedForThisMac ? DMTheme.accentBlue : DMTheme.textMuted)
+                            .foregroundStyle(entry.isRecommendedForThisMac ? DMTheme.accent : DMTheme.textMuted)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
                             .background(
-                                (entry.isRecommendedForThisMac ? DMTheme.accentBlue : DMTheme.textMuted).opacity(0.12),
+                                (entry.isRecommendedForThisMac ? DMTheme.accent : DMTheme.textMuted).opacity(0.12),
                                 in: Capsule()
                             )
                     }
@@ -341,8 +340,7 @@ struct FirstBootOnboardingView: View {
                     Button(L10n.t("Download · \(entry.downloadGB) GB", "Descargar · \(entry.downloadGB) GB")) {
                         downloads.startSplashModelDownload(entry)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DMTheme.actionBlue)
+                    .accentButton()
                     .controlSize(.small)
                     .disabled(!engine.runtimeAvailable || downloads.hasActive)
                 }
@@ -351,7 +349,7 @@ struct FirstBootOnboardingView: View {
             if let dlItem, dlItem.state == .running {
                 ProgressView(value: max(0.01, min(1.0, dlItem.progress ?? 0.02)))
                     .progressViewStyle(.linear)
-                    .tint(DMTheme.actionBlue)
+                    .tint(DMTheme.accent)
                 HStack {
                     Text(dlItem.detailLine)
                         .font(DMFont.mono(10))
@@ -386,13 +384,13 @@ struct FirstBootOnboardingView: View {
 
     private static var features: [Feature] {
         [
-            Feature(icon: "hammer", motion: .tilt, color: DMTheme.accentBlue,
+            Feature(icon: "hammer", motion: .tilt, color: DMTheme.accent,
                     title: L10n.t("Works in your project", "Trabaja en tu proyecto"),
                     body: L10n.t("Reads, writes and runs commands with your permission.", "Lee, escribe y ejecuta comandos con tu permiso.")),
-            Feature(icon: "lock.shield", motion: .grow, color: DMTheme.accentBlue,
+            Feature(icon: "lock.shield", motion: .grow, color: DMTheme.accent,
                     title: L10n.t("Stays on your Mac", "Se queda en tu Mac"),
                     body: L10n.t("In local mode your chats and files never leave it.", "En modo local, tus chats y archivos no salen de aquí.")),
-            Feature(icon: "checklist", motion: .grow, color: DMTheme.accentBlue,
+            Feature(icon: "checklist", motion: .grow, color: DMTheme.accent,
                     title: L10n.t("You see every step", "Ves cada paso"),
                     body: L10n.t("Pause it, stop it or undo its file changes.", "Puedes pausarlo, detenerlo o deshacer sus cambios."))
         ]

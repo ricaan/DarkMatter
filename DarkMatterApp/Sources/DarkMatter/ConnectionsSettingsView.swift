@@ -22,10 +22,10 @@ struct ConnectionsSettingsView: View {
                         Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).hoverMotion(.quarterTurn)
                         Text(L10n.t("Add", "Agregar")).font(DMFont.demi(12.5))
                     }
-                    .foregroundStyle(.white)
+                    .foregroundStyle(DMTheme.onAccent)
                     .padding(.horizontal, 14)
                     .frame(height: 32)
-                    .background(DMTheme.actionBlue, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(DMTheme.accentFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(.motion)
             }
@@ -83,7 +83,7 @@ struct ConnectionsSettingsView: View {
             }
             Button(L10n.t("Tools", "Herramientas")) { toolsOf = server.id }.controlSize(.small)
             Toggle("", isOn: Binding(get: { server.enabled }, set: { on in mcp.update(server.id) { $0.enabled = on } }))
-                .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(DMTheme.actionBlue)
+                .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(DMTheme.accent)
                 .accessibilityLabel(server.name)
             Button(action: { removing = server }) { Image(systemName: "trash") }
                 .buttonStyle(.borderless)
@@ -197,7 +197,7 @@ struct AddConnectionSheet: View {
                 Spacer()
                 Button(L10n.t("Cancel", "Cancelar")) { work?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
                 Button(L10n.t("Test and add", "Probar y agregar"), action: add)
-                    .buttonStyle(.borderedProminent).tint(DMTheme.actionBlue).disabled(work != nil)
+                    .accentButton().disabled(work != nil)
             }
         }
         .textFieldStyle(.roundedBorder)
@@ -322,7 +322,7 @@ struct ConnectionToolsSheet: View {
             }
             .labelsHidden().frame(width: 130).controlSize(.small)
             Toggle("", isOn: Binding(get: { tool.enabled }, set: { value in mcp.updateTool(server.id, tool.name) { $0.enabled = value } }))
-                .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(DMTheme.actionBlue)
+                .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(DMTheme.accent)
                 .accessibilityLabel(tool.title)
         }
         .padding(.vertical, 9)

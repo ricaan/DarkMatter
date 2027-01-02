@@ -41,6 +41,8 @@ struct ConversationSessionState {
     var isRunningTool: Bool = false
     var paused: PauseRecord? = nil
     var checkpoint: FileCheckpoint? = nil
+    /// Sent while the agent works and not read yet.
+    var followUps: [FollowUp] = []
 
     var approvalContinuation: CheckedContinuation<ApprovalDecision, Never>? = nil
     var runTask: Task<Void, Never>? = nil
@@ -136,6 +138,8 @@ final class ChatGenerationCoordinator: ObservableObject {
     /// Which task each chat is on, so a finished one does not clean up after the one that replaced it
     /// (hybrid mode starts the local agent from inside the cloud task).
     private var currentTask: [String: UUID] = [:]
+    /// Called when a chat has really finished, not when the cloud hands its task to the local agent.
+    var onTaskEnd: ((String) -> Void)?
 
     /// Registers a generation task for `id`. Returns `false` if `id` already has a running task
     /// (preventing duplicate concurrent generations for the same conversation).
@@ -160,6 +164,7 @@ final class ChatGenerationCoordinator: ObservableObject {
             guard let self, self.currentTask[id] == token else { return }
             self.currentTask[id] = nil
             self.finishTaskCleanup(id: id)
+            self.onTaskEnd?(id)
         }
         updateSession(id) { state in
             state.runTask = task

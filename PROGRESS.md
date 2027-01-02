@@ -45,3 +45,4 @@
 - [ ] Auditoría de eficiencia: puntos 2, 3, 4 y 6 a 12.
 - [x] Ícono nuevo con versión clara y oscura, y el mismo logo dentro de la app.
 - [x] Versión 3.6.0: editar fotos, permiso antes de la nube, menos batería, icono nuevo, arranque de Qwen4 de 15 a 7 s y auditoría de privacidad.
+- [x] Versión 3.6.1: mensajes mientras el agente trabaja, lectura sin saltos y acento azul claro o naranja.
