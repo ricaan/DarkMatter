@@ -449,7 +449,7 @@ struct DownloadsDropdownCard: View {
                         .foregroundStyle(DMTheme.accent)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
-                        .background(DMTheme.accent.opacity(0.14), in: Capsule())
+                        .well(Capsule(), fill: DMTheme.accent.opacity(0.14), border: nil)
                 }
                 Spacer()
                 if downloads.items.contains(where: { $0.state != .running }) {
@@ -465,9 +465,9 @@ struct DownloadsDropdownCard: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(DMTheme.textSecondary)
                         .frame(width: 24, height: 24)
-                        .background(DMTheme.overlayTint.opacity(0.75), in: Circle())
+                        .key(Circle(), fill: DMTheme.overlayTint.opacity(0.75))
                 }
-                .buttonStyle(.plain)
+                .plainKey()
                 .contentShape(Circle())
                 .keyboardShortcut(.cancelAction)
                 .help(L10n.t("Close", "Cerrar"))
@@ -504,7 +504,7 @@ struct DownloadsDropdownCard: View {
                     Label(L10n.t("Image Models", "Modelos de imagen"), systemImage: "photo.on.rectangle.angled")
                         .font(DMFont.medium(11.5))
                 }
-                .buttonStyle(.bordered)
+                .borderedKey()
                 .controlSize(.small)
 
                 Spacer()
@@ -516,19 +516,35 @@ struct DownloadsDropdownCard: View {
                     Image(systemName: "folder")
                         .font(.system(size: 11))
                 }
-                .buttonStyle(.bordered)
+                .borderedKey()
                 .controlSize(.small)
                 .help(L10n.openInFinder)
             }
         }
         .padding(12)
         .frame(width: DownloadsDropdownOverlay.cardWidth)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(DMTheme.borderStrong, lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
+        .modifier(FloatingCard())
+    }
+
+    private struct FloatingCard: ViewModifier {
+        @ViewBuilder func body(content: Content) -> some View {
+            if Relief.isOn {
+                let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+                content
+                    .background(Relief.floating, in: shape)
+                    .overlay(shape.strokeBorder(DMTheme.borderStrong, lineWidth: 0.5))
+                    .compositingGroup()
+                    .floatingShadow()
+            } else {
+                content
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(DMTheme.borderStrong, lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
+            }
+        }
     }
 
     private func downloadRow(_ item: DownloadTaskItem) -> some View {
@@ -565,7 +581,9 @@ struct DownloadsDropdownCard: View {
             }
 
             if item.state == .running {
-                if let p = item.progress {
+                if let p = item.progress, Relief.isOn {
+                    GrooveProgress(value: p)
+                } else if let p = item.progress {
                     ProgressView(value: max(0.01, min(1.0, p)))
                         .progressViewStyle(.linear)
                         .tint(DMTheme.accent)
@@ -586,8 +604,7 @@ struct DownloadsDropdownCard: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 8)
-        .background(DMTheme.surface.opacity(0.6), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(DMTheme.border.opacity(0.75)))
+        .card(RoundedRectangle(cornerRadius: 9, style: .continuous), fill: DMTheme.surface.opacity(0.6), border: DMTheme.border.opacity(0.75), height: .row)
     }
 
     @ViewBuilder

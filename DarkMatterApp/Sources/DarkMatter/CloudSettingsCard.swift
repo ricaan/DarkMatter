@@ -54,11 +54,7 @@ struct CloudSettingsCard: View {
                 divider
                 permissionRow
             }
-            .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(DMTheme.border.opacity(0.55), lineWidth: 1)
-            )
+            .card(RoundedRectangle(cornerRadius: 12, style: .continuous), border: DMTheme.border.opacity(0.55))
         }
     }
 
@@ -143,11 +139,7 @@ private struct CloudKeyRow: View {
                     .foregroundStyle(DMTheme.textPrimary)
                     .padding(.horizontal, 10)
                     .frame(width: 260, height: 32)
-                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(DMTheme.border.opacity(0.55), lineWidth: 1)
-                    )
+                    .well(RoundedRectangle(cornerRadius: 8, style: .continuous), fill: Color(nsColor: .textBackgroundColor), border: DMTheme.border.opacity(0.55))
                 button(L10n.t("Save", "Guardar"), color: DMTheme.textPrimary) {
                     failed = !save(draft)
                     if !failed { draft = "" }
@@ -175,7 +167,15 @@ private struct CloudKeyRow: View {
         .onAppear { saved = hasKey() }
     }
 
-    private func button(_ title: String, color: Color, action: @escaping () -> Void) -> some View {
+    @ViewBuilder private func button(_ title: String, color: Color, action: @escaping () -> Void) -> some View {
+        if Relief.isOn {
+            Button(title, role: color == DMTheme.danger ? .destructive : nil, action: action).buttonStyle(ReliefButtonStyle()).fixedSize()
+        } else {
+            classicButton(title, color: color, action: action)
+        }
+    }
+
+    private func classicButton(_ title: String, color: Color, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
             .buttonStyle(.plain)
             .font(DMFont.demi(12.5))

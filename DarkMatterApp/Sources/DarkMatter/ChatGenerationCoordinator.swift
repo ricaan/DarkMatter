@@ -3,16 +3,30 @@ import Foundation
 /// Per-conversation runtime state owned by `ChatGenerationCoordinator` so generation
 /// continues uninterrupted regardless of which conversation is currently displayed.
 struct ConversationSessionState {
+    enum TaskKind: Equatable, Sendable {
+        case none
+        case local
+        case cloud
+    }
+
     let id: String
     var title: String
     var workspaceURL: URL
+    /// Original workspace path persisted on disk; preserved even if the window falls back to another folder.
+    var originalWorkspacePath: String = ""
+    /// True when the original workspace folder was missing and the window fell back to its own folder.
+    var usesFallbackWorkspace: Bool = false
     var workspaceBeforeTemp: URL? = nil
     var activeClassId: String? = nil
     var activeClassSubfolder: String = ""
     /// Guides with questions instead of answering.
     var tutor: Bool = false
-    /// Permissions of a scheduled task, instead of the ones chosen in the window.
+    /// Permissions of a scheduled or remote task, instead of the ones chosen in the window.
     var ownMode: PermissionMode? = nil
+    /// Origin of the active/latest turn so remote tasks always respect stricter window permissions (e.g. `.readonly`).
+    var actionOrigin: ChatActionOrigin = .window
+    /// Whether the currently running task is local (Splash agent loop) or cloud.
+    var taskKind: TaskKind = .none
     /// Files changed since the project's checks last passed.
     var needsChecks: Bool = false
 
@@ -43,6 +57,14 @@ struct ConversationSessionState {
     var checkpoint: FileCheckpoint? = nil
     /// Sent while the agent works and not read yet.
     var followUps: [FollowUp] = []
+    /// Follow-ups recovered from disk on reload: never auto-sent or read by the agent;
+    /// returned to the user's composer box only when the chat is opened in the window.
+    var recoveredFollowUps: [SavedFollowUp] = []
+
+    /// Per-session handoff and stall-recovery tracking so concurrent/background chats never reset each other.
+    var handoffState: HandoffState = HandoffState()
+    var stallCount: Int = 0
+    var stallRecoveryState: StallRecoveryState = .generating
 
     var approvalContinuation: CheckedContinuation<ApprovalDecision, Never>? = nil
     var runTask: Task<Void, Never>? = nil
@@ -96,6 +118,14 @@ final class ChatGenerationCoordinator: ObservableObject {
         runningConversationIDs.count
     }
 
+    var allSessionIDs: [String] {
+        Array(sessions.keys)
+    }
+
+    var hasAnyPausedSession: Bool {
+        sessions.values.contains { $0.paused != nil }
+    }
+
     @discardableResult
     func ensureSession(
         id: String,
@@ -112,6 +142,7 @@ final class ChatGenerationCoordinator: ObservableObject {
             id: id,
             title: title,
             workspaceURL: workspaceURL,
+            originalWorkspacePath: workspaceURL.path,
             workspaceBeforeTemp: workspaceBeforeTemp,
             activeClassId: activeClassId,
             activeClassSubfolder: activeClassSubfolder
@@ -125,7 +156,13 @@ final class ChatGenerationCoordinator: ObservableObject {
         mutate(&state)
         sessions[id] = state
         syncPublishedFlags(for: id, state: state)
+        onSessionUpdated?(id)
     }
+
+    /// Called whenever running, queued, or approval-pending sets change.
+    var onStateChanged: (() -> Void)?
+    /// Called when any session (foreground or background) is mutated; nil when remote control is off.
+    var onSessionUpdated: ((String) -> Void)?
 
     func removeSession(_ id: String) {
         cancel(id)
@@ -133,6 +170,7 @@ final class ChatGenerationCoordinator: ObservableObject {
         runningConversationIDs.remove(id)
         queuedConversationIDs.remove(id)
         approvalPendingIDs.remove(id)
+        onStateChanged?()
     }
 
     /// Which task each chat is on, so a finished one does not clean up after the one that replaced it
@@ -143,12 +181,17 @@ final class ChatGenerationCoordinator: ObservableObject {
 
     /// Registers a generation task for `id`. Returns `false` if `id` already has a running task
     /// (preventing duplicate concurrent generations for the same conversation).
-    func beginTask(id: String, operation: @escaping @MainActor () async -> Void) -> Bool {
+    func beginTask(
+        id: String,
+        kind: ConversationSessionState.TaskKind = .none,
+        operation: @escaping @MainActor () async -> Void
+    ) -> Bool {
         if sessions[id]?.isRunning == true {
             return false
         }
         updateSession(id) { state in
             state.isRunning = true
+            state.taskKind = kind
             state.allowAllThisTurn = false
             state.modelAlert = nil
             state.pauseRequest = nil
@@ -230,6 +273,7 @@ final class ChatGenerationCoordinator: ObservableObject {
 
         state.isRunning = false
         state.isQueued = false
+        state.taskKind = .none
         state.isGeneratingImage = false
         state.imageGenProgress = 0.0
         state.imageGenStage = ""
@@ -304,6 +348,7 @@ final class ChatGenerationCoordinator: ObservableObject {
             state.runTask = nil
             state.isRunning = false
             state.isQueued = false
+            state.taskKind = .none
             state.currentTurnStartedAt = nil
             state.pendingApproval = nil
             state.canPause = false
@@ -358,5 +403,6 @@ final class ChatGenerationCoordinator: ObservableObject {
         } else {
             approvalPendingIDs.remove(id)
         }
+        onStateChanged?()
     }
 }

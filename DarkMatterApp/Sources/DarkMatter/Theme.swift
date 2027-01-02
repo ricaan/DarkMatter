@@ -28,16 +28,35 @@ enum DMTheme {
     }
 
     // Tokens centralizados DarkMatter (rediseño)
-    static let canvas        = adaptive(light: 0xFFFFFF, dark: 0x1F1F1F) // Fondo principal
-    static let sidebar       = adaptive(light: 0xF3F3F5, dark: 0x2A2929) // Sidebar
+    /// The classic look. `Relief` holds the same tokens for the optional look with depth.
+    private enum Classic {
+        static let canvas        = adaptive(light: 0xFFFFFF, dark: 0x1F1F1F) // Fondo principal
+        static let sidebar       = adaptive(light: 0xF3F3F5, dark: 0x2A2929) // Sidebar
+        static let surface       = adaptive(light: 0xF7F7F8, dark: 0x292929) // Tarjetas, popover
+        static let elevated      = adaptive(light: 0xECECEF, dark: 0x3A3A3A) // Relleno controles
+        static let hover         = adaptive(light: 0xE5E5EA, dark: 0x434343)
+        static let selection     = adaptive(light: 0xE2E2E6, dark: 0x484848) // Fila o control activo
+        static let rowHover      = adaptive(light: 0x000000, lightAlpha: 0.045, dark: 0x343333)
+        static let codeBg        = adaptive(light: 0xF5F5F7, dark: 0x191919)
+        static let overlayTint   = adaptive(light: 0x000000, lightAlpha: 0.055, dark: 0x3A3A3A, darkAlpha: 1.0)
+        static let sidebarTint   = adaptive(light: 0xF5F5F7, lightAlpha: 0.42, dark: 0x2A2929, darkAlpha: 1.0)
+        static let border        = adaptive(light: 0x000000, lightAlpha: 0.10, dark: 0x3C3C3C, strongLight: 0x6E6E76, strongDark: 0x9A9A9A)
+        static let borderStrong  = adaptive(light: 0x000000, lightAlpha: 0.16, dark: 0x4A4A4A, strongLight: 0x55555C, strongDark: 0xB0B0B0)
+        static let divider       = adaptive(light: 0x000000, lightAlpha: 0.07, dark: 0x383838, strongLight: 0x6E6E76, strongDark: 0x9A9A9A)
+        static let textSecondary = adaptive(light: 0x52525B, dark: 0xC4C4C4, strongLight: 0x2C2C32, strongDark: 0xECECEC)
+        static let textMuted     = adaptive(light: 0x62626B, dark: 0xA3A3A3, strongLight: 0x3A3A41, strongDark: 0xDADADA) // Terciario
+    }
+
+    static var canvas: Color { Relief.isOn ? Relief.canvas : Classic.canvas }
+    static var sidebar: Color { Relief.isOn ? Relief.sidebar : Classic.sidebar }
     static let dock          = adaptive(light: 0xF5F5F7, dark: 0x2A2929)
-    static let surface       = adaptive(light: 0xF7F7F8, dark: 0x292929) // Tarjetas, popover
+    static var surface: Color { Relief.isOn ? Relief.surface : Classic.surface }
     /// Message box: a tint over the canvas, so part of the light under it shows through.
     static let composerGlass = adaptive(light: 0x000000, lightAlpha: 0.03, dark: 0xFFFFFF, darkAlpha: 0.12)
-    static let elevated      = adaptive(light: 0xECECEF, dark: 0x3A3A3A) // Relleno controles
-    static let hover         = adaptive(light: 0xE5E5EA, dark: 0x434343)
-    static let selection     = adaptive(light: 0xE2E2E6, dark: 0x484848) // Fila o control activo
-    static let rowHover      = adaptive(light: 0x000000, lightAlpha: 0.045, dark: 0x343333)
+    static var elevated: Color { Relief.isOn ? Relief.elevated : Classic.elevated }
+    static var hover: Color { Relief.isOn ? Relief.hover : Classic.hover }
+    static var selection: Color { Relief.isOn ? Relief.selection : Classic.selection }
+    static var rowHover: Color { Relief.isOn ? Relief.rowHover : Classic.rowHover }
 
     // Burbuja de usuario
     static let userBubbleLightHex: UInt32 = 0xEAF3FD
@@ -45,23 +64,23 @@ enum DMTheme {
     static var userBubble: Color { palette.bubble }
     static var userBubbleBorder: Color { palette.bubbleBorder }
 
-    static let codeBg       = adaptive(light: 0xF5F5F7, dark: 0x191919)
+    static var codeBg: Color { Relief.isOn ? Relief.code : Classic.codeBg }
     static let codeText     = adaptive(light: 0x1D1D22, dark: 0xECECEC)
-    static let overlayTint  = adaptive(light: 0x000000, lightAlpha: 0.055, dark: 0x3A3A3A, darkAlpha: 1.0)
-    static let sidebarTint  = adaptive(light: 0xF5F5F7, lightAlpha: 0.42, dark: 0x2A2929, darkAlpha: 1.0)
+    static var overlayTint: Color { Relief.isOn ? Relief.overlayTint : Classic.overlayTint }
+    static var sidebarTint: Color { Relief.isOn ? Relief.sidebarTint : Classic.sidebarTint }
     static let glassTint    = adaptive(light: 0xFFFFFF, lightAlpha: 0.82, dark: 0x2C2C2C, darkAlpha: 0.97)
     static let tooltipTint  = adaptive(light: 0x18181B, lightAlpha: 0.90, dark: 0x2C2C2C, darkAlpha: 0.97)
     static let cloverIdle   = adaptive(light: 0x5E5E68, dark: 0xA3A3A3)
 
     static let borderSidebar = adaptive(light: 0x000000, lightAlpha: 0.08, dark: 0x383838)
-    static let border        = adaptive(light: 0x000000, lightAlpha: 0.10, dark: 0x3C3C3C, strongLight: 0x6E6E76, strongDark: 0x9A9A9A)
-    static let borderStrong  = adaptive(light: 0x000000, lightAlpha: 0.16, dark: 0x4A4A4A, strongLight: 0x55555C, strongDark: 0xB0B0B0)
+    static var border: Color { Relief.isOn ? Relief.border : Classic.border }
+    static var borderStrong: Color { Relief.isOn ? Relief.borderStrong : Classic.borderStrong }
     static let borderFocused = adaptive(light: 0x000000, lightAlpha: 0.22, dark: 0x626262, strongLight: 0x2C2C32, strongDark: 0xECECEC)
-    static let divider       = adaptive(light: 0x000000, lightAlpha: 0.07, dark: 0x383838, strongLight: 0x6E6E76, strongDark: 0x9A9A9A)
+    static var divider: Color { Relief.isOn ? Relief.divider : Classic.divider }
 
     static let textPrimary   = adaptive(light: 0x141416, dark: 0xECECEC)
-    static let textSecondary = adaptive(light: 0x52525B, dark: 0xC4C4C4, strongLight: 0x2C2C32, strongDark: 0xECECEC)
-    static let textMuted     = adaptive(light: 0x62626B, dark: 0xA3A3A3, strongLight: 0x3A3A41, strongDark: 0xDADADA) // Terciario
+    static var textSecondary: Color { Relief.isOn ? Relief.textSecondary : Classic.textSecondary }
+    static var textMuted: Color { Relief.isOn ? Relief.textMuted : Classic.textMuted }
 
     /// The accent of the whole app: light blue, or the orange of the icon. Solid colours, never violet.
     struct Palette {
@@ -94,6 +113,8 @@ enum DMTheme {
     static var accent: Color { palette.line }
     static var accentFill: Color { palette.fill }
     static var onAccent: Color { palette.ink }
+    /// Over the main action of a card: dark in the classic look, the accent in relief.
+    static var onMainKey: Color { Relief.isOn ? onAccent : canvas }
 
     static let thinkingOrange    = adaptive(light: 0xA85A00, dark: 0xFF9D57) // Reservado para thinking
     static let thinkingOrangeBg  = adaptive(light: 0xFBE9DA, dark: 0x2E1E18) // Fondo círculo cerebrito
@@ -234,8 +255,12 @@ extension NSColor {
 
 extension View {
     /// The main action of a screen: the system button in the accent, with dark text because the accent is light.
-    func accentButton() -> some View {
-        buttonStyle(.borderedProminent).tint(DMTheme.accentFill).foregroundStyle(DMTheme.onAccent)
+    @ViewBuilder func accentButton() -> some View {
+        if Relief.isOn {
+            buttonStyle(ReliefButtonStyle(kind: .primary))
+        } else {
+            buttonStyle(.borderedProminent).tint(DMTheme.accentFill).foregroundStyle(DMTheme.onAccent)
+        }
     }
 }
 
@@ -274,9 +299,13 @@ struct DarkMatterLogoBadge: View {
     private static let ink = Color(hex: 0x14171A)
 
     var body: some View {
+        if Relief.isOn { ReliefLogo(size: size, dark: scheme == .dark) } else { classic }
+    }
+
+    private var classic: some View {
         let dark = scheme == .dark
         let tile = RoundedRectangle(cornerRadius: size * 0.226, style: .continuous)
-        ZStack {
+        return ZStack {
             tile.fill(dark ? AnyShapeStyle(Self.ink)
                            : AnyShapeStyle(LinearGradient(colors: [.white, Color(hex: 0xEDEDEB)], startPoint: .top, endPoint: .bottom)))
             disc(dark ? .white : Color(hex: 0xFFCDBD), x: 512, y: 512, radius: 288)

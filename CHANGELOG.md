@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [3.7.0] - 2027-01-01
+
+A new optional look, tasks that go on with the window closed, and a first look at remote control from an iPhone, which is coming soon. Not tried yet: cloud modes with real keys in this version, VoiceOver, and a real Mac with 32 GB or more.
+
+### Added
+- Settings → General → Relief design: buttons, cards and the logo in soft relief, in light and dark. It is off by default.
+- Settings → General → Keep DarkMatter open when the window closes: tasks go on and an icon in the menu bar shows their state. It is off by default.
+- Settings → Remote Control, marked Coming soon: what the app for iPhone will do. It cannot be turned on in this version, and it makes no connection.
+
+### Changed
+- The Mac stays awake while the agent works. It can sleep again when the task ends, or after 10 minutes waiting for your permission.
+- Messages waiting for the agent are saved. If DarkMatter closes first, they go back to the message box and nothing is sent by itself.
+
 ## [3.6.1] - 2027-01-01
 
 Write to the agent while it works, read without the chat moving, and a new accent color. Not tried yet: the new messages with a real model and in hybrid mode, cloud modes with real keys, VoiceOver, and a real Mac with 32 GB or more.

@@ -188,4 +188,63 @@ final class FollowUpTests: XCTestCase {
         try await shot("3-mensaje-en-espera")
         store.stopGeneration()
     }
+
+    @MainActor
+    func testPendingFollowUpsSurviveShutdownAllAndReturnWithoutAutoSend() async throws {
+        let ws = try help.folder()
+        let engine1 = try ScriptedEngine([Reply(text: "A medias", hangs: true)])
+        let store1 = help.store(engine1, workspace: ws)
+        store1.sendPrompt("Empieza")
+        try await help.wait("streaming") { store1.messages.last?.text == "A medias" }
+        let id = try XCTUnwrap(store1.currentConvId)
+        store1.sendPrompt("Primero en espera")
+        store1.sendPrompt("Segundo en espera")
+        XCTAssertEqual(store1.followUps.map(\.text), ["Primero en espera", "Segundo en espera"])
+
+        store1.shutdownAll()
+
+        // Reopen in a fresh store: nothing is sent automatically, and the text returns to the user.
+        let engine2 = try ScriptedEngine([Reply(text: "No debe enviarse")])
+        let store2 = help.store(engine2, workspace: ws)
+        store2.loadConversation(id)
+        XCTAssertEqual(engine2.requests.count, 0)
+        XCTAssertEqual(store2.returnedDraft, "Primero en espera\n\nSegundo en espera")
+        XCTAssertEqual(store2.followUps, [])
+
+        // Opening again in a third store must not duplicate or return the draft a second time.
+        let store3 = help.store(engine2, workspace: ws)
+        store3.loadConversation(id)
+        XCTAssertNil(store3.returnedDraft)
+        XCTAssertEqual(engine2.requests.count, 0)
+    }
+
+    @MainActor
+    func testPendingFollowUpsSurviveAbruptCloseWithoutShutdownAll() async throws {
+        let ws = try help.folder()
+        let engine1 = try ScriptedEngine([Reply(text: "A medias", hangs: true)])
+        let store1 = help.store(engine1, workspace: ws)
+        store1.sendPrompt("Empieza")
+        try await help.wait("streaming") { store1.messages.last?.text == "A medias" }
+        let id = try XCTUnwrap(store1.currentConvId)
+        store1.sendPrompt("Sin shutdown limpio")
+
+        // Simulate abrupt exit (no shutdownAll() call): reopen directly from disk.
+        let engine2 = try ScriptedEngine([Reply(text: "No debe enviarse")])
+        let store2 = help.store(engine2, workspace: ws)
+        store2.loadConversation(id)
+        XCTAssertEqual(engine2.requests.count, 0)
+        XCTAssertEqual(store2.returnedDraft, "Sin shutdown limpio")
+        store1.stopGeneration()
+    }
+
+    func testOlderConversationRecordWithoutPendingFollowUpsDecodesCleanly() throws {
+        let json = """
+        {"id":"old-1","title":"Viejo","updatedAt":"2026-12-30T10:00:00Z","workspacePath":"/tmp","messages":[{"role":"user","content":"hola"}]}
+        """
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let rec = try decoder.decode(ConversationRecord.self, from: Data(json.utf8))
+        XCTAssertEqual(rec.id, "old-1")
+        XCTAssertNil(rec.pendingFollowUps)
+    }
 }

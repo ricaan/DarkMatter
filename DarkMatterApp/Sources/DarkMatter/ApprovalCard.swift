@@ -120,8 +120,7 @@ struct ApprovalCard<Content: View>: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 13)
-        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
+        .card(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var buttons: some View {
@@ -139,8 +138,7 @@ struct ApprovalCard<Content: View>: View {
                     .foregroundStyle(DMTheme.textPrimary)
                     .padding(.horizontal, 15)
                     .padding(.vertical, 7)
-                    .background(DMTheme.elevated, in: Capsule())
-                    .overlay(Capsule().strokeBorder(DMTheme.border))
+                    .key(Capsule(), fill: DMTheme.elevated, border: DMTheme.border)
             }
             .buttonStyle(.motion)
             .keyboardShortcut(.cancelAction)
@@ -148,10 +146,10 @@ struct ApprovalCard<Content: View>: View {
             Button { resolve(.allowOnce) } label: {
                 Text(L10n.allowOnce)
                     .font(DMFont.demi(12.5))
-                    .foregroundStyle(DMTheme.canvas)
+                    .foregroundStyle(DMTheme.onMainKey)
                     .padding(.horizontal, 15)
                     .padding(.vertical, 7)
-                    .background(DMTheme.textPrimary, in: Capsule())
+                    .key(Capsule(), kind: .primary, fill: DMTheme.textPrimary)
             }
             .buttonStyle(.motion)
             .keyboardShortcut(canUndo ? .defaultAction : nil)
@@ -178,8 +176,7 @@ struct ApprovalCode: View {
                 .padding(9)
         }
         .frame(height: height)
-        .background(DMTheme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DMTheme.divider))
+        .well(RoundedRectangle(cornerRadius: 8, style: .continuous), fill: DMTheme.canvas, border: DMTheme.divider, tint: DMTheme.codeBg)
     }
 }
 

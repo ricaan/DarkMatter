@@ -59,12 +59,14 @@ struct StartKindSwitch: View {
             }
         }
         .background(alignment: .leading) {
-            Capsule().fill(DMTheme.selection).frame(width: width, height: height).offset(x: store.startKind == .work ? width : 0)
+            Group {
+                if Relief.isOn { RaisedSurface(shape: Capsule(), height: .row) } else { Capsule().fill(DMTheme.selection) }
+            }
+            .frame(width: width, height: height).offset(x: store.startKind == .work ? width : 0)
         }
         .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.8), value: store.startKind)
         .padding(3)
-        .background(DMTheme.surface, in: Capsule())
-        .overlay(Capsule().strokeBorder(DMTheme.border, lineWidth: 1))
+        .well(Capsule())
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L10n.t("Type of chat", "Tipo de chat"))
     }
@@ -224,6 +226,7 @@ struct NewChatView: View {
                 .foregroundStyle(DMTheme.accent)
                 .frame(height: 20)
                 .hoverMotion(card.motion)
+                .modifier(IconWell())
             VStack(alignment: .leading, spacing: 3) {
                 Text(card.title).font(DMFont.demi(13.5)).foregroundStyle(DMTheme.textPrimary).lineLimit(1)
                 Text(card.subtitle).font(DMFont.regular(12)).foregroundStyle(DMTheme.textSecondary).lineLimit(1)
@@ -231,7 +234,7 @@ struct NewChatView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .card(RoundedRectangle(cornerRadius: 12, style: .continuous), border: nil)
         .overlay(HoverBorder())
     }
 }

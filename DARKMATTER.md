@@ -14,7 +14,7 @@ DarkMatter explicitly points at the exact same storage directories used by `/App
 ## Quick start
 
 ```bash
-cd /Users/ricanderss/.gemini/antigravity/scratch/darkmatter
+cd darkmatter
 
 # List models already shared with Splash.app
 ./darkmatter models

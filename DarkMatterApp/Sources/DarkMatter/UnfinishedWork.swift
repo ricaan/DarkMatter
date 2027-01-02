@@ -99,7 +99,6 @@ struct UnfinishedRow: View {
         }
         .padding(.leading, 14)
         .padding(.trailing, 8)
-        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DMTheme.border, lineWidth: 1))
+        .card(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }

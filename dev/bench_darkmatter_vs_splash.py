@@ -11,6 +11,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -163,7 +164,7 @@ def main() -> None:
     elif mode == "darkmatter_auto_disk":
         extra = ["--language-only", "--max-concurrent-requests", "1", "--state-format", "bf16", "--max-context", "48K"]
 
-    log_path = Path(f"/Users/ricanderss/.gemini/antigravity/brain/dd92131e-9bb4-4afc-9a90-c81bac9dcc59/scratch/bench-{mode}.log")
+    log_path = Path(tempfile.gettempdir()) / f"bench-{mode}.log"
     print(f"=== Starting [{mode}] with args: {extra} ===")
     proc = start_server(extra, log_path)
     try:
@@ -192,7 +193,7 @@ def main() -> None:
             "median_ttft_ms": sorted(x["ttft_ms"] for x in results)[len(results) // 2],
             "server_pid": proc.pid,
         }
-        out_file = Path(f"/Users/ricanderss/.gemini/antigravity/brain/dd92131e-9bb4-4afc-9a90-c81bac9dcc59/scratch/bench-{mode}.json")
+        out_file = Path(tempfile.gettempdir()) / f"bench-{mode}.json"
         out_file.write_text(json.dumps(summary, indent=2))
         print(f"Saved {out_file}")
     finally:

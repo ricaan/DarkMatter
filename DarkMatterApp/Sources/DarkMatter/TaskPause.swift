@@ -14,6 +14,8 @@ struct PauseRecord: Codable, Equatable {
     var hybridGuide: String?
     /// Modification time of each file the model read or wrote; `missing` if there was none.
     var files: [String: Double]
+    /// Session-specific permission mode when paused (optional for backward compatibility with older chat files).
+    var ownMode: PermissionMode? = nil
 
     static let missing: Double = -1
 

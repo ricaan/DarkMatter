@@ -21,7 +21,12 @@
 - **Create and edit pictures on your Mac (beta):** describe a picture, or attach a photo and write what to change. Edits run locally with FLUX.2 klein and keep the original.
 - **Vision, web search with sources and PDF creation.**
 - **Study tools:** ask about your PDFs, slides and Word documents, and make flashcards with spaced repetition, practice exams, a study plan and essay feedback. Each card keeps the sentence and page it comes from.
-- English and Spanish, light and dark mode.
+- **Keeps working with the window closed (optional):** an icon in the menu bar shows the state of the task.
+- English and Spanish, light and dark mode, and an optional design in relief.
+
+### Coming soon: DarkMatter for iPhone
+
+Follow and control the agent on your Mac from your iPhone: read and write in your chats, approve actions with Face ID, pause or stop a task and see the files that changed. The work stays on your Mac and the connection is end-to-end encrypted. It is in development and not available yet.
 
 See every feature with screenshots in the [feature guide (PDF)](https://andersslabs.com/assets/docs/darkmatter-features-en.pdf).
 
@@ -69,6 +74,7 @@ Apache License 2.0. DarkMatter uses [Splash](https://github.com/incoai/splash) b
 - **Imágenes (beta):** crea imágenes o edita tus fotos con palabras, en tu Mac.
 - **Para programar:** comprueba su trabajo con tus comandos, usa skills, recuerda datos entre chats y ejecuta tareas programadas.
 
+- **Próximamente, DarkMatter para iPhone:** sigue tus chats, aprueba acciones con Face ID y pausa o detén tareas de tu Mac, con cifrado de extremo a extremo. Está en desarrollo y todavía no está disponible.
 - **Requisitos:** Mac con Apple Silicon, macOS 15 o posterior y 16 GB de memoria recomendados para Qwen4.
 - **Instalar:** descarga el ZIP de [Releases](https://github.com/ricaan/DarkMatter/releases/latest), descomprímelo y mueve `DarkMatter.app` a Aplicaciones. La primera vez, macOS la bloquea porque no está notarizada: ve a **Ajustes del Sistema → Privacidad y seguridad** y haz clic en **Abrir de todos modos**.
 - **Privacidad:** en modo local, tus chats y archivos se quedan en tu Mac. La búsqueda web, las conexiones, las descargas y los modos en la nube usan internet. Lee la [auditoría de privacidad (PDF)](https://andersslabs.com/assets/docs/darkmatter-auditoria-de-privacidad-es.pdf) y la [guía de funciones (PDF)](https://andersslabs.com/assets/docs/darkmatter-funciones-es.pdf).

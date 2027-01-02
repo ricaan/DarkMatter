@@ -41,7 +41,7 @@ struct PerformanceWorkspaceView: View {
                     Label(L10n.refreshModels, systemImage: "arrow.clockwise")
                         .font(DMFont.medium(12))
                 }
-                .buttonStyle(.bordered)
+                .borderedKey()
                 .controlSize(.small)
 
                 if !store.performanceRuns.isEmpty {
@@ -49,7 +49,7 @@ struct PerformanceWorkspaceView: View {
                         store.clearPerformanceRuns()
                     }
                     .font(DMFont.medium(12))
-                    .buttonStyle(.bordered)
+                    .borderedKey()
                     .controlSize(.small)
                 }
             }
@@ -76,8 +76,10 @@ struct PerformanceWorkspaceView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .background(DMTheme.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DMTheme.warning.opacity(0.32)))
+                        .look { $0.modifier(NoticeSurface(tint: DMTheme.warning)) } classic: {
+                            $0.background(DMTheme.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DMTheme.warning.opacity(0.32)))
+                        }
                     }
 
                     // KPI Overview Cards (clean Tessera-inspired rounded cards)
@@ -93,7 +95,8 @@ struct PerformanceWorkspaceView: View {
                             unit: "tok/s",
                             footnote: avgTokPerSec > 0 ? "\(L10n.avgSpeed): \(String(format: "%.1f", avgTokPerSec))" : activeModelLabel,
                             icon: "speedometer",
-                            accent: DMTheme.accent
+                            accent: DMTheme.accent,
+                            speed: (store.lastTokPerSec, store.performanceRuns.map(\.tokPerSec).max() ?? 0)
                         )
                         PerfMetricCard(
                             title: L10n.lastTTFT,
@@ -124,9 +127,11 @@ struct PerformanceWorkspaceView: View {
                     // Active Engine Status Strip
                     HStack(spacing: 16) {
                         HStack(spacing: 8) {
-                            Circle()
-                                .fill(engine.isConnected ? DMTheme.success : DMTheme.danger)
-                                .frame(width: 7, height: 7)
+                            if Relief.isOn { Lamp(color: engine.isConnected ? Lamp.on : nil) } else {
+                                Circle()
+                                    .fill(engine.isConnected ? DMTheme.success : DMTheme.danger)
+                                    .frame(width: 7, height: 7)
+                            }
                             Text(engine.isConnected ? activeModelLabel : L10n.offline)
                                 .font(DMFont.demi(12.5))
                                 .foregroundStyle(DMTheme.textPrimary)
@@ -139,13 +144,12 @@ struct PerformanceWorkspaceView: View {
                             store.showSettings = true
                         }
                         .font(DMFont.medium(11.5))
-                        .buttonStyle(.bordered)
+                        .borderedKey()
                         .controlSize(.small)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
-                    .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
+                    .card(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                     // Recent Inference Runs Table
                     VStack(alignment: .leading, spacing: 0) {
@@ -226,8 +230,7 @@ struct PerformanceWorkspaceView: View {
                             }
                         }
                     }
-                    .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
+                    .card(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .padding(.horizontal, 32)
                 .padding(.vertical, 24)
@@ -247,6 +250,8 @@ private struct PerfMetricCard: View {
     let footnote: String
     let icon: String
     let accent: Color
+    /// The last and the fastest answer, for the dial of the relief look.
+    var speed: (last: Double, fastest: Double)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -255,21 +260,24 @@ private struct PerfMetricCard: View {
                     .font(DMFont.medium(11.5))
                     .foregroundStyle(DMTheme.textSecondary)
                 Spacer()
-                Image(systemName: icon)
-                    .font(.system(size: 13))
-                    .foregroundStyle(accent)
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(value)
-                    .font(DMFont.bold(24))
-                    .foregroundStyle(DMTheme.textPrimary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                if !unit.isEmpty {
-                    Text(unit)
-                        .font(DMFont.medium(11.5))
-                        .foregroundStyle(DMTheme.textMuted)
+                if speed == nil || !Relief.isOn {
+                    Image(systemName: icon)
+                        .font(.system(size: 13))
+                        .foregroundStyle(accent)
                 }
+            }
+            if let speed, Relief.isOn {
+                // The dial leaves when the card is too narrow for it and the figure.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        figure
+                        Spacer(minLength: 0)
+                        SpeedGauge(value: speed.last, fastest: speed.fastest).frame(height: 28, alignment: .bottom)
+                    }
+                    figure
+                }
+            } else {
+                figure
             }
             Text(footnote)
                 .font(DMFont.regular(11))
@@ -278,8 +286,22 @@ private struct PerfMetricCard: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
+        .card(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var figure: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(value)
+                .font(DMFont.bold(24))
+                .foregroundStyle(DMTheme.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            if !unit.isEmpty {
+                Text(unit)
+                    .font(DMFont.medium(11.5))
+                    .foregroundStyle(DMTheme.textMuted)
+            }
+        }
     }
 }
 
@@ -318,7 +340,7 @@ struct DocumentsWorkspaceView: View {
                     Label(L10n.scanWorkspace, systemImage: "arrow.clockwise")
                         .font(DMFont.medium(12))
                 }
-                .buttonStyle(.bordered)
+                .borderedKey()
                 .controlSize(.small)
 
                 if !store.documentHistory.isEmpty {
@@ -326,7 +348,7 @@ struct DocumentsWorkspaceView: View {
                         store.clearDocumentHistory()
                     }
                     .font(DMFont.medium(12))
-                    .buttonStyle(.bordered)
+                    .borderedKey()
                     .controlSize(.small)
                 }
             }
@@ -348,8 +370,7 @@ struct DocumentsWorkspaceView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6.5)
                 .frame(maxWidth: 320)
-                .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DMTheme.border))
+                .well(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                 HStack(spacing: 4) {
                     filterChip("all", L10n.filterAll)
@@ -404,8 +425,8 @@ struct DocumentsWorkspaceView: View {
         .foregroundStyle(active ? DMTheme.textPrimary : DMTheme.textSecondary)
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(active ? DMTheme.elevated : Color.clear, in: Capsule())
-        .overlay(Capsule().strokeBorder(active ? DMTheme.borderStrong : Color.clear))
+        .chosen(Capsule(), active, fill: active ? DMTheme.elevated : Color.clear)
+        .overlay(Capsule().strokeBorder(active && !Relief.isOn ? DMTheme.borderStrong : Color.clear))
         .buttonStyle(.plain)
     }
 }
@@ -497,7 +518,7 @@ private struct DocumentHistoryRow: View {
                         Image(systemName: "folder")
                             .font(.system(size: 11.5))
                     }
-                    .buttonStyle(.bordered)
+                    .borderedKey()
                     .controlSize(.small)
                     .help(L10n.revealInFinder)
 
@@ -506,7 +527,7 @@ private struct DocumentHistoryRow: View {
                             store.openDocumentInEditor(item)
                         }
                         .font(DMFont.medium(11.5))
-                        .buttonStyle(.bordered)
+                        .borderedKey()
                         .controlSize(.small)
                     }
                 }
@@ -523,8 +544,7 @@ private struct DocumentHistoryRow: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
-        .background(hovering ? DMTheme.elevated.opacity(0.65) : DMTheme.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(DMTheme.border))
+        .card(RoundedRectangle(cornerRadius: 11, style: .continuous), fill: hovering ? DMTheme.elevated.opacity(0.65) : DMTheme.surface)
         .onHover { hovering = $0 }
     }
 }
@@ -603,14 +623,14 @@ struct WorkspaceBrowserView: View {
                     Label(L10n.openInFinder, systemImage: "folder")
                         .font(DMFont.medium(12))
                 }
-                .buttonStyle(.bordered)
+                .borderedKey()
                 .controlSize(.small)
 
                 Button(action: { reloadEntries() }) {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 11.5))
                 }
-                .buttonStyle(.bordered)
+                .borderedKey()
                 .controlSize(.small)
 
                 Button(action: {
@@ -640,7 +660,7 @@ struct WorkspaceBrowserView: View {
                                 .font(DMFont.medium(12))
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .borderedKey()
                     .controlSize(.small)
                 }
 
@@ -656,8 +676,7 @@ struct WorkspaceBrowserView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6.5)
                 .frame(maxWidth: 320)
-                .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DMTheme.border))
+                .well(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                 Spacer()
 
@@ -712,8 +731,7 @@ struct WorkspaceBrowserView: View {
                             }
                         }
                     }
-                    .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
+                    .card(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                     // Chats associated with this workspace
                     if !workspaceChats.isEmpty {
@@ -752,8 +770,7 @@ struct WorkspaceBrowserView: View {
                                     Rectangle().fill(DMTheme.divider).frame(height: 1)
                                 }
                             }
-                            .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
+                            .card(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                     }
                 }
@@ -865,12 +882,12 @@ private struct WorkspaceEntryRow: View {
                     if canEdit {
                         Button(L10n.openInEditor, action: onOpenInEditor)
                             .font(DMFont.medium(11))
-                            .buttonStyle(.bordered)
+                            .borderedKey()
                             .controlSize(.small)
                     }
                     Button(L10n.openInFinder, action: onReveal)
                         .font(DMFont.medium(11))
-                        .buttonStyle(.bordered)
+                        .borderedKey()
                         .controlSize(.small)
                 }
             }

@@ -86,9 +86,11 @@ private struct MotionButtonBody: View {
         let hovered = hovering && isEnabled
         configuration.label
             .environment(\.isButtonHovered, hovered)
-            .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.5)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
-            .offset(y: hovered && !reduceMotion ? -lift : 0)
+            .environment(\.isButtonPressed, configuration.isPressed)
+            .opacity(isEnabled ? (configuration.isPressed && !Relief.isOn ? 0.8 : 1) : 0.5)
+            // In relief a key goes down instead.
+            .scaleEffect(configuration.isPressed && !reduceMotion && !Relief.isOn ? 0.97 : 1)
+            .offset(y: hovered && !reduceMotion && !(Relief.isOn && configuration.isPressed) ? -lift : 0)
             .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.7), value: hovered)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
             // Outside the offset, so a lifted button does not slip away from the pointer and flicker.
@@ -104,6 +106,6 @@ struct HoverBorder: View {
 
     var body: some View {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .strokeBorder(hovered ? DMTheme.accent : DMTheme.border.opacity(0.55), lineWidth: 1)
+            .strokeBorder(hovered ? DMTheme.accent : Relief.isOn ? .clear : DMTheme.border.opacity(0.55), lineWidth: 1)
     }
 }

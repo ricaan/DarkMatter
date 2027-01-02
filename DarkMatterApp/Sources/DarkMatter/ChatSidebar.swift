@@ -99,7 +99,7 @@ struct ChatSidebarView: View {
                 .foregroundStyle(DMTheme.textMuted)
                 .padding(.horizontal, 10)
                 .frame(height: 30)
-                .background(DMTheme.selection, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .well(RoundedRectangle(cornerRadius: 8, style: .continuous), fill: DMTheme.selection, border: nil)
                 .onAppear { searchFocused = true }
             } else {
                 SidebarRow(icon: "magnifyingglass", title: L10n.t("Search", "Buscar")) { searching = true }
@@ -149,10 +149,18 @@ struct ChatSidebarView: View {
                     dot: store.activeClassId == cls.id ? DMTheme.classColor(cls.colorHex) : nil
                 ) { open(cls) }
                 .contextMenu {
-                    Button(L10n.newFolder) { open(cls) }
-                    Button(L10n.chatWithClass) { store.startChatWithClass(cls) }
-                    Button(L10n.revealInFinder) { store.revealClassFolder(cls) }
-                    Button(L10n.deleteClass, role: .destructive) { store.requestDeleteClass(cls) }
+                    if Relief.isOn {
+                        Button { store.startChatWithClass(cls) } label: { Label(L10n.chatWithClass, systemImage: "bubble.left") }
+                        Button { open(cls) } label: { Label(L10n.newFolder, systemImage: "folder.badge.plus") }
+                        Button { store.revealClassFolder(cls) } label: { Label(L10n.revealInFinder, systemImage: "folder") }
+                        Divider()
+                        Button(role: .destructive) { store.requestDeleteClass(cls) } label: { Label(L10n.deleteClass, systemImage: "trash") }
+                    } else {
+                        Button(L10n.newFolder) { open(cls) }
+                        Button(L10n.chatWithClass) { store.startChatWithClass(cls) }
+                        Button(L10n.revealInFinder) { store.revealClassFolder(cls) }
+                        Button(L10n.deleteClass, role: .destructive) { store.requestDeleteClass(cls) }
+                    }
                 }
                 if current {
                     ForEach(cls.subfolders.filter { !$0.contains("/") }, id: \.self) { folder in
@@ -287,6 +295,9 @@ struct ChatSidebarView: View {
                 withAnimation(.easeOut(duration: 0.14)) { showProfileMenu.toggle() }
             } label: {
                 HStack(spacing: 5) {
+                    if Relief.isOn {
+                        Lamp(color: engine.isConnected ? Lamp.on : engine.managedRunning ? Lamp.busy : nil).padding(.trailing, 2)
+                    }
                     Text(modelName)
                         .foregroundStyle(DMTheme.textSecondary)
                         .lineLimit(1)
@@ -299,7 +310,7 @@ struct ChatSidebarView: View {
                 .font(DMFont.regular(12.5))
                 .padding(.horizontal, 8)
                 .frame(height: 30)
-                .background(showProfileMenu ? DMTheme.selection : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .chosen(RoundedRectangle(cornerRadius: 8, style: .continuous), showProfileMenu, fill: showProfileMenu ? DMTheme.selection : .clear)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -308,7 +319,8 @@ struct ChatSidebarView: View {
                 store.showSettings = true
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.leading, 10)
+        .padding(.trailing, 9) // the gear, under the add buttons
         .padding(.vertical, 8)
     }
 
@@ -356,7 +368,8 @@ private struct SidebarHeading: View {
             }
             .accessibilityValue(isOpen == nil ? "" : isOpen == true ? L10n.t("Expanded", "Abierta") : L10n.t("Collapsed", "Cerrada"))
             Button(action: add) {
-                Image(systemName: addIcon).font(.system(size: 11)).frame(width: 20, height: 20).contentShape(Rectangle())
+                // The badge widens the folder to its right.
+                Image(systemName: addIcon).font(.system(size: 11)).offset(x: addIcon == "plus" ? 0 : -1).frame(width: 20, height: 20).contentShape(Rectangle())
             }
             .help(addHelp)
             .accessibilityLabel(addHelp)
@@ -402,14 +415,15 @@ private struct SidebarRow: View {
                 Spacer(minLength: 4)
                 if let dot { Circle().fill(dot).frame(width: 6, height: 6) }
                 if let detail { Text(detail).font(DMFont.regular(11.5)).foregroundStyle(DMTheme.textMuted) }
-                if let state { mark(state) }
+                // As wide as needed to share its center with the add buttons of the headings.
+                if let state { mark(state).frame(width: 12) }
             }
             .foregroundStyle(selected ? DMTheme.textPrimary : quiet ? DMTheme.textMuted : DMTheme.textSecondary)
             .padding(.leading, indent)
             .padding(.trailing, 10)
             .frame(height: 30)
-            .background(selected ? DMTheme.selection : hovering ? DMTheme.rowHover : .clear,
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .chosen(RoundedRectangle(cornerRadius: 8, style: .continuous), selected,
+                    fill: selected ? DMTheme.selection : hovering ? DMTheme.rowHover : .clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.motion)

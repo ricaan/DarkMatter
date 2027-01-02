@@ -149,7 +149,7 @@ struct FirstBootOnboardingView: View {
             .tint(DMTheme.accent)
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
+            .card(RoundedRectangle(cornerRadius: 12, style: .continuous), fill: .clear)
             .padding(.horizontal, 36)
             .padding(.bottom, 8)
             .opacity(shown ? 1 : 0)
@@ -175,7 +175,7 @@ struct FirstBootOnboardingView: View {
                         .foregroundStyle(DMTheme.onAccent)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 9)
-                        .background(DMTheme.accentFill, in: Capsule())
+                        .key(Capsule(), kind: .primary, fill: DMTheme.accentFill)
                 }
                 .buttonStyle(.motion)
                 .keyboardShortcut(.defaultAction)
@@ -282,7 +282,7 @@ struct FirstBootOnboardingView: View {
                         .foregroundStyle(DMTheme.onAccent)
                         .padding(.horizontal, 18)
                         .padding(.vertical, 9)
-                        .background(DMTheme.accentFill, in: Capsule())
+                        .key(Capsule(), kind: .primary, fill: DMTheme.accentFill)
                 }
                 .buttonStyle(.motion)
             }
@@ -334,7 +334,7 @@ struct FirstBootOnboardingView: View {
                     Button(L10n.t("Cancel", "Cancelar")) {
                         downloads.cancel("splash:\(entry.modelId)")
                     }
-                    .buttonStyle(.bordered)
+                    .borderedKey()
                     .controlSize(.small)
                 } else {
                     Button(L10n.t("Download · \(entry.downloadGB) GB", "Descargar · \(entry.downloadGB) GB")) {
@@ -347,9 +347,11 @@ struct FirstBootOnboardingView: View {
             }
 
             if let dlItem, dlItem.state == .running {
-                ProgressView(value: max(0.01, min(1.0, dlItem.progress ?? 0.02)))
-                    .progressViewStyle(.linear)
-                    .tint(DMTheme.accent)
+                if Relief.isOn { GrooveProgress(value: dlItem.progress ?? 0.02) } else {
+                    ProgressView(value: max(0.01, min(1.0, dlItem.progress ?? 0.02)))
+                        .progressViewStyle(.linear)
+                        .tint(DMTheme.accent)
+                }
                 HStack {
                     Text(dlItem.detailLine)
                         .font(DMFont.mono(10))
@@ -365,8 +367,7 @@ struct FirstBootOnboardingView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(DMTheme.surface.opacity(0.62), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(DMTheme.border))
+        .card(RoundedRectangle(cornerRadius: 11, style: .continuous), fill: DMTheme.surface.opacity(0.62))
     }
 
     /// Each piece enters once, one after another. Nothing keeps moving afterwards, so it costs nothing at rest.

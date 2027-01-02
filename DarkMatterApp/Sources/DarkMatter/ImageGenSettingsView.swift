@@ -68,9 +68,11 @@ struct ImageGenSettingsView: View {
                     : L10n.t("Isolated Python 3.12 runtime — releases Splash RAM automatically before running.", "Entorno aislado Python 3.12 — libera la RAM de Splash automáticamente antes de correr.")
             ) {
                 HStack(spacing: 8) {
-                    Circle()
-                        .fill(mfluxInstalled ? DMTheme.success : DMTheme.textMuted.opacity(0.5))
-                        .frame(width: 7, height: 7)
+                    if Relief.isOn { Lamp(color: mfluxInstalled ? Lamp.on : nil) } else {
+                        Circle()
+                            .fill(mfluxInstalled ? DMTheme.success : DMTheme.textMuted.opacity(0.5))
+                            .frame(width: 7, height: 7)
+                    }
                     Text(mfluxInstalled ? L10n.t("Installed", "Instalado") : L10n.t("Missing", "No instalado"))
                         .font(DMFont.mono(11))
                         .foregroundStyle(mfluxInstalled ? DMTheme.success : DMTheme.textMuted)
@@ -91,7 +93,7 @@ struct ImageGenSettingsView: View {
                         .disabled(installing)
                     } else {
                         Button(L10n.t("Recheck", "Verificar")) { refreshState() }
-                            .buttonStyle(.bordered)
+                            .borderedKey()
                             .controlSize(.small)
                     }
                 }
@@ -124,7 +126,7 @@ struct ImageGenSettingsView: View {
                                     store.imageGenConfig.provider = .local
                                     store.saveConfig()
                                 }
-                                .buttonStyle(.bordered)
+                                .borderedKey()
                                 .controlSize(.small)
                             }
 
@@ -170,7 +172,7 @@ struct ImageGenSettingsView: View {
                                 Button(L10n.t("Cancel", "Cancelar")) {
                                     downloads.cancel("model:\(model.rawValue)")
                                 }
-                                .buttonStyle(.bordered)
+                                .borderedKey()
                                 .controlSize(.small)
                             } else {
                                 Button(L10n.t("Download · \(model.expectedSizeLabel)", "Descargar · \(model.expectedSizeLabel)")) {
@@ -186,7 +188,9 @@ struct ImageGenSettingsView: View {
 
                     if let dlItem, dlItem.state == .running {
                         VStack(alignment: .leading, spacing: 4) {
-                            if let p = dlItem.progress {
+                            if let p = dlItem.progress, Relief.isOn {
+                                GrooveProgress(value: p)
+                            } else if let p = dlItem.progress {
                                 ProgressView(value: max(0.02, min(1.0, p)))
                                     .progressViewStyle(.linear)
                                     .tint(DMTheme.accent)
@@ -221,7 +225,7 @@ struct ImageGenSettingsView: View {
                     try? FileManager.default.createDirectory(at: ImageGenerator.splashModelsImageDir, withIntermediateDirectories: true)
                     NSWorkspace.shared.open(ImageGenerator.splashModelsImageDir)
                 }
-                .buttonStyle(.bordered)
+                .borderedKey()
                 .controlSize(.small)
             }
 
@@ -270,7 +274,7 @@ struct ImageGenSettingsView: View {
                         await MainActor.run { drawThingsLive = live }
                     }
                 }
-                .buttonStyle(.bordered)
+                .borderedKey()
                 .controlSize(.small)
             }
 
@@ -399,9 +403,8 @@ struct ImageGenSettingsView: View {
             accessory()
         }
         .padding(.vertical, 12)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(DMTheme.divider).frame(height: 1)
-        }
+        .overlay(alignment: .bottom) { RowLine() }
+        .settingsItem()
     }
 
     private func keychainRow(
@@ -435,7 +438,7 @@ struct ImageGenSettingsView: View {
                         Image(systemName: "trash")
                             .font(.system(size: 11))
                     }
-                    .buttonStyle(.bordered)
+                    .borderedKey()
                     .controlSize(.small)
                 }
             }

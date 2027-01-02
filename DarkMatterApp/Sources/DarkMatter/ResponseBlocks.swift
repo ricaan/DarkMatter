@@ -175,8 +175,7 @@ struct ChatTableView: View {
             }
         }
         .padding(.vertical, 4)
-        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
+        .card(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var table: some View {
@@ -197,7 +196,7 @@ struct ChatTableView: View {
                             .lineLimit(1)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 3)
-                            .background(tone.background, in: Capsule())
+                            .well(Capsule(), fill: tone.background, border: nil)
                             .padding(.vertical, 8)
                     } else {
                         cell(value, font: DMFont.regular(13 * DMFont.chatScale), color: c == 0 ? DMTheme.textPrimary : DMTheme.textSecondary)
@@ -418,21 +417,21 @@ struct OptionsCardView: View {
                         Button { sendFollowUp(block.reply) } label: {
                             Text(L10n.t("Continue", "Continuar"))
                                 .font(DMFont.demi(12.5))
-                                .foregroundStyle(DMTheme.canvas)
+                                .foregroundStyle(DMTheme.onMainKey)
                                 .padding(.horizontal, 16)
                                 .frame(height: 32)
-                                .background(DMTheme.textPrimary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .key(RoundedRectangle(cornerRadius: 8, style: .continuous), kind: .primary, fill: DMTheme.textPrimary)
                         }
-                        .buttonStyle(.plain)
-                        .opacity(block.reply.isEmpty ? 0.4 : 1)
+                        .plainKey()
+                        // The key already fades when it is disabled.
+                        .opacity(block.reply.isEmpty && !Relief.isOn ? 0.4 : 1)
                         .disabled(block.reply.isEmpty)
                     }
                 }
             }
             .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
+            .card(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         // The same card stays on screen while the answer grows or another one takes its place.
         .onChange(of: written) { _, new in block = new }
@@ -493,14 +492,13 @@ struct WritingBoxView: View {
         box(expandIcon: "arrow.up.left.and.arrow.down.right", expandLabel: L10n.t("Expand", "Ampliar")) { expanded = true } content: {
             MarkdownBlockView(text: text)
         }
-        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(DMTheme.border))
+        .card(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .sheet(isPresented: $expanded) {
             box(expandIcon: "xmark", expandLabel: L10n.t("Close", "Cerrar")) { expanded = false } content: {
                 ScrollView { MarkdownBlockView(text: text).frame(maxWidth: .infinity, alignment: .leading) }
             }
             .frame(width: 780, height: 620)
-            .background(DMTheme.canvas)
+            .sheetSurface(DMTheme.canvas)
         }
     }
 

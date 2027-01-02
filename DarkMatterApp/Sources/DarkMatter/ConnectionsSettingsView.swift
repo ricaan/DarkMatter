@@ -25,7 +25,7 @@ struct ConnectionsSettingsView: View {
                     .foregroundStyle(DMTheme.onAccent)
                     .padding(.horizontal, 14)
                     .frame(height: 32)
-                    .background(DMTheme.accentFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .key(RoundedRectangle(cornerRadius: 8, style: .continuous), kind: .primary, fill: DMTheme.accentFill)
                 }
                 .buttonStyle(.motion)
             }
@@ -60,7 +60,7 @@ struct ConnectionsSettingsView: View {
         }
     }
 
-    private var line: some View { Rectangle().fill(DMTheme.divider).frame(height: 1) }
+    private var line: some View { RowLine() }
 
     private func row(_ server: MCPServerConfig) -> some View {
         HStack(spacing: 12) {
@@ -90,8 +90,9 @@ struct ConnectionsSettingsView: View {
                 .help(L10n.t("Remove", "Quitar"))
                 .accessibilityLabel(L10n.t("Remove \(server.name)", "Quitar \(server.name)"))
         }
-        .buttonStyle(.bordered)
+        .borderedKey()
         .padding(.vertical, 14)
+        .settingsItem()
     }
 
     private func failed(_ server: MCPServerConfig) -> String? {
@@ -203,7 +204,7 @@ struct AddConnectionSheet: View {
         .textFieldStyle(.roundedBorder)
         .padding(22)
         .frame(width: 500)
-        .background(DMTheme.surface)
+        .sheetSurface(DMTheme.surface)
         .onDisappear { work?.cancel() }
     }
 
@@ -290,7 +291,7 @@ struct ConnectionToolsSheet: View {
             }
             .padding(22)
             .frame(width: 600)
-            .background(DMTheme.surface)
+            .sheetSurface(DMTheme.surface)
             .alert(L10n.t("New key", "Clave nueva"), isPresented: Binding(get: { keyName != nil }, set: { if !$0 { keyName = nil } })) {
                 SecureField(L10n.t("Key", "Clave"), text: $keyValue)
                 Button(L10n.t("Save", "Guardar")) {

@@ -158,6 +158,7 @@ struct SaveMemoryTip: View {
                     store.memoryWatch.accept(store)
                 }
             }
+            .look { $0.buttonStyle(ReliefButtonStyle()) } classic: { $0 }
             .controlSize(.small)
             .padding(.horizontal, 14)
             .padding(.vertical, 9)

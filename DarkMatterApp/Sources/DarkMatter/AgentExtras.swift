@@ -129,6 +129,7 @@ struct MemorySettingsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .toggleStyle(.switch).tint(DMTheme.accent)
+            .settingsItem(vertical: 14)
             editor(L10n.t("About you", "Sobre ti"), limit: AgentMemory.userLimit, text: .init(get: { memory.user }, set: { memory.user = $0 }))
             editor(L10n.t("About \(store.workspaceURL.lastPathComponent)", "Sobre \(store.workspaceURL.lastPathComponent)"), limit: AgentMemory.projectLimit,
                    text: .init(get: { memory.project(store.workspaceURL) }, set: { memory.setProject(store.workspaceURL, $0) }))
@@ -163,8 +164,7 @@ private struct LinesEditor: View {
             .scrollContentBackground(.hidden)
             .padding(6)
             .frame(height: height)
-            .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DMTheme.borderStrong))
+            .well(RoundedRectangle(cornerRadius: 8), border: DMTheme.borderStrong)
             .accessibilityLabel(label)
     }
 }
@@ -217,7 +217,7 @@ struct ChecksSheet: View {
         }
         .padding(22)
         .frame(width: 480)
-        .background(DMTheme.canvas)
+        .sheetSurface(DMTheme.canvas)
         .onAppear { text = store.checks.joined(separator: "\n") }
     }
 }
@@ -360,6 +360,7 @@ struct ScheduleSettingsView: View {
                     Toggle("", isOn: $task.enabled).labelsHidden().toggleStyle(.switch).tint(DMTheme.accent).accessibilityLabel(task.prompt)
                 }
                 .padding(.vertical, 12)
+                .settingsItem()
                 line
             }
             if schedule.tasks.isEmpty {
@@ -370,7 +371,7 @@ struct ScheduleSettingsView: View {
         .sheet(item: $editing) { ScheduledTaskSheet(schedule: schedule, task: $0) }
     }
 
-    private var line: some View { Rectangle().fill(DMTheme.divider).frame(height: 1) }
+    private var line: some View { RowLine() }
 
     private func detail(_ t: ScheduledTask) -> String {
         let time = String(format: "%d:%02d", t.hour, t.minute)
@@ -449,7 +450,7 @@ private struct ScheduledTaskSheet: View {
         .foregroundStyle(DMTheme.textPrimary)
         .padding(22)
         .frame(width: 480)
-        .background(DMTheme.canvas)
+        .sheetSurface(DMTheme.canvas)
     }
 }
 

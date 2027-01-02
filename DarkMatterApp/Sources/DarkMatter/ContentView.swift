@@ -32,8 +32,8 @@ struct ContentView: View {
     @AppStorage("dm_completed_onboarding") private var completedOnboarding: Bool = false
     @AppStorage(L10n.languageKey) private var languageRaw: String = AppLanguage.system.rawValue
     @AppStorage(DMTheme.Palette.orangeKey) private var orangeAccent = false
+    @AppStorage(Relief.key) private var relief = false
     @State private var showOnboarding: Bool = false
-    @State private var draft: String = ""
     @State private var showProfileMenu: Bool = false
     @FocusState private var composerFocused: Bool
 
@@ -50,7 +50,7 @@ struct ContentView: View {
     var body: some View {
         GeometryReader { geo in main(WindowLayout(width: geo.size.width, sidebarHidden: sidebarHidden)) }
             // Rebuilds every view with the new texts; the draft lives here, outside, so it is kept.
-            .id("\(languageRaw) \(orangeAccent)")
+            .id("\(languageRaw) \(orangeAccent) \(relief)")
             .environment(\.locale, L10n.locale)
             .overlayPreferenceValue(DownloadsButtonAnchorKey.self) { anchor in
                 if completedOnboarding && !showOnboarding {
@@ -104,6 +104,7 @@ struct ContentView: View {
             showProfileMenu: $showProfileMenu
         )
         .frame(width: 236)
+        .overlay { SidebarShade() }
         .overlay(alignment: .trailing) {
             Rectangle().fill(DMTheme.border).frame(width: 0.75)
                 .ignoresSafeArea()
@@ -118,7 +119,7 @@ struct ContentView: View {
                 Group {
                     switch store.sidebarSection {
                     case .chat:
-                        ChatMainView(store: store, engine: store.engine, coordinator: store.coordinator, draft: $draft, composerFocused: $composerFocused,
+                        ChatMainView(store: store, engine: store.engine, coordinator: store.coordinator, draft: $store.composerDraft, composerFocused: $composerFocused,
                                      headerInset: layout.showsSidebar ? 0 : WindowLayout.controlsWidth)
                     case .performance:
                         PerformanceWorkspaceView(store: store, engine: store.engine)
@@ -144,6 +145,11 @@ struct ContentView: View {
                 }
             }
             .background(DMTheme.canvas.ignoresSafeArea())
+            .overlay(alignment: .topTrailing) {
+                RemoteConnectedBadge(remote: store.remoteConnection)
+                    .padding(.top, 10)
+                    .padding(.trailing, 14)
+            }
             .ignoresSafeArea(.container, edges: .top)
 
             if layout.isNarrow, sidebarOver {
@@ -495,10 +501,10 @@ private struct ChatMainView: View {
                                     .foregroundStyle(store.tutorMode ? DMTheme.onAccent : DMTheme.textSecondary)
                                     .padding(.horizontal, 8)
                                     .frame(height: 20)
-                                    .background(store.tutorMode ? DMTheme.accentFill : DMTheme.overlayTint, in: Capsule())
+                                    .key(Capsule(), kind: store.tutorMode ? .primary : .plain, fill: store.tutorMode ? DMTheme.accentFill : DMTheme.overlayTint)
                                     .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .plainKey()
                             .disabled(store.isRunning)
                             .help(L10n.t("It guides you with questions instead of giving the answer", "Te guía con preguntas en vez de dar la respuesta"))
                             .accessibilityAddTraits(store.tutorMode ? .isSelected : [])
@@ -554,8 +560,7 @@ private struct ChatMainView: View {
                                         .accessibilityLabel(L10n.t("Remove \(att.name)", "Quitar \(att.name)"))
                                     }
                                     .padding(.leading, 9)
-                                    .background(DMTheme.elevated, in: Capsule())
-                                    .overlay(Capsule().strokeBorder(DMTheme.borderStrong))
+                                    .card(Capsule(), fill: DMTheme.elevated, border: DMTheme.borderStrong, height: .row)
                                 }
                             }
                             .padding(.horizontal, 4)
@@ -573,10 +578,9 @@ private struct ChatMainView: View {
                                 }
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 3.5)
-                                .background(DMTheme.accentOrange.opacity(0.11), in: Capsule())
-                                .overlay(Capsule().strokeBorder(DMTheme.accentOrange.opacity(0.28)))
+                                .key(Capsule(), fill: DMTheme.accentOrange.opacity(0.11), border: DMTheme.accentOrange.opacity(0.28))
                             }
-                            .buttonStyle(.plain)
+                            .plainKey()
                             .padding(.horizontal, 4)
                         }
                     }
@@ -683,13 +687,18 @@ private struct ChatMainView: View {
                         // Compact permission mode pill (matches Turbo badge in image 2)
                         Menu {
                             ForEach(PermissionMode.allCases) { mode in
-                                Button(action: { store.permissionMode = mode }) {
+                                if Relief.isOn {
+                                    Toggle(isOn: .init(get: { store.permissionMode == mode }, set: { _ in store.permissionMode = mode })) {
+                                        Text(L10n.modeLabel(mode))
+                                        Text(L10n.modeHint(mode))
+                                    }
+                                } else { Button(action: { store.permissionMode = mode }) {
                                     if store.permissionMode == mode {
                                         Label(L10n.modeLabel(mode), systemImage: "checkmark")
                                     } else {
                                         Text(L10n.modeLabel(mode))
                                     }
-                                }
+                                } }
                             }
                         } label: {
                             HStack(spacing: 4) {
@@ -724,9 +733,9 @@ private struct ChatMainView: View {
                                 Image(systemName: "stop.fill")
                                     .font(.system(size: 10.5, weight: .bold))
                                     .foregroundStyle(.white)
-                                    .modifier(ComposerControl(fill: DMTheme.dangerFill, circle: true))
+                                    .modifier(ComposerControl(fill: DMTheme.dangerFill, circle: true, key: .danger))
                             }
-                            .buttonStyle(.plain)
+                            .plainKey()
                             .help(L10n.t("Stop: ends the task", "Detener: termina la tarea"))
                             .accessibilityLabel(L10n.t("Stop", "Detener"))
                         } else {
@@ -736,10 +745,7 @@ private struct ChatMainView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(DMTheme.composerGlass, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .background(DMTheme.canvas.opacity(reduceTransparency ? 1 : 0.4), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(composerFocused.wrappedValue ? DMTheme.borderFocused : DMTheme.borderStrong))
+                .modifier(ComposerSurface(focused: composerFocused.wrappedValue, opaque: reduceTransparency))
                 .modifier(Underglow(isOn: (composerFocused.wrappedValue || store.isRunning) && windowState != .inactive, mood: store.glowMood))
                 .frame(maxWidth: 760)
                 if store.messages.isEmpty, store.startKind == .work {
@@ -751,6 +757,9 @@ private struct ChatMainView: View {
                 }
             }
             .animation(StartKind.change(reduceMotion), value: store.startKind)
+            .onAppear {
+                if store.returnedDraft != nil { takeBack(store.returnedDraft) }
+            }
             .onChange(of: store.returnedDraft) { _, text in takeBack(text) }
             .onChange(of: draft) { _, text in store.prepareEngine(for: text) }
             .padding(.horizontal, 28)
@@ -833,9 +842,8 @@ private struct ChatMainView: View {
 
     /// A message that was not sent goes back to the box, above what is already written there.
     private func takeBack(_ text: String?) {
-        guard let text else { return }
-        store.returnedDraft = nil
-        draft = draft.isEmpty ? text : text + "\n\n" + draft
+        guard text != nil else { return }
+        store.absorbReturnedDraft()
         composerFocused.wrappedValue = true
     }
 
@@ -860,8 +868,8 @@ private struct ChatMainView: View {
             Image(systemName: "arrow.up")
                 .font(.system(size: 15, weight: .bold))
                 .hoverMotion(.nudge(x: 0, y: -2.5))
-                .foregroundStyle(enabled ? DMTheme.canvas : DMTheme.textMuted)
-                .modifier(ComposerControl(fill: enabled ? DMTheme.textPrimary : DMTheme.selection, circle: true))
+                .foregroundStyle(enabled ? DMTheme.onMainKey : DMTheme.textMuted)
+                .modifier(ComposerControl(fill: enabled ? DMTheme.textPrimary : DMTheme.selection, circle: true, key: enabled ? .primary : .plain))
         }
         .buttonStyle(.motion)
         .disabled(!enabled)
@@ -1043,7 +1051,8 @@ private struct AddContextPopoverView: View {
         .padding(.bottom, 6)
         .padding(.horizontal, 4)
         .frame(width: 248)
-        .background(DMTheme.canvas)
+        // In relief the popover keeps its own surface: a second one would frame it twice.
+        .background(Relief.isOn ? Color.clear : DMTheme.canvas)
     }
 
     private func backHeader(_ title: String) -> some View {
@@ -1102,6 +1111,7 @@ private struct AddContextRowView: View {
                     .font(.system(size: 13.5, weight: .regular))
                     .foregroundStyle(iconColor)
                     .frame(width: 18)
+                    .modifier(IconChip())
                 Text(title)
                     .font(DMFont.medium(13))
                     .foregroundStyle(DMTheme.textPrimary)
@@ -1118,7 +1128,7 @@ private struct AddContextRowView: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 7.5)
+            .padding(.vertical, Relief.isOn ? 4.5 : 7.5)
             .background(
                 hovering ? DMTheme.overlayTint : Color.clear,
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -1165,7 +1175,7 @@ private struct DriveSetupSheetView: View {
                     .foregroundStyle(DMTheme.textMuted)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .well(RoundedRectangle(cornerRadius: 10), border: nil)
             } else {
                 VStack(spacing: 8) {
                     ForEach(detected, id: \.url.path) { item in
@@ -1188,14 +1198,15 @@ private struct DriveSetupSheetView: View {
                                 store.switchWorkspace(to: item.url, openBrowser: true)
                                 dismiss()
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(linked ? DMTheme.success : DMTheme.accentFill)
-                            .foregroundStyle(linked ? Color.white : DMTheme.onAccent)
+                            .look { $0.buttonStyle(ReliefButtonStyle(kind: linked ? .plain : .primary)) } classic: {
+                                $0.buttonStyle(.borderedProminent)
+                                    .tint(linked ? DMTheme.success : DMTheme.accentFill)
+                                    .foregroundStyle(linked ? Color.white : DMTheme.onAccent)
+                            }
                             .controlSize(.small)
                         }
                         .padding(11)
-                        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DMTheme.border))
+                        .card(RoundedRectangle(cornerRadius: 10))
                     }
                 }
             }
@@ -1206,12 +1217,12 @@ private struct DriveSetupSheetView: View {
                     dismiss()
                     store.pickWorkspace()
                 }
-                .buttonStyle(.bordered)
+                .borderedKey()
             }
         }
         .padding(22)
         .frame(width: 480)
-        .background(DMTheme.canvas)
+        .sheetSurface(DMTheme.canvas)
     }
 }
 
@@ -1246,11 +1257,7 @@ private struct MessageRow: View {
                         .multilineTextAlignment(.leading)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
-                        .background(DMTheme.userBubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .strokeBorder(DMTheme.userBubbleBorder, lineWidth: 1)
-                        )
+                        .modifier(UserBubbleSurface())
                         .frame(maxWidth: 540, alignment: .trailing)
                     MessageFooter(label: clock(msg.timestamp), copyText: msg.text, detail: exact(msg.timestamp))
                 }
@@ -1289,8 +1296,10 @@ private struct MessageRow: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(DMTheme.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(DMTheme.danger.opacity(0.28)))
+                    .look { $0.modifier(NoticeSurface(tint: DMTheme.danger)) } classic: {
+                        $0.background(DMTheme.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+                            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(DMTheme.danger.opacity(0.28)))
+                    }
                 }
 
                 MessageFooter(
@@ -1373,7 +1382,7 @@ private struct ModelAlertBanner: View {
                 Button(L10n.t("Stop", "Detener")) {
                     onStop()
                 }
-                .buttonStyle(.bordered)
+                .borderedKey()
                 .controlSize(.small)
             }
             Button(action: onDismiss) {
@@ -1388,11 +1397,7 @@ private struct ModelAlertBanner: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(tint.opacity(0.32), lineWidth: 1)
-        )
+        .modifier(NoticeSurface(tint: tint))
     }
 }
 
@@ -1412,7 +1417,7 @@ struct PauseButton: View {
                 }
             }
             .foregroundStyle(isPausing ? DMTheme.accent : DMTheme.textPrimary)
-            .modifier(ComposerControl(fill: DMTheme.selection, circle: !isPausing))
+            .modifier(ComposerControl(fill: DMTheme.selection, circle: !isPausing, key: .plain))
         }
         .buttonStyle(.motion)
         .disabled(isPausing && !canPauseNow)
@@ -1456,16 +1461,14 @@ struct FileChangesCard: View {
                     .foregroundStyle(DMTheme.textPrimary)
                     .padding(.horizontal, 13)
                     .padding(.vertical, 7)
-                    .background(DMTheme.elevated, in: Capsule())
-                    .overlay(Capsule().strokeBorder(DMTheme.border))
+                    .key(Capsule(), fill: DMTheme.elevated, border: DMTheme.border)
             }
             .buttonStyle(.motion)
             .help(L10n.t("Only files the agent wrote, edited or deleted. Commands it ran are not undone.", "Solo los archivos que el agente escribió, editó o borró. Los comandos que ejecutó no se deshacen."))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
-        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
+        .card(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
@@ -1517,10 +1520,10 @@ struct PausedTaskCard: View {
                 Button(action: onResume) {
                     Text(L10n.t("Continue", "Continuar"))
                         .font(DMFont.demi(12.5))
-                        .foregroundStyle(DMTheme.canvas)
+                        .foregroundStyle(DMTheme.onMainKey)
                         .padding(.horizontal, 15)
                         .padding(.vertical, 7)
-                        .background(DMTheme.textPrimary, in: Capsule())
+                        .key(Capsule(), kind: .primary, fill: DMTheme.textPrimary)
                 }
                 .buttonStyle(.motion)
             }
@@ -1528,7 +1531,7 @@ struct PausedTaskCard: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 13)
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
+        .card(RoundedRectangle(cornerRadius: 12, style: .continuous), fill: .clear)
     }
 
     private var line: some View { Rectangle().fill(DMTheme.divider).frame(height: 1) }
@@ -1608,8 +1611,7 @@ struct CompactActivityView: View {
                                 .frame(maxHeight: 190)
                             }
                         }
-                        .background(DMTheme.codeBg, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DMTheme.border))
+                        .well(RoundedRectangle(cornerRadius: 8), fill: DMTheme.codeBg, tint: DMTheme.codeBg)
                     }
 
                     ForEach(earlier.indices, id: \.self) { i in
@@ -1681,7 +1683,7 @@ private struct CreatedImage: View {
                         .help(L10n.t("Opens an email to DarkMatter's developer. Nothing is sent until you send it", "Abre un correo para el desarrollador de DarkMatter. No se envía nada hasta que tú lo envíes"))
                 }
                 .font(DMFont.regular(12))
-                .buttonStyle(.bordered)
+                .borderedKey()
                 .controlSize(.small)
             }
         }
@@ -1717,8 +1719,7 @@ private struct CompactToolRow: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5.5)
-                .background(DMTheme.surface.opacity(0.75), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DMTheme.border))
+                .card(RoundedRectangle(cornerRadius: 8), fill: DMTheme.surface.opacity(0.75), height: .row)
             }
             .buttonStyle(.plain)
 
@@ -1744,7 +1745,7 @@ private struct CompactToolRow: View {
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: pdf)])
                             }
                             .font(DMFont.regular(11))
-                            .buttonStyle(.bordered)
+                            .borderedKey()
                             .controlSize(.small)
                         }
                         .padding(6)
@@ -1766,7 +1767,7 @@ private struct CompactToolRow: View {
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(7)
-                                .background(DMTheme.elevated, in: RoundedRectangle(cornerRadius: 7))
+                                .card(RoundedRectangle(cornerRadius: 7), fill: DMTheme.elevated, border: nil, height: .row)
                             }
                         }
                     } else if let cmd = call.command {
@@ -1784,8 +1785,7 @@ private struct CompactToolRow: View {
                     }
                 }
                 .padding(10)
-                .background(DMTheme.codeBg, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DMTheme.border))
+                .well(RoundedRectangle(cornerRadius: 8), fill: DMTheme.codeBg, tint: DMTheme.codeBg)
                 .padding(.top, 4)
             }
         }
@@ -1878,9 +1878,9 @@ private struct CollapsibleRightPanel: View {
                                         .foregroundStyle(DMTheme.textPrimary)
                                         .padding(.horizontal, 9)
                                         .padding(.vertical, 5)
-                                        .background(DMTheme.elevated, in: RoundedRectangle(cornerRadius: 6))
+                                        .key(RoundedRectangle(cornerRadius: 6), fill: DMTheme.elevated)
                                 }
-                                .buttonStyle(.plain)
+                                .plainKey()
                                 Spacer()
                                 Button(action: { store.refreshTree() }) {
                                     Image(systemName: "arrow.clockwise")
@@ -1894,6 +1894,7 @@ private struct CollapsibleRightPanel: View {
                                     FileTreeRow(node: node, depth: 0, store: store) { openEditor = true }
                                 }
                             }
+                            .modifier(FileTray())
                             .padding(.top, 2)
                         }
                     }
@@ -1915,7 +1916,7 @@ private struct CollapsibleRightPanel: View {
                                             store.previewMarkdown.toggle()
                                         }
                                         .font(DMFont.regular(10.5))
-                                        .buttonStyle(.bordered)
+                                        .borderedKey()
                                         .controlSize(.small)
                                     }
                                     Spacer()
@@ -1933,10 +1934,11 @@ private struct CollapsibleRightPanel: View {
                                     TextEditor(text: $store.openFileContent)
                                         .font(.system(size: 11.5, design: .monospaced))
                                         .scrollContentBackground(.hidden)
-                                        .background(DMTheme.canvas)
+                                        .background(Relief.isOn ? Color.clear : DMTheme.canvas)
                                         .foregroundStyle(DMTheme.textPrimary)
                                         .frame(minHeight: 200, maxHeight: 320)
                                         .clipShape(RoundedRectangle(cornerRadius: 6))
+                                        .background { if Relief.isOn { WellSurface(shape: RoundedRectangle(cornerRadius: 6)) } }
                                 }
                             }
                         }
@@ -2047,8 +2049,7 @@ private struct CollapsibleSection<Content: View>: View {
                 content().padding(11)
             }
         }
-        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DMTheme.border))
+        .card(RoundedRectangle(cornerRadius: 10))
     }
 }
 
@@ -2172,7 +2173,7 @@ private struct SidebarContextCard: View {
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(DMTheme.borderStrong, lineWidth: 1)
+                .strokeBorder(DMTheme.borderStrong, lineWidth: Relief.isOn ? 0.5 : 1)
         )
         .shadow(color: .black.opacity(0.24), radius: 22, y: 10)
     }
@@ -2234,6 +2235,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     case schedule
     case connections
     case general
+    case remote
     case logs
 
     var id: String { rawValue }
@@ -2248,6 +2250,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .schedule: return L10n.t("Scheduled tasks", "Tareas programadas")
         case .connections: return L10n.t("Connections", "Conexiones")
         case .general: return L10n.catGeneralTitle
+        case .remote: return L10n.t("Remote Control", "Control remoto")
         case .logs: return L10n.catLogsTitle
         }
     }
@@ -2262,6 +2265,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .schedule: return L10n.t("They run while DarkMatter is open", "Se ejecutan mientras DarkMatter está abierta")
         case .connections: return L10n.t("External tools for the agent (MCP)", "Herramientas externas para el agente (MCP)")
         case .general: return L10n.catGeneralSub
+        case .remote: return L10n.t("Control DarkMatter from your paired iPhone", "Controla DarkMatter desde tu iPhone emparejado")
         case .logs: return L10n.catLogsSub
         }
     }
@@ -2276,9 +2280,17 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .schedule: return "clock"
         case .connections: return "powerplug"
         case .general: return "gearshape"
+        case .remote: return "iphone.radiowaves.left.and.right"
         case .logs: return "terminal"
         }
     }
+
+    var isComingSoon: Bool { self == .remote && !RemoteFeature.isAvailable }
+
+    var tag: String? { isComingSoon ? RemoteFeature.comingSoon : self == .imageGen ? "Beta" : nil }
+
+    /// The list is narrow.
+    var shortTag: String? { isComingSoon ? L10n.t("Soon", "Pronto") : tag }
 }
 
 struct SettingsWorkspaceView: View {
@@ -2287,10 +2299,12 @@ struct SettingsWorkspaceView: View {
     @AppStorage("dm_appearance") private var appearanceRaw: String = AppearancePreference.system.rawValue
     @AppStorage(L10n.languageKey) private var languageRaw: String = AppLanguage.system.rawValue
     @AppStorage(DMTheme.Palette.orangeKey) private var orangeAccent = false
+    @AppStorage(Relief.key) private var relief = false
     @AppStorage(AutoContinue.key) private var autoContinue: Bool = false
     @AppStorage(EngineManager.saveMemoryKey) private var saveMemory: Bool = false
     @AppStorage(EngineManager.idleReleaseKey) private var idleRelease = EngineManager.idleReleaseDefault
     @AppStorage(ClassesFeature.key) private var usesClasses = true
+    @AppStorage(KeepAliveSettings.key) private var keepAliveMenuBar = false
 
     /// Reopens on the page used last.
     @AppStorage("dm_settings_page") private var selected: SettingsCategory = .general
@@ -2321,15 +2335,14 @@ struct SettingsWorkspaceView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6.5)
-                .background(DMTheme.overlayTint, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DMTheme.border))
+                .well(RoundedRectangle(cornerRadius: 8, style: .continuous), fill: DMTheme.overlayTint)
                 .padding(.horizontal, 14)
                 .padding(.top, 40)
                 .padding(.bottom, 10)
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        settingsGroup(title: L10n.sectionApp, items: [.general])
+                        settingsGroup(title: L10n.sectionApp, items: [.general, .remote])
                         settingsGroup(title: L10n.t("Agent", "Agente"), items: [.skills, .memory, .schedule, .connections])
                         settingsGroup(title: L10n.sectionEngine, items: [.engine, .imageGen, .storage, .logs])
                     }
@@ -2347,6 +2360,7 @@ struct SettingsWorkspaceView: View {
                 )
                 .ignoresSafeArea()
             )
+            .overlay { SidebarShade() }
             .overlay(alignment: .trailing) {
                 Rectangle().fill(DMTheme.border).frame(width: 0.75)
                     .ignoresSafeArea()
@@ -2360,12 +2374,12 @@ struct SettingsWorkspaceView: View {
                             Text(selected.title)
                                 .font(DMFont.bold(24))
                                 .foregroundStyle(DMTheme.textPrimary)
-                            if selected == .imageGen {
+                            if let tag = selected.tag {
                                 HStack(spacing: 8) {
                                     Text(selected.subtitle)
                                         .font(DMFont.regular(13))
                                         .foregroundStyle(DMTheme.textMuted)
-                                    TagPill(text: "Beta")
+                                    TagPill(text: tag)
                                 }
                                 .padding(.top, 4)
                             } else {
@@ -2396,10 +2410,17 @@ struct SettingsWorkspaceView: View {
                         ConnectionsSettingsView(mcp: store.mcp, workspace: store.workspaceURL)
                     case .general:
                         generalSection
+                    case .remote:
+                        if RemoteFeature.isAvailable {
+                            RemoteSettingsView(store: store, remote: store.remoteConnection)
+                        } else {
+                            RemoteComingSoonView()
+                        }
                     case .logs:
                         logsSection
                     }
                 }
+                .settingsCards()
                 .frame(maxWidth: 720, alignment: .leading)
                 .padding(.horizontal, 36)
                 .padding(.top, 40)
@@ -2461,24 +2482,24 @@ struct SettingsWorkspaceView: View {
                         HStack(spacing: 9) {
                             Image(systemName: cat.icon)
                                 .font(.system(size: 13))
-                                .foregroundStyle(isSel ? DMTheme.textPrimary : DMTheme.textSecondary)
+                                .foregroundStyle(cat.isComingSoon ? DMTheme.textMuted : isSel ? DMTheme.textPrimary : DMTheme.textSecondary)
                                 .frame(width: 18)
                             Text(cat.title)
                                 .font(isSel ? DMFont.medium(13) : DMFont.regular(13))
-                                .foregroundStyle(isSel ? DMTheme.textPrimary : DMTheme.textSecondary)
+                                .foregroundStyle(cat.isComingSoon ? DMTheme.textMuted : isSel ? DMTheme.textPrimary : DMTheme.textSecondary)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
                             Spacer()
-                            if cat == .imageGen {
-                                TagPill(text: "Beta")
+                            if let tag = cat.shortTag {
+                                TagPill(text: tag)
                             }
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
-                        .background(isSel ? DMTheme.overlayTint : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .chosen(RoundedRectangle(cornerRadius: 8, style: .continuous), isSel, fill: isSel ? DMTheme.overlayTint : Color.clear)
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(isSel ? DMTheme.accent.opacity(0.85) : Color.clear, lineWidth: 1.25)
+                                .strokeBorder(isSel && !Relief.isOn ? DMTheme.accent.opacity(0.85) : Color.clear, lineWidth: 1.25)
                         )
                         .contentShape(Rectangle())
                     }
@@ -2516,8 +2537,9 @@ struct SettingsWorkspaceView: View {
                 control().fixedSize()
             }
             .padding(.vertical, 14)
-            Rectangle().fill(DMTheme.divider).frame(height: 1)
+            RowLine()
         }
+        .settingsItem()
     }
 
     private var engineSection: some View {
@@ -2525,6 +2547,7 @@ struct SettingsWorkspaceView: View {
             VStack(alignment: .leading, spacing: 0) {
                 settingsSectionHeading(L10n.splashUpdates)
                 SplashUpdatesSettingsBlock(updater: store.splashUpdater, engine: engine, store: store)
+                    .settingsItem()
 
             settingsRow(
                 title: L10n.splashEndpoint,
@@ -2537,13 +2560,12 @@ struct SettingsWorkspaceView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .frame(width: 210)
-                        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(DMTheme.border))
+                        .well(RoundedRectangle(cornerRadius: 7))
                     Button(L10n.connect) {
                         store.saveConfig()
                         Task { await engine.probe() }
                     }
-                    .buttonStyle(.bordered)
+                    .borderedKey()
                 }
             }
 
@@ -2625,25 +2647,25 @@ struct SettingsWorkspaceView: View {
                     Label(L10n.t("Models Folder", "Carpeta de modelos"), systemImage: "folder")
                         .font(DMFont.medium(11.5))
                 }
-                .buttonStyle(.bordered)
+                .borderedKey()
                 .controlSize(.small)
                 .help(EngineManager.sharedModelsDir.path)
 
                 if engine.managedRunning {
                     Button(L10n.stopEngine, role: .destructive) { engine.stopEngine() }
-                        .buttonStyle(.bordered)
+                        .borderedKey()
                         .controlSize(.small)
                 } else {
                     Button(action: { engine.refreshSharedModels() }) {
                         Label(L10n.refreshModels, systemImage: "arrow.clockwise")
                             .font(DMFont.medium(11.5))
                     }
-                    .buttonStyle(.bordered)
+                    .borderedKey()
                     .controlSize(.small)
                 }
             }
 
-            ForEach(engine.sharedModels) { m in
+            VStack(alignment: .leading, spacing: Relief.isOn ? 0 : 24) { ForEach(engine.sharedModels) { m in
                 settingsRow(
                     title: m.id,
                     description: "\(m.sizeHuman) · \(m.source)\(m.supportsNVFP4 ? " · NVFP4" : "")"
@@ -2652,7 +2674,7 @@ struct SettingsWorkspaceView: View {
                         Button(m.ready ? L10n.start : L10n.incomplete) {
                             engine.startEngine(modelId: m.id, preset: store.selectedPreset)
                         }
-                        .buttonStyle(.bordered)
+                        .borderedKey()
                         .controlSize(.small)
                         .disabled(!m.ready || engine.managedRunning)
 
@@ -2694,7 +2716,7 @@ struct SettingsWorkspaceView: View {
                         .help(L10n.t("Model options", "Opciones del modelo"))
                     }
                 }
-            }
+            } }
         }
     }
 
@@ -2728,7 +2750,7 @@ struct SettingsWorkspaceView: View {
                         .font(DMFont.mono(11.5))
                         .foregroundStyle(DMTheme.textSecondary)
                     Button(L10n.t("Delete", "Borrar")) { engine.clearPromptCache() }
-                        .buttonStyle(.bordered)
+                        .borderedKey()
                         .controlSize(.small)
                         .disabled(engine.promptCacheBytes == 0 || store.coordinator.anyRunning)
                 }
@@ -2796,6 +2818,25 @@ struct SettingsWorkspaceView: View {
             }
 
             settingsRow(
+                title: L10n.t("Skeuomorphic theme", "Tema esqueuomórfico"),
+                description: L10n.t("Gives depth to the app: raised cards and buttons, sunken fields and soft shadows. Off keeps the classic look.",
+                                    "Da profundidad a la app: tarjetas y botones en relieve, campos hundidos y sombras suaves. Apagado se ve el estilo clásico.")
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { relief },
+                    set: { new in
+                        relief = new
+                        // The new look rebuilds Settings: come back to this page.
+                        DispatchQueue.main.async { store.requestedSettingsCategory = SettingsCategory.general.rawValue }
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(DMTheme.accent)
+                .accessibilityLabel(L10n.t("Skeuomorphic theme", "Tema esqueuomórfico"))
+            }
+
+            settingsRow(
                 title: L10n.t("Language", "Idioma"),
                 description: L10n.t("Changes the whole app at once. The model answers in the language you write in.", "Cambia toda la app al momento. El modelo responde en el idioma en que le escribes.")
             ) {
@@ -2824,6 +2865,20 @@ struct SettingsWorkspaceView: View {
                         if store.activeClassId != nil { store.setSkillReference(classId: nil) }
                         if store.sidebarSection == .classes { store.sidebarSection = .chat }
                     }
+            }
+
+            settingsRow(
+                title: L10n.t("Keep DarkMatter open when closing the window", "Mantener DarkMatter abierta al cerrar la ventana"),
+                description: L10n.t(
+                    "Shows an icon in the menu bar and keeps DarkMatter running in the background when you close the window.",
+                    "Muestra un ícono en la barra de menús y mantiene DarkMatter abierta en segundo plano al cerrar la ventana."
+                )
+            ) {
+                Toggle("", isOn: $keepAliveMenuBar)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(DMTheme.accent)
+                    .accessibilityLabel(L10n.t("Keep DarkMatter open when closing the window", "Mantener DarkMatter abierta al cerrar la ventana"))
             }
 
             settingsSectionHeading(L10n.permissionsHeader)
@@ -2855,7 +2910,7 @@ struct SettingsWorkspaceView: View {
                 description: store.workspaceURL.path
             ) {
                 Button(L10n.changeBtn) { store.pickWorkspace() }
-                    .buttonStyle(.bordered)
+                    .borderedKey()
             }
 
             settingsSectionHeading(L10n.t("Capabilities", "Herramientas"))
@@ -2896,7 +2951,7 @@ struct SettingsWorkspaceView: View {
                     UserDefaults.standard.set(false, forKey: "dm_completed_onboarding")
                     NSApp.keyWindow?.close()
                 }
-                .buttonStyle(.bordered)
+                .borderedKey()
                 .controlSize(.small)
             }
 
@@ -2927,8 +2982,7 @@ struct SettingsWorkspaceView: View {
                         .padding(14)
                 }
                 .frame(minHeight: 280, maxHeight: 460)
-                .background(DMTheme.codeBg, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DMTheme.border))
+                .well(RoundedRectangle(cornerRadius: 10), fill: DMTheme.codeBg, tint: DMTheme.codeBg)
             }
         }
     }
@@ -2975,7 +3029,7 @@ private struct FileTreeRow: View {
             .padding(.leading, CGFloat(depth) * 12 + 4)
             .padding(.trailing, 4)
             .padding(.vertical, 3)
-            .background(isActive ? DMTheme.elevated : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+            .chosen(RoundedRectangle(cornerRadius: 5), isActive, fill: isActive ? DMTheme.elevated : Color.clear)
             .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -3004,20 +3058,18 @@ private struct CapToggle: View {
                     .foregroundStyle(isOn ? DMTheme.accentOrangeLight : DMTheme.textMuted)
                 Text(title).font(DMFont.medium(11.5))
                 Spacer()
-                Circle()
-                    .fill(isOn ? DMTheme.accent : DMTheme.borderStrong)
-                    .frame(width: 7, height: 7)
+                if Relief.isOn { Lamp(color: isOn ? Lamp.on : nil) } else {
+                    Circle()
+                        .fill(isOn ? DMTheme.accent : DMTheme.borderStrong)
+                        .frame(width: 7, height: 7)
+                }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .foregroundStyle(isOn ? DMTheme.textPrimary : DMTheme.textMuted)
-            .background(isOn ? DMTheme.elevated : DMTheme.canvas, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(isOn ? DMTheme.accentOrange.opacity(0.4) : DMTheme.border)
-            )
+            .key(RoundedRectangle(cornerRadius: 8), fill: isOn ? DMTheme.elevated : DMTheme.canvas, border: isOn ? DMTheme.accentOrange.opacity(0.4) : DMTheme.border)
         }
-        .buttonStyle(.plain)
+        .plainKey()
     }
 }
 
@@ -3300,7 +3352,7 @@ private struct CodeBlockView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(DMTheme.elevated)
+            .background(Relief.isOn ? Color.clear : DMTheme.elevated)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(code)
@@ -3310,8 +3362,7 @@ private struct CodeBlockView: View {
                     .padding(12)
             }
         }
-        .background(DMTheme.codeBg, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DMTheme.border))
+        .well(RoundedRectangle(cornerRadius: 10), fill: DMTheme.codeBg, tint: DMTheme.codeBg)
     }
 }
 
@@ -3350,7 +3401,7 @@ struct TagPill: View {
             .foregroundStyle(DMTheme.textSecondary)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
-            .background(DMTheme.elevated, in: Capsule())
+            .well(Capsule(), fill: DMTheme.elevated, border: nil)
             .fixedSize()
     }
 }
@@ -3383,7 +3434,7 @@ private struct SplashUpdateBanner: View {
                 } else {
                     Button(L10n.releaseNotes) { updater.openReleasePage() }
                         .font(DMFont.medium(11))
-                        .buttonStyle(.bordered)
+                        .borderedKey()
                         .controlSize(.small)
                     Button(L10n.installUpdate) {
                         Task {
@@ -3456,7 +3507,7 @@ private struct SplashUpdatesSettingsBlock: View {
                         .foregroundStyle(DMTheme.onAccent)
                         .padding(.horizontal, 14)
                         .frame(height: 32)
-                        .background(DMTheme.accentFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .key(RoundedRectangle(cornerRadius: 8, style: .continuous), kind: .primary, fill: DMTheme.accentFill)
                     }
                 }
             }
@@ -3631,16 +3682,14 @@ private struct LocalOrchestratorSwitch: View {
         }
         .background(alignment: .leading) {
             // One circle slides between both options instead of each one painting its own.
-            Circle()
-                .fill(DMTheme.accentFill)
+            SwitchKnob()
                 .frame(width: 34, height: 34)
                 .offset(x: isHybrid ? 36 : 0)
         }
         // Every part moves together, once per change; nothing repeats while idle.
         .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.72), value: isHybrid)
         .padding(3)
-        .background(DMTheme.canvas, in: Capsule())
-        .overlay(Capsule().strokeBorder(DMTheme.border, lineWidth: 1))
+        .well(Capsule(), fill: DMTheme.canvas)
     }
 
     private static let orchestratorIcon = OrchestratorIcon.makeImage(size: 32)
@@ -3797,6 +3846,7 @@ private struct NewProjectSheetView: View {
         }
         .padding(20)
         .frame(width: 420)
+        .sheetSurface(nil)
     }
 }
 
@@ -3832,13 +3882,96 @@ private struct UnfoldIn: ViewModifier {
 private struct ComposerControl: ViewModifier {
     var fill: Color = .clear
     var circle = false
+    /// A button with a face of its own. The rest are flat and only change tone.
+    var key: Relief.KeyKind? = nil
     private let height: CGFloat = 40 // same as the local/orchestrator switch (34 + 3 + 3)
+    @State private var hovering = false
 
     func body(content: Content) -> some View {
-        content
+        let sized = content
             .padding(.horizontal, circle ? 0 : 9)
             .frame(width: circle ? height : nil, height: height)
-            .background(fill, in: Capsule())
-            .contentShape(Capsule())
+        Group {
+            if let key {
+                sized.key(Capsule(), kind: key, fill: fill)
+            } else if Relief.isOn {
+                sized.background(hovering ? DMTheme.overlayTint : fill, in: Capsule())
+                    .onHover { hovering = $0 }
+                    .animation(.easeOut(duration: 0.15), value: hovering)
+            } else {
+                sized.background(fill, in: Capsule())
+            }
+        }
+        .contentShape(Capsule())
+    }
+}
+
+/// The message box: glass over the light in the classic look, the highest card of the window in relief.
+private struct ComposerSurface: ViewModifier {
+    let focused: Bool
+    let opaque: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if Relief.isOn {
+            let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+            content
+                .background(RaisedSurface(shape: shape, height: .box))
+                .overlay(shape.strokeBorder(focused ? DMTheme.borderFocused : .clear, lineWidth: 1))
+                .animation(.easeOut(duration: 0.15), value: focused)
+        } else {
+            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+            content
+                .background(DMTheme.composerGlass, in: shape)
+                .background(DMTheme.canvas.opacity(opaque ? 1 : 0.4), in: shape)
+                .overlay(shape.strokeBorder(focused ? DMTheme.borderFocused : DMTheme.borderStrong))
+        }
+    }
+}
+
+private struct UserBubbleSurface: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        if Relief.isOn {
+            content.background(RaisedSurface(shape: shape, height: .bubble, colors: Relief.bubble))
+        } else {
+            content.background(DMTheme.userBubble, in: shape).overlay(shape.strokeBorder(DMTheme.userBubbleBorder, lineWidth: 1))
+        }
+    }
+}
+
+/// A notice: tinted in the classic look, a card with a coloured leading edge in relief.
+struct NoticeSurface: ViewModifier {
+    let tint: Color
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if Relief.isOn {
+            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+            content
+                .padding(.leading, 4)
+                .background { Rectangle().fill(tint).frame(width: 4).frame(maxWidth: .infinity, alignment: .leading).clipShape(shape) }
+                .background(RaisedSurface(shape: shape))
+        } else {
+            let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+            content.background(tint.opacity(0.09), in: shape).overlay(shape.strokeBorder(tint.opacity(0.32), lineWidth: 1))
+        }
+    }
+}
+
+/// The files of the panel lie in a tray.
+private struct FileTray: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        if Relief.isOn {
+            content.padding(5).frame(maxWidth: .infinity, alignment: .leading)
+                .background(WellSurface(shape: RoundedRectangle(cornerRadius: 8, style: .continuous)))
+        } else {
+            content
+        }
+    }
+}
+
+/// The part that slides between local and cloud.
+private struct SwitchKnob: View {
+    var body: some View {
+        if Relief.isOn { KeySurface(shape: Circle(), kind: .primary) } else { Circle().fill(DMTheme.accentFill) }
     }
 }

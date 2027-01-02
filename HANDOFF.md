@@ -3,9 +3,20 @@
 App nativa de macOS (SwiftUI, arm64) con un agente que usa modelos locales mediante el motor Splash, y Gemini o Claude como opción.
 
 ## Objetivo actual
-3.6.1 publicada en GitHub y en andersslabs.com el 2027-01-01. La web y los PDF se hacen en `../Webpage` (`pdf/build.py`).
+3.7.0: diseño en Relieve, seguir abierta sin ventanas y control remoto anunciado como «Próximamente». La web y los PDF se hacen en `../Webpage` (`pdf/build.py`).
 
-Siguiente idea del usuario, en otro chat: controlar la app desde un iPhone, con su web como intermediaria.
+## 3.7.0: control remoto (próximamente)
+- La versión pública solo lo anuncia: `RemoteFeature.isAvailable` es falso, Ajustes > Control remoto muestra `RemoteComingSoonView` con el interruptor desactivado, y al abrir la app no se crean claves ni conexiones. `DARKMATTER_REMOTE=1 ./package-app.sh <carpeta>` compila la versión de desarrollo.
+- El servidor de relevo y la app de iPhone no están en este repositorio. Las pruebas que los necesitan se omiten.
+- `remote/DarkMatterRemoteCore/` es el paquete compartido: protocolo, cifrado de extremo a extremo con CryptoKit, emparejamiento con QR y código de 6 dígitos, y revocación. Nada del iPhone corre en automático: los permisos se limitan a preguntar.
+
+## 3.7.0: base de tareas en segundo plano
+- Permitir, pausar, continuar, detener y enviar funcionan por `id` de chat y devuelven `ChatActionResult`. Cada petición de permiso tiene su `approvalID`: uno viejo no aprueba otro nuevo.
+- Los mensajes en espera se guardan en `ConversationRecord.pendingFollowUps`. Al abrir otra vez vuelven al cuadro; nada se envía solo.
+- `KeepAwake.swift` evita que la Mac se duerma mientras hay tareas y la suelta tras 10 minutos esperando un permiso.
+- `MenuBarKeepAlive.swift`: Ajustes > General «Mantener DarkMatter abierta al cerrar la ventana» (`dm_keep_alive_menu_bar`), apagado por defecto.
+- `Relief.swift` y `ReliefLogo.swift`: diseño en Relieve (`dm_relief_theme`), apagado por defecto.
+- Pendiente: en modo híbrido, una respuesta directa de la nube puede cerrar el motor que usa otro chat (`dm.stopLocalAgent` en `EngineManager.swift`).
 
 ## 3.6.1: acento azul claro y naranja
 - El azul violeta pasó a azul claro en botones, íconos, enlaces y la luz del cuadro de mensaje. Ajustes > General > «Acento naranja» usa el naranja del ícono; se guarda en `dm_orange_accent` y cambia al instante.
@@ -15,7 +26,7 @@ Siguiente idea del usuario, en otro chat: controlar la app desde un iPhone, con 
 
 ## 3.6.1: mensajes durante el trabajo y lectura sin saltos
 - `FollowUps.swift` tiene las piezas nuevas. Un mensaje enviado mientras el agente trabaja espera en `followUps` (por chat) y `readFollowUps()`, dentro de `runAgentLoop`, lo lee antes del siguiente paso. El chat guarda el texto tal cual; la nota para el modelo (`FollowUp.note`) solo va en la petición.
-- La nube directa y las imágenes no tienen pasos: `settleFollowUps` lo envía al terminar. Con Detener, Pausar o un error, el texto vuelve al cuadro (`returnFollowUps`). Los mensajes en espera no se guardan en disco: se pierden si se cierra la app.
+- La nube directa y las imágenes no tienen pasos: `settleFollowUps` lo envía al terminar. Con Detener, Pausar o un error, el texto vuelve al cuadro (`returnFollowUps`). Los mensajes en espera se guardan en disco (`pendingFollowUps`) y al reabrir la app vuelven al cuadro sin enviarse solos.
 - Con texto escrito, el botón Enviar ocupa el lugar de Pausar; Detener sigue siempre visible.
 - `ChatFollow` decide si el chat baja solo: se apaga cuando el usuario sube y vuelve al llegar al final. `JumpToLatestButton` muestra tres puntos (escribiendo), una mano (pide permiso) o una flecha (terminó).
 - «Settings…» del menú lo pone la escena `Settings`; no añadir otro.
@@ -67,7 +78,7 @@ Siguiente idea del usuario, en otro chat: controlar la app desde un iPhone, con 
 - Web: `../Webpage` (sin git; español con `node i18n/build-es.mjs --touch`, se publica con Wrangler).
 
 ## Compilar y probar
-- En `DarkMatterApp/`: `swift build` y `swift test`. Última vez: 198 pruebas, 0 fallos, 16 omitidas (11 renders que piden `DM_RENDER_DIR` y 5 que piden un modelo real). `testRealPhotoEdit` (`DM_REAL_PHOTO` y `DM_RENDER_DIR`) pasó: 78 s a 768 px. Con `DM_REAL_MODEL`, `testRealEngineOpensAgainAfterItCloses` cierra Qwen4 a mitad de una tarea: pasó.
+- En `DarkMatterApp/`: `swift build` y `swift test`. En `remote/DarkMatterRemoteCore/`: `swift test`. Se omiten los renders que piden `DM_RENDER_DIR`, las pruebas que piden un modelo real y las que piden el servidor de relevo.
 - `EngineManager` cierra al crearse el motor que nombra `engine.pid`. Por eso ese archivo depende de `AgentStore.stateDir`: antes las pruebas cerraban el motor que el usuario tenía abierto.
 - `./package-app.sh`: con DarkMatter cerrada, actualiza `build/` y `/Applications`. Pide Xcode 26 o posterior y Splash.app instalada.
 - `./package-app.sh <carpeta>`: solo crea el ZIP y su SHA-256.

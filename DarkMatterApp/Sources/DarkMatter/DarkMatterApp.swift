@@ -3,6 +3,8 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var store: AgentStore?
+    weak var mainWindow: NSWindow?
+    var openMainWindow: (() -> Void)?
     private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -11,10 +13,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.appearance = nil
         NSApp.activate(ignoringOtherApps: true)
         installTerminationSignals()
+        DockIcon.start()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        KeepAlivePolicy.shouldTerminateAfterLastWindowClosed(
+            keepAliveEnabled: KeepAliveSettings.isEnabled()
+        )
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            showMainWindow()
+        }
+        return true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let hasRunning = MainActor.assumeIsolated {
+            (store?.coordinator.anyRunning ?? false) || (store?.isGeneratingImage ?? false)
+        }
+        return KeepAlivePolicy.terminationReply(
+            keepAliveEnabled: KeepAliveSettings.isEnabled(),
+            hasRunningTask: hasRunning,
+            confirmQuit: {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = KeepAlivePolicy.confirmQuitAlertTitle()
+                alert.informativeText = KeepAlivePolicy.confirmQuitAlertMessage()
+                alert.addButton(withTitle: KeepAlivePolicy.cancelQuitButtonTitle())
+                alert.addButton(withTitle: KeepAlivePolicy.confirmQuitButtonTitle())
+                NSApp.activate(ignoringOtherApps: true)
+                return alert.runModal() == .alertSecondButtonReturn
+            }
+        )
+    }
+
+    func showMainWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let existing = mainWindow, existing.identifier?.rawValue == DarkMatterWindowID.main {
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+        if let existing = NSApp.windows.first(where: { $0.identifier?.rawValue == DarkMatterWindowID.main }) {
+            mainWindow = existing
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+        openMainWindow?()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -44,38 +90,49 @@ struct DarkMatterApp: App {
     /// Observed so that the menu bar changes language too.
     @AppStorage(WindowLayout.sidebarHiddenKey) private var sidebarHidden = false
     @AppStorage(L10n.languageKey) private var languageRaw: String = AppLanguage.system.rawValue
+    @AppStorage(KeepAliveSettings.key) private var keepAliveMenuBar = false
+    @Environment(\.openWindow) private var openWindow
 
     init() { PrivateNetwork.start() }
 
     var body: some Scene {
-        WindowGroup("DarkMatter") {
+        Window("DarkMatter", id: DarkMatterWindowID.main) {
             ContentView(store: store)
                 .font(DMFont.regular(13.5))
-                .onAppear {
+                .background(MainWindowConfigurator { window in
                     appDelegate.store = store
-                    if let window = NSApp.windows.first {
-                        window.isOpaque = false
-                        window.backgroundColor = .clear
-                        window.titlebarAppearsTransparent = true
-                        window.titleVisibility = .hidden
-                        window.styleMask.insert(.fullSizeContentView)
-                        window.isMovableByWindowBackground = true
+                    appDelegate.mainWindow = window
+                    appDelegate.openMainWindow = { [openWindow] in
+                        openWindow(id: DarkMatterWindowID.main)
                     }
-                }
+                })
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1320, height: 820)
         .commands {
             // "Settings…" (⌘,) comes from the Settings scene below; adding one here shows it twice.
             CommandGroup(replacing: .newItem) {
-                Button(L10n.newChat) { store.startNew() }
-                    .keyboardShortcut("n", modifiers: .command)
-                Button(L10n.t("New Work Chat", "Nuevo chat de trabajo")) { store.startKind = .work; store.startNew() }
-                    .keyboardShortcut("n", modifiers: [.command, .option])
-                Button(L10n.t("New Project…", "Nuevo proyecto…")) { store.showNewProjectSheet = true }
-                    .keyboardShortcut("n", modifiers: [.command, .shift])
-                Button("\(L10n.attachWorkspace)…") { store.pickWorkspace() }
-                    .keyboardShortcut("o", modifiers: .command)
+                Button(L10n.newChat) {
+                    store.startNew()
+                    appDelegate.showMainWindow()
+                }
+                .keyboardShortcut("n", modifiers: .command)
+                Button(L10n.t("New Work Chat", "Nuevo chat de trabajo")) {
+                    store.startKind = .work
+                    store.startNew()
+                    appDelegate.showMainWindow()
+                }
+                .keyboardShortcut("n", modifiers: [.command, .option])
+                Button(L10n.t("New Project…", "Nuevo proyecto…")) {
+                    appDelegate.showMainWindow()
+                    store.showNewProjectSheet = true
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+                Button("\(L10n.attachWorkspace)…") {
+                    appDelegate.showMainWindow()
+                    store.pickWorkspace()
+                }
+                .keyboardShortcut("o", modifiers: .command)
             }
             CommandGroup(replacing: .saveItem) {
                 Button(L10n.save) { store.saveOpenFile() }
@@ -97,6 +154,14 @@ struct DarkMatterApp: App {
                 Divider()
             }
             CommandMenu(L10n.t("Chat", "Chat")) { ChatCommands(store: store) }
+        }
+
+        // SwiftUI writes this value on every update. Saving an equal one would count as a change of the
+        // settings, redraw the window and start again without end.
+        MenuBarExtra(isInserted: .init(get: { keepAliveMenuBar }, set: { if $0 != keepAliveMenuBar { keepAliveMenuBar = $0 } })) {
+            DarkMatterMenuBarContent(store: store, coordinator: store.coordinator, appDelegate: appDelegate)
+        } label: {
+            DarkMatterMenuBarLabel(store: store, coordinator: store.coordinator)
         }
 
         Settings {
@@ -158,10 +223,11 @@ struct SettingsWindow: View {
     @AppStorage("dm_appearance") private var appearanceRaw = AppearancePreference.system.rawValue
     @AppStorage(L10n.languageKey) private var languageRaw = AppLanguage.system.rawValue
     @AppStorage(DMTheme.Palette.orangeKey) private var orangeAccent = false
+    @AppStorage(Relief.key) private var relief = false
 
     var body: some View {
         SettingsWorkspaceView(store: store, engine: store.engine)
-            .id("\(languageRaw) \(orangeAccent)")
+            .id("\(languageRaw) \(orangeAccent) \(relief)")
             .environment(\.locale, L10n.locale)
             .preferredColorScheme((AppearancePreference(rawValue: appearanceRaw) ?? .system).colorScheme)
             .frame(width: 880, height: 640)

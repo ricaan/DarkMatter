@@ -4,7 +4,7 @@
 # Sin carpeta actualiza build/ y la copia de /Applications, que es la que abre el Dock. No toca dist/. Origen del motor: SPLASH_RUNTIME o la Splash.app instalada.
 set -euo pipefail
 
-VERSION="3.6.1"
+VERSION="3.7.0"
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 APP="$ROOT/build/DarkMatter.app"
 INSTALLED="/Applications/DarkMatter.app"
@@ -17,7 +17,10 @@ if [[ -z "$RELEASE_DIR" ]] && pgrep -f "DarkMatter.app/Contents/MacOS/DarkMatter
   echo "ERROR: cierra DarkMatter antes de empaquetar." >&2; exit 1
 fi
 
-(cd "$ROOT/DarkMatterApp" && swift build -c release --scratch-path .build/rel)
+# El control remoto desde iPhone todavía no es público: DARKMATTER_REMOTE=1 lo incluye para desarrollo.
+FLAGS=()
+[[ "${DARKMATTER_REMOTE:-}" == 1 ]] && FLAGS=(-Xswiftc -DDARKMATTER_REMOTE)
+(cd "$ROOT/DarkMatterApp" && swift build -c release --scratch-path .build/rel ${FLAGS[@]+"${FLAGS[@]}"})
 
 # iCloud añade metadatos a las carpetas del Escritorio que impiden firmar: se arma fuera y se copia.
 WORK="$(mktemp -d)"

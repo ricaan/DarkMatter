@@ -163,6 +163,26 @@ enum ApprovalDecision {
     case deny
 }
 
+/// Origin of a conversation action: the local Mac window or a remote controller.
+enum ChatActionOrigin: String, Codable, Equatable, Sendable {
+    case window
+    case remote
+}
+
+/// Outcome of an action addressed to a specific conversation by ID.
+enum ChatActionResult: Equatable, Sendable {
+    /// The action was applied.
+    case done
+    /// The conversation does not exist or was deleted.
+    case notFound
+    /// The conversation's workspace folder no longer exists on disk.
+    case folderMissing
+    /// The target state (pending approval or pause) is no longer current.
+    case stale
+    /// The action cannot be performed right now.
+    case unavailable
+}
+
 enum InspectorTab: String, CaseIterable, Identifiable {
     case editor
     case changes
@@ -517,4 +537,5 @@ struct ConversationRecord: Codable {
     var messages: [SavedMessage]
     var paused: PauseRecord? = nil
     var tutor: Bool? = nil
+    var pendingFollowUps: [SavedFollowUp]? = nil
 }

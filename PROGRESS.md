@@ -46,3 +46,5 @@
 - [x] Ícono nuevo con versión clara y oscura, y el mismo logo dentro de la app.
 - [x] Versión 3.6.0: editar fotos, permiso antes de la nube, menos batería, icono nuevo, arranque de Qwen4 de 15 a 7 s y auditoría de privacidad.
 - [x] Versión 3.6.1: mensajes mientras el agente trabaja, lectura sin saltos y acento azul claro o naranja.
+- [x] Versión 3.7.0: diseño en Relieve, seguir abierta sin ventanas, mensajes en espera guardados y control remoto anunciado.
+- [ ] Control remoto desde iPhone y app para iPhone.

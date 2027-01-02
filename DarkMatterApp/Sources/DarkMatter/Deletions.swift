@@ -93,8 +93,8 @@ struct DeletionNotices: ViewModifier {
                     }
                     .padding(.horizontal, 16)
                     .frame(height: 40)
-                    .background(DMTheme.surface, in: Capsule())
-                    .overlay(Capsule().strokeBorder(DMTheme.borderStrong))
+                    .background(Relief.isOn ? Relief.floating : DMTheme.surface, in: Capsule())
+                    .overlay(Capsule().strokeBorder(DMTheme.borderStrong, lineWidth: Relief.isOn ? 0.5 : 1))
                     .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
                     .padding(.bottom, 150) // above the message box
                     .transition(.opacity)

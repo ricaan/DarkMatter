@@ -119,7 +119,7 @@ private struct StudySheet<Content: View>: View {
         }
         .padding(22)
         .frame(width: 560, height: 460, alignment: .top)
-        .background(DMTheme.canvas)
+        .sheetSurface(DMTheme.canvas)
     }
 }
 
@@ -239,10 +239,11 @@ struct QuizSheet: View {
                                     Spacer(minLength: 0)
                                 }
                                 .padding(.horizontal, 12).padding(.vertical, 9)
-                                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(chosen != nil && option == q.card.answer ? DMTheme.success : DMTheme.borderStrong))
+                                .background { if Relief.isOn { KeySurface(shape: RoundedRectangle(cornerRadius: 9)) } }
+                                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(chosen != nil && option == q.card.answer ? DMTheme.success : Relief.isOn ? .clear : DMTheme.borderStrong))
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .plainKey()
                             .disabled(chosen != nil)
                             .accessibilityValue(chosen == nil ? "" : option == q.card.answer ? L10n.t("Correct answer", "Respuesta correcta") : option == chosen ? L10n.t("Your answer, wrong", "Tu respuesta, incorrecta") : "")
                         }
@@ -369,7 +370,7 @@ private struct EssaySheet: View {
                 Text(L10n.t("Or paste the rubric", "O pega la rúbrica")).font(DMFont.medium(13)).foregroundStyle(DMTheme.textPrimary)
                 TextEditor(text: $rubric)
                     .font(DMFont.regular(13)).scrollContentBackground(.hidden).padding(6)
-                    .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DMTheme.borderStrong))
+                    .well(RoundedRectangle(cornerRadius: 8), border: DMTheme.borderStrong)
             }
             HStack {
                 Text(L10n.t("It tells you what to improve. It does not write it for you.", "Te dice qué mejorar. No lo escribe por ti.")).font(DMFont.regular(12)).foregroundStyle(DMTheme.textMuted)

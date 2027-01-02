@@ -22,10 +22,7 @@ struct ImageCreatingCard: View {
             ZStack(alignment: .bottomTrailing) {
                 DotWave(side: cardSize)
                 .frame(width: cardSize, height: cardSize)
-                .background(
-                    DMTheme.surface.opacity(0.32),
-                    in: RoundedRectangle(cornerRadius: 24, style: .continuous)
-                )
+                .well(RoundedRectangle(cornerRadius: 24, style: .continuous), fill: DMTheme.surface.opacity(0.32), border: nil)
 
                 // Floating neutral gray percentage pill
                 Text("\(pct)%")
@@ -33,20 +30,26 @@ struct ImageCreatingCard: View {
                     .foregroundStyle(DMTheme.textSecondary)
                     .padding(.horizontal, 13)
                     .padding(.vertical, 6)
-                    .background(DMTheme.surface, in: Capsule())
-                    .overlay(Capsule().strokeBorder(DMTheme.borderStrong, lineWidth: 0.8))
-                    .shadow(color: .black.opacity(0.14), radius: 8, y: 2)
+                    .look { $0.background(RaisedSurface(shape: Capsule(), height: .row)) } classic: {
+                        $0.background(DMTheme.surface, in: Capsule())
+                            .overlay(Capsule().strokeBorder(DMTheme.borderStrong, lineWidth: 0.8))
+                            .shadow(color: .black.opacity(0.14), radius: 8, y: 2)
+                    }
                     .padding(10)
             }
             .frame(width: cardSize, height: cardSize)
 
             // Accurate linear progress bar + live stage, elapsed & remaining-time estimate
             VStack(alignment: .leading, spacing: 5) {
-                ProgressView(value: clamped)
-                    .progressViewStyle(.linear)
-                    .tint(DMTheme.textSecondary)
-                    .frame(width: cardSize)
-                    .animation(.easeOut(duration: 0.22), value: clamped)
+                if Relief.isOn {
+                    GrooveProgress(value: clamped).frame(width: cardSize)
+                } else {
+                    ProgressView(value: clamped)
+                        .progressViewStyle(.linear)
+                        .tint(DMTheme.textSecondary)
+                        .frame(width: cardSize)
+                        .animation(.easeOut(duration: 0.22), value: clamped)
+                }
 
                 TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
                     let secs = max(0, Int(ctx.date.timeIntervalSince(startedAt ?? ctx.date)))

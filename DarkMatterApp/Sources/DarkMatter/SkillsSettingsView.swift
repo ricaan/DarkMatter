@@ -55,11 +55,11 @@ struct SkillsSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 12)
                 Menu {
-                    Button(L10n.t("Install folder or ZIP…", "Instalar carpeta o ZIP…"), action: pick)
-                    Button(L10n.t("Create a skill…", "Crear una skill…")) { name = ""; about = ""; creating = true }
+                    Button(action: pick) { MenuText(L10n.t("Install folder or ZIP…", "Instalar carpeta o ZIP…"), "square.and.arrow.down") }
+                    Button { name = ""; about = ""; creating = true } label: { MenuText(L10n.t("Create a skill…", "Crear una skill…"), "plus") }
                     Divider()
-                    Button(L10n.t("Open skills folder", "Abrir carpeta de skills")) { NSWorkspace.shared.open(SkillManager.localSkillsDir) }
-                    Button(L10n.t("Reload", "Recargar")) { skills.reloadSkills() }
+                    Button { NSWorkspace.shared.open(SkillManager.localSkillsDir) } label: { MenuText(L10n.t("Open skills folder", "Abrir carpeta de skills"), "folder") }
+                    Button { skills.reloadSkills() } label: { MenuText(L10n.t("Reload", "Recargar"), "arrow.clockwise") }
                 } label: {
                     Label(L10n.t("Add", "Agregar"), systemImage: "plus")
                 }
@@ -81,7 +81,7 @@ struct SkillsSettingsView: View {
         .sheet(isPresented: $creating) { form }
     }
 
-    private var line: some View { Rectangle().fill(DMTheme.divider).frame(height: 1) }
+    private var line: some View { RowLine() }
 
     /// Skills of a project stay off until the user accepts them.
     private var projectNotice: some View {
@@ -98,11 +98,12 @@ struct SkillsSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 12)
-                Button(L10n.t("Trust and use", "Confiar y usar")) { skills.trustProject() }.buttonStyle(.bordered)
+                Button(L10n.t("Trust and use", "Confiar y usar")) { skills.trustProject() }.borderedKey()
             }
             .padding(.vertical, 14)
             line
         }
+        .settingsItem()
     }
 
     private func row(_ skill: DarkMatterSkill) -> some View {
@@ -122,11 +123,11 @@ struct SkillsSettingsView: View {
                 Spacer(minLength: 12)
                 if !skill.directoryPath.isEmpty {
                     Menu {
-                        Button(L10n.t("Edit SKILL.md", "Editar SKILL.md")) { NSWorkspace.shared.open(URL(fileURLWithPath: skill.skillFilePath)) }
-                        Button(L10n.showInFinder) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: skill.skillFilePath)]) }
+                        Button { NSWorkspace.shared.open(URL(fileURLWithPath: skill.skillFilePath)) } label: { MenuText(L10n.t("Edit SKILL.md", "Editar SKILL.md"), "pencil") }
+                        Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: skill.skillFilePath)]) } label: { MenuText(L10n.showInFinder, "folder") }
                         if skill.origin == .darkMatter {
                             Divider()
-                            Button(L10n.t("Delete…", "Eliminar…"), role: .destructive) { toDelete = skill }
+                            Button(role: .destructive) { toDelete = skill } label: { MenuText(L10n.t("Delete…", "Eliminar…"), "trash") }
                         }
                     } label: {
                         Image(systemName: "ellipsis").frame(width: 24, height: 24).contentShape(Rectangle())
@@ -146,6 +147,7 @@ struct SkillsSettingsView: View {
             .padding(.vertical, 13)
             line
         }
+        .settingsItem()
     }
 
     private var form: some View {
@@ -167,6 +169,7 @@ struct SkillsSettingsView: View {
         .textFieldStyle(.roundedBorder)
         .padding(20)
         .frame(width: 400)
+        .sheetSurface(nil)
     }
 
     private func pick() {

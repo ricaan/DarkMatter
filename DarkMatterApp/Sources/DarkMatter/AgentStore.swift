@@ -1,4 +1,5 @@
 import AppKit
+import DarkMatterRemoteCore
 import Foundation
 import SwiftUI
 
@@ -95,16 +96,121 @@ final class AgentStore: ObservableObject {
     private var tokenScaleByModel: [String: Double] = [:]
     static let maxAgentSteps = 42
     static let stepLimitWarning = 36
-    var handoffState = HandoffState()
+    private var fallbackHandoffState = HandoffState()
+    var handoffState: HandoffState {
+        get { currentConvId.flatMap { coordinator.session(for: $0)?.handoffState } ?? fallbackHandoffState }
+        set {
+            if let id = currentConvId, coordinator.hasSession(id) {
+                coordinator.updateSession(id) { $0.handoffState = newValue }
+            } else {
+                fallbackHandoffState = newValue
+            }
+        }
+    }
     private var isResumingHandoff = false
     private var chainByConv: [String: String] = [:]
+    private var latestConvByChain: [String: String] = [:]
     private var chainGoal: [String: String] = [:]
-    var stallRecoveryState: StallRecoveryState = .generating
-    var stallCountForCurrentTask: Int = 0
+    private var fallbackStallRecoveryState: StallRecoveryState = .generating
+    var stallRecoveryState: StallRecoveryState {
+        get { currentConvId.flatMap { coordinator.session(for: $0)?.stallRecoveryState } ?? fallbackStallRecoveryState }
+        set {
+            if let id = currentConvId, coordinator.hasSession(id) {
+                coordinator.updateSession(id) { $0.stallRecoveryState = newValue }
+            } else {
+                fallbackStallRecoveryState = newValue
+            }
+        }
+    }
+    private var fallbackStallCount: Int = 0
+    var stallCountForCurrentTask: Int {
+        get { currentConvId.flatMap { coordinator.session(for: $0)?.stallCount } ?? fallbackStallCount }
+        set {
+            if let id = currentConvId, coordinator.hasSession(id) {
+                coordinator.updateSession(id) { $0.stallCount = newValue }
+            } else {
+                fallbackStallCount = newValue
+            }
+        }
+    }
     @Published var lastAutoReason: String = ""
 
     @Published var isRunning: Bool = false
-    @Published var isGeneratingImage: Bool = false
+    @Published var isGeneratingImage: Bool = false { didSet { reconcileKeepAwake() } }
+    var keepAwake = KeepAwakeManager(provider: isRunningTests ? NoOpSleepActivityProvider() : ProcessInfoSleepActivityProvider())
+    lazy var remoteConnection: RemoteConnection = {
+        let router = RemoteRouter(
+            store: self,
+            requestStoreURL: Self.stateDir.appendingPathComponent("remote-requests.json")
+        )
+        return RemoteConnection(router: router)
+    }()
+
+    /// Enables remote control on demand (never called automatically when off).
+    /// Fix #16: NEVER falls back to an ephemeral identity if the Keychain fails.
+    @discardableResult
+    func enableRemoteControl(
+        relayURLString: String,
+        identityLoader: (() throws -> DeviceIdentity)? = nil
+    ) -> Bool {
+        let normalizedURL: URL
+        do {
+            normalizedURL = try RemoteRelayURL.httpBaseURL(from: relayURLString)
+        } catch {
+            remoteConnection.reportSetupError(
+                L10n.t("Invalid relay URL. Use https://.", "URL del servidor inválida. Usa https://.")
+            )
+            return false
+        }
+        let identity: DeviceIdentity
+        do {
+            if let identityLoader {
+                identity = try identityLoader()
+            } else {
+                identity = try KeychainIdentityStore.loadOrCreate(accountKey: "mac-identity", deviceIDPrefix: "mac")
+            }
+        } catch {
+            remoteConnection.configure(relayBaseURL: normalizedURL, macIdentity: nil)
+            remoteConnection.reportSetupError(
+                L10n.t("Could not access Keychain for device identity. Remote control will not connect.",
+                       "No se pudo acceder al Llavero para la identidad del dispositivo. El control remoto no se conectará.")
+            )
+            return false
+        }
+        remoteConnection.configure(relayBaseURL: normalizedURL, macIdentity: identity)
+        return remoteConnection.enable()
+    }
+
+    /// Restores remote control at launch ONLY if `dm_remote_control_enabled` is true (Fix #15).
+    /// When false, touches ZERO sockets, timers, or Keychain items.
+    func restoreRemoteControlIfEnabled(
+        defaults: UserDefaults = .standard,
+        identityLoader: (() throws -> DeviceIdentity)? = nil
+    ) {
+        guard defaults.bool(forKey: RemoteConnection.enabledKey) else { return }
+        let urlStr = defaults.string(forKey: RemoteConnection.relayURLKey) ?? RemoteConnection.defaultRelayURLString
+        _ = enableRemoteControl(relayURLString: urlStr, identityLoader: identityLoader)
+    }
+
+    /// Loads or creates the Mac's Account ID when the user opens Settings > Remote Control (Fix #40),
+    /// so it can be copied into Cloudflare `ALLOWED_ACCOUNTS` before enabling.
+    func loadOrCreateRemoteAccountID() -> Result<String, Error> {
+        if let existing = remoteConnection.accountID {
+            return .success(existing)
+        }
+        do {
+            let identity = try KeychainIdentityStore.loadOrCreate(accountKey: "mac-identity", deviceIDPrefix: "mac")
+            let urlStr = UserDefaults.standard.string(forKey: RemoteConnection.relayURLKey) ?? RemoteConnection.defaultRelayURLString
+            if let url = try? RemoteRelayURL.httpBaseURL(from: urlStr) {
+                remoteConnection.configure(relayBaseURL: url, macIdentity: identity)
+            } else {
+                remoteConnection.setIdentityOnly(identity)
+            }
+            return .success(DeviceIdentity.accountID(fromMacPublicKey: identity.publicKeyData))
+        } catch {
+            return .failure(error)
+        }
+    }
     @Published var imageGenProgress: Double = 0.0
     @Published var imageGenStage: String = ""
     @Published var imageGenStartedAt: Date? = nil
@@ -118,6 +224,26 @@ final class AgentStore: ObservableObject {
     @Published var pendingApproval: PendingApprovalItem? = nil
     @Published var canPause: Bool = false
     @Published var isPausing: Bool = false
+    /// Window composer draft kept on `AgentStore` so closing and reopening the window never loses it.
+    @Published var composerDraft: String = ""
+
+    /// Appends text to `returnedDraft` in order so consecutive returns without an open window never overwrite earlier text.
+    func appendReturnedDraft(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let existing = returnedDraft, !existing.isEmpty {
+            returnedDraft = existing + "\n\n" + text
+        } else {
+            returnedDraft = text
+        }
+    }
+
+    /// Applies any pending `returnedDraft` (including ones produced while no window was open) into `composerDraft`.
+    func absorbReturnedDraft() {
+        guard let text = returnedDraft else { return }
+        returnedDraft = nil
+        composerDraft = composerDraft.isEmpty ? text : text + "\n\n" + composerDraft
+    }
     /// While the current step can still be cut short with a second click.
     @Published var canPauseNow: Bool = false
     @Published var paused: PauseRecord? = nil
@@ -224,7 +350,25 @@ final class AgentStore: ObservableObject {
                 }
             }
         }
-        coordinator.onTaskEnd = { [weak self] id in self?.settleFollowUps(id) }
+        coordinator.onTaskEnd = { [weak self] id in
+            self?.settleFollowUps(id)
+            self?.reconcileKeepAwake()
+        }
+        coordinator.onStateChanged = { [weak self] in self?.reconcileKeepAwake() }
+        if RemoteFeature.isAvailable, !Self.isRunningTests, UserDefaults.standard.bool(forKey: RemoteConnection.enabledKey) {
+            Task { @MainActor [weak self] in
+                self?.restoreRemoteControlIfEnabled()
+            }
+        }
+    }
+
+    func reconcileKeepAwake() {
+        keepAwake.reconcile(
+            runningCount: coordinator.runningConversationIDs.count,
+            queuedCount: coordinator.queuedConversationIDs.count,
+            approvalPendingCount: coordinator.approvalPendingIDs.count,
+            generatingImage: isGeneratingImage
+        )
     }
 
     // MARK: - Class Folders (dedicated folder + local PDF/PPTX/DOCX indexing)
@@ -374,15 +518,18 @@ final class AgentStore: ObservableObject {
     func startInBackground(_ text: String, workspace: URL, mode: PermissionMode) -> String {
         let id = String(UUID().uuidString.prefix(12))
         let title = String(text.prefix(44)) + (text.count > 44 ? "…" : "")
-        handoffState.resetForNewTask()
         coordinator.ensureSession(id: id, title: title, workspaceURL: workspace)
         coordinator.updateSession(id) { s in
             s.ownMode = mode
+            s.actionOrigin = .window
+            s.handoffState.resetForNewTask()
+            s.stallCount = 0
+            s.stallRecoveryState = .generating
             s.apiHistory = [SavedMessage(role: "user", content: text, timestamp: Date())]
             s.messages = [UIMessage(role: .user, text: text, timestamp: Date())]
         }
         saveConversationSnapshot(id: id, title: title, workspacePath: workspace.path, messages: coordinator.session(for: id)?.apiHistory ?? [])
-        _ = coordinator.beginTask(id: id) { [weak self] in await self?.runAgentLoop(convID: id, rawUserText: text) }
+        _ = coordinator.beginTask(id: id, kind: .local) { [weak self] in await self?.runAgentLoop(convID: id, rawUserText: text) }
         return id
     }
 
@@ -1119,15 +1266,25 @@ final class AgentStore: ObservableObject {
            }() {
             effectiveDate = existingRec.updatedAt
         }
+        let liveSession = coordinator.session(for: id)
+        // Preserve original workspacePath on disk when the window fell back to another folder.
+        let persistedWorkspacePath: String = {
+            if let liveSession, liveSession.usesFallbackWorkspace, !liveSession.originalWorkspacePath.isEmpty {
+                return liveSession.originalWorkspacePath
+            }
+            return workspacePath
+        }()
+        let allSavedFollowUps: [SavedFollowUp] = (liveSession?.recoveredFollowUps ?? []) + (liveSession?.followUps.map(\.saved) ?? [])
         let rec = ConversationRecord(
             chainId: chainByConv[id],
             id: id,
             title: title,
             updatedAt: effectiveDate,
-            workspacePath: workspacePath,
+            workspacePath: persistedWorkspacePath,
             messages: messages,
-            paused: coordinator.session(for: id)?.paused,
-            tutor: coordinator.session(for: id)?.tutor == true ? true : nil
+            paused: liveSession?.paused,
+            tutor: liveSession?.tutor == true ? true : nil,
+            pendingFollowUps: allSavedFollowUps.isEmpty ? nil : allSavedFollowUps
         )
         let job = ConversationWriter.Job(record: rec, file: fileURL, transcript: transcriptURL(rec))
         if inBackground {
@@ -1157,8 +1314,10 @@ final class AgentStore: ObservableObject {
         )
         coordinator.updateSession(id) { s in
             s.title = currentConvTitle
-            s.workspaceURL = workspaceURL
-            s.workspaceBeforeTemp = workspaceBeforeTemp
+            if !s.usesFallbackWorkspace {
+                s.workspaceURL = workspaceURL
+                s.workspaceBeforeTemp = workspaceBeforeTemp
+            }
             s.activeClassId = activeClassId
             s.activeClassSubfolder = activeClassSubfolder
             s.tutor = tutorMode
@@ -1172,12 +1331,15 @@ final class AgentStore: ObservableObject {
     }
 
     private func applySessionToView(_ state: ConversationSessionState) {
+        let switching = (currentConvId != state.id)
         currentConvId = state.id
         currentConvTitle = state.title
         workspaceURL = state.workspaceURL
         workspaceBeforeTemp = state.workspaceBeforeTemp
-        activeClassId = state.activeClassId
-        activeClassSubfolder = state.activeClassSubfolder
+        if switching {
+            activeClassId = state.activeClassId
+            activeClassSubfolder = state.activeClassSubfolder
+        }
         if tutorMode != state.tutor { tutorMode = state.tutor }
         messages = state.messages
         apiHistory = state.apiHistory
@@ -1265,37 +1427,45 @@ final class AgentStore: ObservableObject {
         return grouped
     }
 
-    func loadConversation(_ id: String) {
-        if currentConvId == id, let live = coordinator.session(for: id) {
-            applySessionToView(live)
-            return
-        }
-        // Preserve current chat state in coordinator & on disk WITHOUT stopping background generation!
-        commitActiveViewToCoordinator()
-        if let prevId = currentConvId, let prev = coordinator.session(for: prevId), !prev.apiHistory.isEmpty {
-            saveConversationSnapshot(id: prev.id, title: prev.title, workspacePath: prev.workspaceURL.path, messages: prev.apiHistory, bumpDate: false)
-        } else if let curId = currentConvId, !apiHistory.isEmpty {
-            saveConversationSnapshot(id: curId, title: currentConvTitle, workspacePath: workspaceURL.path, messages: apiHistory, bumpDate: false)
-        }
+    private enum LoadedSessionResult {
+        case loaded(ConversationSessionState)
+        case notFound
+        case folderMissing
+    }
 
-        // If target conversation already has a live session in coordinator (e.g. still generating in background),
-        // restore it directly so streamed chunks are preserved seamlessly!
+    /// Returns the in-memory session for `id`, or loads it from disk into the coordinator
+    /// without touching the active view (`currentConvId`, `messages`, `workspaceURL`, etc.).
+    /// When `allowWorkspaceFallback` is `false` and `requireWorkspaceFolder` is `true`, a missing
+    /// workspace folder (or a session currently using a fallback folder) returns `.folderMissing`.
+    private func loadSessionForAction(
+        _ id: String,
+        allowWorkspaceFallback: Bool = false,
+        requireWorkspaceFolder: Bool = true
+    ) -> LoadedSessionResult {
+        guard !deletedConvIds.contains(id) else { return .notFound }
         if let existing = coordinator.session(for: id) {
-            applySessionToView(existing)
-            if !existing.isRunning { returnFollowUps(id) }
-            refreshTree()
-            return
+            if !allowWorkspaceFallback && requireWorkspaceFolder {
+                let folderMissing = existing.usesFallbackWorkspace
+                    || !FileManager.default.fileExists(atPath: existing.workspaceURL.path)
+                if folderMissing { return .folderMissing }
+            }
+            return .loaded(existing)
         }
-
         chatWriter.flush()
+        guard !deletedConvIds.contains(id) else { return .notFound }
         let url = Self.convsDir.appendingPathComponent("\(id).json")
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let data = try? Data(contentsOf: url),
-              let rec = try? decoder.decode(ConversationRecord.self, from: data) else { return }
+              let rec = try? decoder.decode(ConversationRecord.self, from: data),
+              rec.id == id else { return .notFound }
 
+        let folderExists = FileManager.default.fileExists(atPath: rec.workspacePath)
+        if !folderExists && !allowWorkspaceFallback && requireWorkspaceFolder {
+            return .folderMissing
+        }
         let baseWorkspace = workspaceBeforeTemp ?? workspaceURL
-        let recWorkspace = FileManager.default.fileExists(atPath: rec.workspacePath)
+        let recWorkspace = folderExists
             ? URL(fileURLWithPath: rec.workspacePath)
             : baseWorkspace
         let tempBefore: URL? = (recWorkspace.resolvingSymlinksInPath().path != baseWorkspace.resolvingSymlinksInPath().path)
@@ -1307,16 +1477,17 @@ final class AgentStore: ObservableObject {
             let waiting = Set(TaskPause.unansweredCalls(in: rec.messages).map(\.id))
             grouped[last].toolCalls.removeAll { waiting.contains($0.id) }
         }
-        let state = coordinator.ensureSession(
+        _ = coordinator.ensureSession(
             id: rec.id,
             title: rec.title,
             workspaceURL: recWorkspace,
             workspaceBeforeTemp: tempBefore
         )
-        _ = state
         coordinator.updateSession(rec.id) { s in
             s.title = rec.title
             s.workspaceURL = recWorkspace
+            s.originalWorkspacePath = rec.workspacePath
+            s.usesFallbackWorkspace = !folderExists
             s.workspaceBeforeTemp = tempBefore
             s.messages = grouped
             s.apiHistory = rec.messages
@@ -1324,13 +1495,92 @@ final class AgentStore: ObservableObject {
             s.modelAlert = nil
             s.isRunning = false
             s.paused = rec.paused
+            s.ownMode = rec.paused?.ownMode
             s.tutor = rec.tutor ?? false
+            // Disk-saved follow-ups are kept separate from active `followUps` so remote sends/resumes never auto-send them.
+            s.followUps = []
+            s.recoveredFollowUps = rec.pendingFollowUps ?? []
             s.checkpoint = FileCheckpoint.load(rec.id)
             s.statusText = rec.paused?.title ?? L10n.t("Ready", "Listo")
         }
-        if let loaded = coordinator.session(for: rec.id) {
-            applySessionToView(loaded)
+        guard let loaded = coordinator.session(for: rec.id) else { return .notFound }
+        return .loaded(loaded)
+    }
+
+    /// Returns the in-memory session for `id`, or loads it from disk into the coordinator
+    /// without touching the active view. Returns `nil` if deleted, missing, or its folder is gone.
+    @discardableResult
+    func ensureSessionLoaded(_ id: String) -> ConversationSessionState? {
+        if case .loaded(let session) = loadSessionForAction(id, allowWorkspaceFallback: false, requireWorkspaceFolder: true) {
+            return session
         }
+        return nil
+    }
+
+    /// Returns disk-recovered follow-ups (text + existing attachment paths) to the window composer when the user opens the chat.
+    private func recoverSavedFollowUpsToWindow(_ id: String) {
+        guard currentConvId == id,
+              let recovered = coordinator.session(for: id)?.recoveredFollowUps,
+              !recovered.isEmpty else { return }
+        mutateSession(id) { s in s.recoveredFollowUps = [] }
+        if let snap = coordinator.session(for: id), !snap.apiHistory.isEmpty {
+            saveConversationSnapshot(id: snap.id, title: snap.title, workspacePath: snap.workspaceURL.path, messages: snap.apiHistory, bumpDate: false)
+        }
+        let text = recovered.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
+        if !text.isEmpty { appendReturnedDraft(text) }
+
+        let allPaths = recovered.flatMap(\.attachmentPaths)
+        if !allPaths.isEmpty {
+            var existingURLs: [URL] = []
+            var missingNames: [String] = []
+            for path in allPaths {
+                if FileManager.default.fileExists(atPath: path) {
+                    existingURLs.append(URL(fileURLWithPath: path))
+                } else {
+                    missingNames.append(URL(fileURLWithPath: path).lastPathComponent)
+                }
+            }
+            if !existingURLs.isEmpty {
+                attachFilesAsync(existingURLs)
+            }
+            if !missingNames.isEmpty {
+                let list = missingNames.joined(separator: ", ")
+                let msg = L10n.t(
+                    "Some previously attached files are no longer on disk: \(list)",
+                    "Algunos archivos adjuntos ya no están en disco: \(list)"
+                )
+                mutateSession(id) { s in
+                    s.modelAlert = ModelAlert(
+                        id: "missing-followup-attachments",
+                        severity: .warning,
+                        title: L10n.t("Missing attachment", "Archivo adjunto no encontrado"),
+                        message: msg
+                    )
+                }
+            }
+        }
+    }
+
+    func loadConversation(_ id: String) {
+        guard !deletedConvIds.contains(id) else { return }
+        if currentConvId == id, let live = coordinator.session(for: id) {
+            applySessionToView(live)
+            recoverSavedFollowUpsToWindow(id)
+            return
+        }
+        // Preserve current chat state in coordinator & on disk WITHOUT stopping background generation!
+        commitActiveViewToCoordinator()
+        if let prevId = currentConvId, let prev = coordinator.session(for: prevId), !prev.apiHistory.isEmpty {
+            saveConversationSnapshot(id: prev.id, title: prev.title, workspacePath: prev.workspaceURL.path, messages: prev.apiHistory, bumpDate: false)
+        } else if let curId = currentConvId, !apiHistory.isEmpty {
+            saveConversationSnapshot(id: curId, title: currentConvTitle, workspacePath: workspaceURL.path, messages: apiHistory, bumpDate: false)
+        }
+
+        // Reuse the in-memory session (e.g. still generating in background) or hydrate from disk.
+        guard case .loaded(let loaded) = loadSessionForAction(id, allowWorkspaceFallback: true, requireWorkspaceFolder: false) else { return }
+        applySessionToView(loaded)
+        recoverSavedFollowUpsToWindow(id)
+        if !loaded.isRunning { returnFollowUps(id) }
         refreshTree()
     }
 
@@ -1403,42 +1653,94 @@ final class AgentStore: ObservableObject {
         latestMetrics = "Ready"
     }
 
+    /// Remote actions never run in `.auto`: at most `.ask`, or `.readonly` if the window or original task is read-only.
+    func cappedRemotePermissionMode(existingOwnMode: PermissionMode?) -> PermissionMode {
+        if permissionMode == .readonly || existingOwnMode == .readonly {
+            return .readonly
+        }
+        return .ask
+    }
+
+    /// Resolves an older conversation ID in a handoff chain to the latest active conversation ID of that chain.
+    func resolveChainHead(_ id: String) -> String {
+        let chain = chainKey(id)
+        if let latest = latestConvByChain[chain] {
+            return latest
+        }
+        if let newest = conversations.first(where: { chainKey($0.id) == chain })?.id {
+            return newest
+        }
+        return id
+    }
+
     // MARK: - Approvals & Stop
 
     func resolveApproval(_ decision: ApprovalDecision) {
-        guard let id = currentConvId else { return }
-        coordinator.resolveApproval(for: id, decision: decision)
-        if let updated = coordinator.session(for: id) {
+        guard let id = currentConvId, let approvalID = coordinator.session(for: id)?.pendingApproval?.id else { return }
+        _ = resolveApproval(decision, for: id, approvalID: approvalID)
+    }
+
+    @discardableResult
+    func resolveApproval(_ decision: ApprovalDecision, for id: String, approvalID: String) -> ChatActionResult {
+        guard !deletedConvIds.contains(id) else { return .notFound }
+        let targetID = resolveChainHead(id)
+        let session: ConversationSessionState
+        // Denying is always safe even if the workspace folder disappeared; approving requires the folder.
+        switch loadSessionForAction(targetID, allowWorkspaceFallback: false, requireWorkspaceFolder: decision != .deny) {
+        case .loaded(let s): session = s
+        case .notFound: return .notFound
+        case .folderMissing: return .folderMissing
+        }
+        guard let pending = session.pendingApproval, pending.id == approvalID else { return .stale }
+        coordinator.resolveApproval(for: targetID, decision: decision)
+        if currentConvId == targetID, let updated = coordinator.session(for: targetID) {
             applySessionToView(updated)
         }
+        return .done
     }
 
     func stopGeneration() {
         guard let id = currentConvId else { return }
-        stopGeneration(for: id)
+        _ = stopGeneration(for: id)
     }
 
-    func stopGeneration(for id: String) {
-        let wasActiveSlot = coordinator.cancel(id)
+    @discardableResult
+    func stopGeneration(for id: String) -> ChatActionResult {
+        guard !deletedConvIds.contains(id) else { return .notFound }
+        let targetID = resolveChainHead(id)
+        guard !deletedConvIds.contains(targetID) else { return .notFound }
+        guard let session = coordinator.session(for: targetID) else {
+            switch loadSessionForAction(targetID, allowWorkspaceFallback: false, requireWorkspaceFolder: false) {
+            case .loaded: return .unavailable
+            case .notFound: return .notFound
+            case .folderMissing: return .folderMissing
+            }
+        }
+        guard session.isRunning || session.isQueued else { return .unavailable }
+        let wasActiveSlot = coordinator.cancel(targetID)
         if wasActiveSlot {
             ActiveSubprocessRegistry.terminateAsync(owner: .agent)
         }
-        if currentConvId == id, let updated = coordinator.session(for: id) {
+        if currentConvId == targetID, let updated = coordinator.session(for: targetID) {
             applySessionToView(updated)
         }
-        returnFollowUps(id)
+        returnFollowUps(targetID)
+        return .done
     }
 
     // MARK: - Messages sent while it works
 
     private func addFollowUp(_ text: String, to id: String) {
         guard !attachedFiles.contains(where: \.isProcessing) else {
-            returnedDraft = text
+            appendReturnedDraft(text)
             return
         }
-        let item = FollowUp(text: text, attachments: attachedFiles)
+        let item = FollowUp(text: text, attachments: attachedFiles, origin: .window)
         attachedFiles = []
         mutateSession(id) { s in s.followUps.append(item) }
+        if let snap = coordinator.session(for: id), !snap.apiHistory.isEmpty {
+            saveConversationSnapshot(id: snap.id, title: snap.title, workspacePath: snap.workspaceURL.path, messages: snap.apiHistory, bumpDate: false)
+        }
     }
 
     /// Puts a message the agent has not read back in the message box; without `item`, all of them.
@@ -1448,23 +1750,48 @@ final class AgentStore: ObservableObject {
         let back = item.map { one in all.filter { $0 == one } } ?? all
         guard !back.isEmpty else { return }
         mutateSession(id) { s in s.followUps.removeAll { back.contains($0) } }
+        if let snap = coordinator.session(for: id), !snap.apiHistory.isEmpty {
+            saveConversationSnapshot(id: snap.id, title: snap.title, workspacePath: snap.workspaceURL.path, messages: snap.apiHistory, bumpDate: false)
+        }
         attachedFiles = back.flatMap(\.attachments) + attachedFiles
         let text = back.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
-        if !text.isEmpty { returnedDraft = text }
+        if !text.isEmpty { appendReturnedDraft(text) }
     }
 
     /// Some answers have no next step (the cloud, a picture): what was sent meanwhile goes as the next message.
     private func settleFollowUps(_ id: String) {
-        guard currentConvId == id, let session = coordinator.session(for: id), !session.isRunning, !session.followUps.isEmpty else { return }
+        guard let session = coordinator.session(for: id), !session.isRunning, !session.followUps.isEmpty else { return }
         guard session.paused == nil, let last = session.messages.last, last.role == .assistant, last.errorText == nil else {
-            returnFollowUps(id)
+            if currentConvId == id { returnFollowUps(id) }
             return
         }
+
+        // Never mix remote and window follow-ups; remote items always run through the strict remote path.
+        let remoteItems = session.followUps.filter { $0.origin == .remote }
+        if !remoteItems.isEmpty {
+            let combined = remoteItems.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
+            let remoteAttachments = remoteItems.flatMap(\.attachments)
+            let remoteIDs = Set(remoteItems.map(\.id))
+            // Keep remoteItems intact unless sendPrompt returns .done.
+            let result = sendPrompt(combined, for: id, attachments: remoteAttachments, origin: .remote)
+            if result == .done {
+                mutateSession(id) { s in s.followUps.removeAll { remoteIDs.contains($0.id) } }
+                if let snap = coordinator.session(for: id), !snap.apiHistory.isEmpty {
+                    saveConversationSnapshot(id: snap.id, title: snap.title, workspacePath: snap.workspaceURL.path, messages: snap.apiHistory, bumpDate: false)
+                }
+            }
+            return
+        }
+
+        // Window-origin follow-ups on a non-open chat wait until the user opens it (3.6.1 behavior).
+        guard currentConvId == id else { return }
         let waiting = session.followUps
-        mutateSession(id) { s in s.followUps = [] }
+        let waitingIDs = Set(waiting.map(\.id))
+        mutateSession(id) { s in s.followUps.removeAll { waitingIDs.contains($0.id) } }
+        let combined = waiting.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
         let held = attachedFiles
         attachedFiles = waiting.flatMap(\.attachments)
-        sendPrompt(waiting.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n"))
+        sendPrompt(combined)
         attachedFiles += held
     }
 
@@ -1472,30 +1799,102 @@ final class AgentStore: ObservableObject {
 
     func pauseGeneration() {
         guard let id = currentConvId else { return }
-        coordinator.requestPause(id)
-        mutateSession(id) { s in
+        _ = pauseGeneration(for: id)
+    }
+
+    @discardableResult
+    func pauseGeneration(for id: String) -> ChatActionResult {
+        guard !deletedConvIds.contains(id) else { return .notFound }
+        let targetID = resolveChainHead(id)
+        let session: ConversationSessionState
+        switch loadSessionForAction(targetID, allowWorkspaceFallback: false, requireWorkspaceFolder: false) {
+        case .loaded(let s): session = s
+        case .notFound: return .notFound
+        case .folderMissing: return .folderMissing
+        }
+        guard session.isRunning else {
+            return session.paused != nil ? .stale : .unavailable
+        }
+        guard session.canPause, !session.isGeneratingImage else { return .unavailable }
+        coordinator.requestPause(targetID)
+        mutateSession(targetID) { s in
             guard s.pauseRequest != nil else { return }
             s.statusText = L10n.t("Pausing when this step ends…", "Pausando al terminar este paso…")
         }
+        return .done
     }
 
     func resumePaused() {
-        guard let id = currentConvId, let record = coordinator.session(for: id)?.paused, !coordinator.isRunning(id) else { return }
-        stallCountForCurrentTask = 0
-        stallRecoveryState = .generating
-        startResumed(id, record: record, request: record.request, hasNewMessage: false)
+        guard let id = currentConvId else { return }
+        _ = resumePaused(for: id, origin: .window)
+    }
+
+    @discardableResult
+    func resumePaused(for id: String, origin: ChatActionOrigin = .remote) -> ChatActionResult {
+        guard !deletedConvIds.contains(id) else { return .notFound }
+        let targetID = resolveChainHead(id)
+        let session: ConversationSessionState
+        switch loadSessionForAction(targetID, allowWorkspaceFallback: false, requireWorkspaceFolder: true) {
+        case .loaded(let s): session = s
+        case .notFound: return .notFound
+        case .folderMissing: return .folderMissing
+        }
+        guard !coordinator.isRunning(targetID) else { return .unavailable }
+        guard let record = session.paused else { return .stale }
+        if origin == .remote {
+            let capped = cappedRemotePermissionMode(existingOwnMode: record.ownMode ?? session.ownMode)
+            coordinator.updateSession(targetID) { s in
+                s.ownMode = capped
+                s.actionOrigin = .remote
+                s.allowAllThisTurn = false
+                s.stallCount = 0
+                s.stallRecoveryState = .generating
+            }
+        } else {
+            coordinator.updateSession(targetID) { s in
+                s.ownMode = record.ownMode
+                s.actionOrigin = .window
+                s.stallCount = 0
+                s.stallRecoveryState = .generating
+            }
+        }
+        startResumed(targetID, record: record, request: record.request, hasNewMessage: false)
+        return .done
     }
 
     /// Ends a paused task; the chat and the files stay as they are.
     func discardPause() {
-        guard let id = currentConvId, coordinator.session(for: id)?.paused != nil, !coordinator.isRunning(id) else { return }
-        mutateSession(id) { s in
+        guard let id = currentConvId else { return }
+        _ = discardPause(for: id)
+    }
+
+    @discardableResult
+    func discardPause(for id: String) -> ChatActionResult {
+        guard !deletedConvIds.contains(id) else { return .notFound }
+        let targetID = resolveChainHead(id)
+        let session: ConversationSessionState
+        switch loadSessionForAction(targetID, allowWorkspaceFallback: false, requireWorkspaceFolder: false) {
+        case .loaded(let s): session = s
+        case .notFound: return .notFound
+        case .folderMissing: return .folderMissing
+        }
+        guard !coordinator.isRunning(targetID) else { return .unavailable }
+        guard session.paused != nil else { return .stale }
+        mutateSession(targetID) { s in
             s.paused = nil
             s.planSteps = []
             s.apiHistory = TaskPause.answeringPending(s.apiHistory, reason: "The user ended the task before this ran.")
             s.statusText = L10n.t("Ready", "Listo")
         }
-        saveCurrentConversation()
+        if let updated = coordinator.session(for: targetID) {
+            saveConversationSnapshot(
+                id: updated.id,
+                title: updated.title,
+                workspacePath: updated.workspaceURL.path,
+                messages: updated.apiHistory
+            )
+        }
+        return .done
     }
 
     /// Undoes the agent's latest file changes, or puts them back.
@@ -1510,7 +1909,7 @@ final class AgentStore: ObservableObject {
 
     private func startResumed(_ id: String, record: PauseRecord, request: String, hasNewMessage: Bool) {
         if let guide = record.hybridGuide { hybridGuides[id] = guide }
-        _ = coordinator.beginTask(id: id) { [weak self] in
+        _ = coordinator.beginTask(id: id, kind: .local) { [weak self] in
             await self?.runAgentLoop(convID: id, rawUserText: request, resuming: record, hasNewMessage: hasNewMessage)
         }
         mutateSession(id) { s in
@@ -1525,7 +1924,14 @@ final class AgentStore: ObservableObject {
     func shutdownAll() {
         guard !didShutDown else { return }
         didShutDown = true
+        // Persist any unread or recovered follow-ups before cancelling tasks so nothing is lost on quit.
+        for id in coordinator.allSessionIDs {
+            if let snap = coordinator.session(for: id), (!snap.followUps.isEmpty || !snap.recoveredFollowUps.isEmpty), !snap.apiHistory.isEmpty {
+                saveConversationSnapshot(id: snap.id, title: snap.title, workspacePath: snap.workspaceURL.path, messages: snap.apiHistory, bumpDate: false)
+            }
+        }
         coordinator.cancelAll()
+        keepAwake.release()
         chatWriter.flush()
         ActiveSubprocessRegistry.terminateAll()
         engine.shutdownSync()
@@ -2019,7 +2425,7 @@ final class AgentStore: ObservableObject {
         isRunning = true
         statusText = "\(provider.name)..."
 
-        _ = coordinator.beginTask(id: targetConvId) { [weak self] in
+        _ = coordinator.beginTask(id: targetConvId, kind: .cloud) { [weak self] in
             guard let self else { return }
             self.mutateSession(targetConvId) { s in
                 s.isRunning = true
@@ -2223,7 +2629,7 @@ final class AgentStore: ObservableObject {
         isRunning = true
         statusText = "\(provider.name)..."
 
-        _ = coordinator.beginTask(id: targetConvId) { [weak self] in
+        _ = coordinator.beginTask(id: targetConvId, kind: .cloud) { [weak self] in
             guard let self else { return }
             self.mutateSession(targetConvId) { s in
                 s.isRunning = true
@@ -2287,6 +2693,120 @@ final class AgentStore: ObservableObject {
         }
     }
 
+    /// Sends a message to a specific conversation by ID without reading or clearing
+    /// the window's `attachedFiles`, draft, or active class (even when `convID == currentConvId`).
+    @discardableResult
+    func sendPrompt(
+        _ rawText: String,
+        for convID: String,
+        attachments: [ChatAttachment] = [],
+        origin: ChatActionOrigin = .remote
+    ) -> ChatActionResult {
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !attachments.isEmpty else { return .unavailable }
+        guard !attachments.contains(where: \.isProcessing) else { return .unavailable }
+        guard !deletedConvIds.contains(convID) else { return .notFound }
+
+        let targetID = resolveChainHead(convID)
+        let session: ConversationSessionState
+        switch loadSessionForAction(targetID, allowWorkspaceFallback: false, requireWorkspaceFolder: true) {
+        case .loaded(let s): session = s
+        case .notFound: return .notFound
+        case .folderMissing: return .folderMissing
+        }
+
+        // Cloud/hybrid modes are unavailable for ID-addressed sends in Phase 0:
+        // never open consent dialogs, never send to cloud, never silently switch to local.
+        // Only a running LOCAL task or a paused local task can continue in local mode.
+        let isLocalContinuable = (session.isRunning && session.taskKind == .local) || session.paused != nil
+        if ChatProviderMode.current != .local && !isLocalContinuable {
+            return .unavailable
+        }
+
+        let effectiveMode: PermissionMode? = (origin == .remote)
+            ? cappedRemotePermissionMode(existingOwnMode: session.ownMode ?? session.paused?.ownMode)
+            : session.ownMode
+
+        // Joining a running task as a follow-up.
+        if session.isRunning {
+            let item = FollowUp(text: text, attachments: attachments, origin: origin)
+            mutateSession(targetID) { s in
+                s.followUps.append(item)
+                if let effectiveMode {
+                    s.ownMode = effectiveMode
+                    s.actionOrigin = origin
+                    s.allowAllThisTurn = false
+                }
+            }
+            if let snap = coordinator.session(for: targetID), !snap.apiHistory.isEmpty {
+                saveConversationSnapshot(id: snap.id, title: snap.title, workspacePath: snap.workspaceURL.path, messages: snap.apiHistory, bumpDate: false)
+            }
+            return .done
+        }
+
+        let willUseVision = selectedPreset.enablesVision && (!engine.managedRunning || engine.activeManagedPreset?.enablesVision != false)
+        let bundle = Self.buildPromptBundle(
+            text: text,
+            attachments: attachments,
+            visionEnabled: willUseVision,
+            documentCharacters: MacPower.documentCharacters(window: expectedWindow)
+        )
+        let newSavedUser = SavedMessage(
+            role: "user",
+            content: bundle.modelPrompt,
+            image_data_urls: bundle.imageDataURLs.isEmpty ? nil : bundle.imageDataURLs,
+            timestamp: Date()
+        )
+        let userDisplay = UIMessage(
+            role: .user,
+            text: bundle.displayPrompt,
+            imageThumbnails: bundle.imageThumbs
+        )
+
+        let resumedTask = session.paused
+        let currentSaved = TaskPause.answeringPending(
+            session.apiHistory,
+            reason: "Not run: the user interrupted the task and wrote a new message."
+        )
+        let updatedHistory = currentSaved + [newSavedUser]
+
+        mutateSession(targetID) { s in
+            if let effectiveMode {
+                s.ownMode = effectiveMode
+                s.allowAllThisTurn = false
+            }
+            s.actionOrigin = origin
+            s.handoffState.resetForNewTask()
+            s.stallCount = 0
+            s.stallRecoveryState = .generating
+            s.apiHistory = updatedHistory
+            s.messages.append(userDisplay)
+            s.planSteps = resumedTask?.plan ?? []
+            s.modelAlert = nil
+            s.lastModelActivityAt = Date()
+            s.statusText = L10n.t("Connecting to Splash…", "Conectando con Splash…")
+        }
+
+        if let updated = coordinator.session(for: targetID) {
+            saveConversationSnapshot(
+                id: updated.id,
+                title: updated.title,
+                workspacePath: updated.workspaceURL.path,
+                messages: updated.apiHistory
+            )
+        }
+
+        if let resumedTask {
+            startResumed(targetID, record: resumedTask, request: text, hasNewMessage: true)
+            return .done
+        }
+
+        let started = coordinator.beginTask(id: targetID, kind: .local) { [weak self] in
+            await self?.runAgentLoop(convID: targetID, rawUserText: text)
+        }
+        return started ? .done : .unavailable
+    }
+
     func sendPrompt(_ rawText: String) {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachedFiles.isEmpty else { return }
@@ -2296,7 +2816,7 @@ final class AgentStore: ObservableObject {
         }
         if let (provider, content) = cloudDestination(text), !cloudConsent.isAllowed(provider.name, content) {
             cloudConsent.request(provider.name, content) { [weak self] yes in
-                if yes { self?.sendPrompt(rawText) } else { self?.returnedDraft = rawText }
+                if yes { self?.sendPrompt(rawText) } else { self?.appendReturnedDraft(rawText) }
             }
             return
         }
@@ -2396,6 +2916,7 @@ final class AgentStore: ObservableObject {
             s.tutor = tutorMode
             // The user is here now: the permissions chosen in the window apply.
             s.ownMode = nil
+            s.actionOrigin = .window
             s.apiHistory = currentSaved + (newSavedUser.map { [$0] } ?? [])
             s.messages = currentUIMsgs + [userDisplay]
             s.planSteps = resumedTask?.plan ?? []
@@ -2412,7 +2933,7 @@ final class AgentStore: ObservableObject {
         }
 
         if let guide = resumedTask?.hybridGuide { hybridGuides[targetConvId] = guide }
-        _ = coordinator.beginTask(id: targetConvId) { [weak self] in
+        _ = coordinator.beginTask(id: targetConvId, kind: .local) { [weak self] in
             await self?.runAgentLoop(
                 convID: targetConvId,
                 pendingAttachments: attachments,
@@ -2562,11 +3083,12 @@ final class AgentStore: ObservableObject {
                 }
                 let silentSecs = Int(Date().timeIntervalSince(session.lastModelActivityAt))
                 if let evaluated = Self.evaluateStallAlert(silentSeconds: silentSecs, promptTokens: self.contextUsedTokens) {
-                    if evaluated.id == "stall-crit" && self.stallRecoveryState == .generating {
-                        self.stallCountForCurrentTask += 1
-                        if self.stallCountForCurrentTask == 1 {
-                            self.stallRecoveryState = .diagnosing
+                    if evaluated.id == "stall-crit" && session.stallRecoveryState == .generating {
+                        let newCount = session.stallCount + 1
+                        if newCount == 1 {
                             self.mutateSession(turnConvId) { s in
+                                s.stallCount = newCount
+                                s.stallRecoveryState = .recovering
                                 s.modelAlert = ModelAlert(
                                     id: "stall-crit",
                                     severity: .warning,
@@ -2578,10 +3100,10 @@ final class AgentStore: ObservableObject {
                                     action: .stop
                                 )
                             }
-                            self.stallRecoveryState = .recovering
                         } else {
-                            self.stallRecoveryState = .gemini_emergency_handoff
                             self.mutateSession(turnConvId) { s in
+                                s.stallCount = newCount
+                                s.stallRecoveryState = .gemini_emergency_handoff
                                 s.modelAlert = ModelAlert(
                                     id: "stall-crit",
                                     severity: .critical,
@@ -2598,8 +3120,10 @@ final class AgentStore: ObservableObject {
                         self.mutateSession(turnConvId) { s in s.modelAlert = evaluated }
                     }
                 } else if session.modelAlert?.id == "stall-warn" || session.modelAlert?.id == "stall-crit" {
-                    self.stallRecoveryState = .generating
-                    self.mutateSession(turnConvId) { s in s.modelAlert = nil }
+                    self.mutateSession(turnConvId) { s in
+                        s.stallRecoveryState = .generating
+                        s.modelAlert = nil
+                    }
                 }
             }
         }
@@ -2653,9 +3177,17 @@ final class AgentStore: ObservableObject {
         let turnWorkspacePath = turnWorkspaceURL.path
         let turnActiveClass = initialSession.activeClassId.flatMap { cid in classes.first { $0.id == cid } }
         let turnActiveSubfolder = initialSession.activeClassSubfolder
-        let ownMode = initialSession.ownMode
-        /// The user can change it while the agent works.
-        var turnMode: PermissionMode { ownMode ?? permissionMode }
+        /// The user can change it while the agent works, and remote tasks always take the strictest
+        /// mode between their session `ownMode` and the window's `permissionMode` (never `.auto`).
+        var turnMode: PermissionMode {
+            guard let session = coordinator.session(for: turnConvId) else { return permissionMode }
+            if session.actionOrigin == .remote {
+                let base = session.ownMode ?? permissionMode
+                if base == .readonly || permissionMode == .readonly { return .readonly }
+                return .ask
+            }
+            return session.ownMode ?? permissionMode
+        }
         let turnChecks = projectChecks.commands(turnWorkspaceURL)
         var checkRounds = 0
         var turnToolCallsCount = 0
@@ -2670,17 +3202,20 @@ final class AgentStore: ObservableObject {
         // Where to pause before the first step: nothing has run yet.
         var pauseBeforeStart = resuming ?? PauseRecord(
             request: rawUserText, plan: [], planWritten: false, step: 0, maxSteps: Self.maxAgentSteps,
-            graceGranted: false, continuations: 0, hasNewWork: false, hybridGuide: hybridGuides[turnConvId], files: [:]
+            graceGranted: false, continuations: 0, hasNewWork: false, hybridGuide: hybridGuides[turnConvId], files: [:],
+            ownMode: initialSession.ownMode
         )
         pauseBeforeStart.request = rawUserText
         var isPausing: Bool { coordinator.session(for: turnConvId)?.pauseRequest != nil }
         func pause(_ record: PauseRecord) {
+            var saved = record
+            saved.ownMode = coordinator.session(for: turnConvId)?.ownMode ?? saved.ownMode
             mutateSession(turnConvId) { s in
-                s.paused = record
+                s.paused = saved
                 s.pauseRequest = nil
-                s.planSteps = record.plan
+                s.planSteps = saved.plan
                 s.modelAlert = nil
-                s.statusText = record.title
+                s.statusText = saved.title
             }
         }
         mutateSession(turnConvId) { s in s.canPause = true }
@@ -3045,7 +3580,7 @@ final class AgentStore: ObservableObject {
             finishedWithMaxSteps = false
             askedForResults = false
             continuations = 0
-            handoffState.resetForNewTask()
+            coordinator.updateSession(turnConvId) { $0.handoffState.resetForNewTask() }
             if !hasPictureTool, waiting.contains(where: { asksForPicture($0.text) }) {
                 hasPictureTool = true
                 tools = toolList(pictures: true)
@@ -3076,8 +3611,9 @@ final class AgentStore: ObservableObject {
             )
             var tokenScale = tokenScaleByModel[selectedModel] ?? 1
             // El relevo debe poder dispararse antes de que la compactación lo oculte
+            let sessionThresholdRatio = coordinator.session(for: turnConvId)?.handoffState.thresholdRatio ?? HandoffState().thresholdRatio
             let softBudget = max(min(level.softCompactionTokens, Int(Double(liveMaxCtx) * 0.78)),
-                                 Int(Double(liveMaxCtx) * min(0.92, handoffState.thresholdRatio + 0.03)))
+                                 Int(Double(liveMaxCtx) * min(0.92, sessionThresholdRatio + 0.03)))
             if step == effectiveMaxSteps, AutoContinue.isEnabled, !EnergyMonitor.shared.conditions.isHot, continuations < AutoContinue.limit, workKeys.count > workAtLastContinuation {
                 continuations += 1
                 workAtLastContinuation = workKeys.count
@@ -3132,6 +3668,7 @@ final class AgentStore: ObservableObject {
             // Evaluar relevo automático ANTES de que la compactación esconda el crecimiento
             if step > 1, waitingCalls.isEmpty {
 
+                var sessionHandoff = coordinator.session(for: turnConvId)?.handoffState ?? HandoffState()
                 let decision = HandoffController.evaluate(
                     usedTokens: estTokens,
                     maxTokens: liveMaxCtx,
@@ -3139,8 +3676,9 @@ final class AgentStore: ObservableObject {
                     isStoppedByUser: Task.isCancelled,
                     isDestructiveNext: false,
                     hasProgressThisStep: turnMadeProgress,
-                    state: &self.handoffState
+                    state: &sessionHandoff
                 )
+                coordinator.updateSession(turnConvId) { $0.handoffState = sessionHandoff }
                 switch decision {
                 case .triggerHandoff(let reason):
                     let prevId = turnConvId
@@ -3192,38 +3730,50 @@ final class AgentStore: ObservableObject {
                     mutateSession(turnConvId) { s in
                         s.statusText = reason
                     }
-                    let viewing = self.currentConvId
-                    self.newChat(saveCurrent: true)
-                    self.workspaceURL = preservedWorkspace
-                    self.activeClassId = previous?.activeClassId
-                    self.activeClassSubfolder = previous?.activeClassSubfolder ?? ""
-                    // Files the user is adding to the next message stay there.
-                    let held = self.attachedFiles
-                    self.attachedFiles = []
-                    self.tutorMode = previous?.tutor ?? false
-                    self.isResumingHandoff = true
-                    self.sendPromptWithForceLocal(resumePrompt)
-                    self.isResumingHandoff = false
-                    self.attachedFiles = held
-                    if let newId = self.currentConvId {
-                        self.chainByConv[newId] = chain
-                        self.currentConvTitle = turnTitle
-                        let unread = coordinator.session(for: prevId)?.followUps ?? []
-                        mutateSession(prevId) { s in s.followUps = [] }
-                        self.mutateSession(newId) { s in
-                            s.followUps = unread
-                            s.title = turnTitle
-                            s.messages = (previous?.messages ?? []) + s.messages
-                            s.planSteps = steps
-                            s.ownMode = ownMode
-                            s.needsChecks = previous?.needsChecks ?? false
-                        }
-                        if let n = self.coordinator.session(for: newId) {
-                            self.saveConversationSnapshot(id: newId, title: turnTitle, workspacePath: preservedWorkspace.path, messages: n.apiHistory)
+
+                    // Create the continuation chat directly in the coordinator so a background handoff
+                    // never touches currentConvId, attachedFiles, activeClassId, or workspaceURL of the window.
+                    let newId = String(UUID().uuidString.prefix(12))
+                    self.chainByConv[newId] = chain
+                    self.latestConvByChain[chain] = newId
+                    let unread = coordinator.session(for: prevId)?.followUps ?? []
+                    mutateSession(prevId) { s in s.followUps = [] }
+                    let resumeSaved = SavedMessage(role: "user", content: resumePrompt, image_data_urls: nil, timestamp: Date())
+                    let resumeDisplay = UIMessage(role: .user, text: resumePrompt)
+
+                    _ = coordinator.ensureSession(
+                        id: newId,
+                        title: turnTitle,
+                        workspaceURL: preservedWorkspace,
+                        workspaceBeforeTemp: previous?.workspaceBeforeTemp,
+                        activeClassId: previous?.activeClassId,
+                        activeClassSubfolder: previous?.activeClassSubfolder ?? ""
+                    )
+                    coordinator.updateSession(newId) { s in
+                        s.title = turnTitle
+                        s.tutor = previous?.tutor ?? false
+                        s.ownMode = previous?.ownMode
+                        s.actionOrigin = previous?.actionOrigin ?? .window
+                        s.needsChecks = previous?.needsChecks ?? false
+                        s.followUps = unread
+                        s.planSteps = steps
+                        s.handoffState = sessionHandoff
+                        s.stallCount = 0
+                        s.stallRecoveryState = .generating
+                        s.apiHistory = [resumeSaved]
+                        s.messages = (previous?.messages ?? []) + [resumeDisplay]
+                        s.modelAlert = nil
+                        s.lastModelActivityAt = Date()
+                        s.statusText = L10n.t("Connecting to Splash…", "Conectando con Splash…")
+                    }
+                    if let n = self.coordinator.session(for: newId) {
+                        self.saveConversationSnapshot(id: newId, title: turnTitle, workspacePath: preservedWorkspace.path, messages: n.apiHistory)
+                        if userIsViewingThisChat {
+                            self.applySessionToView(n)
                         }
                     }
-                    if !userIsViewingThisChat {
-                        if let back = viewing { self.loadConversation(back) } else { self.newChat() }
+                    _ = coordinator.beginTask(id: newId, kind: .local) { [weak self] in
+                        await self?.runAgentLoop(convID: newId, rawUserText: resumePrompt)
                     }
                     return
                 case .pause(let reason) where reason != "Handoff chain is paused":

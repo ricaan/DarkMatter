@@ -83,13 +83,34 @@ struct StatusPill: View {
 
     var body: some View {
         let (text, tone) = WorkLog.label(status)
-        Text(text)
+        if Relief.isOn {
+            // The background no longer says the state, so a sign goes beside the word.
+            HStack(spacing: 5) {
+                switch status {
+                case "done": Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
+                case "failed": Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                case "in_progress": Lamp(color: Lamp.busy, size: 7)
+                case "stopped": Image(systemName: "pause.fill").font(.system(size: 8))
+                default: Lamp(color: nil, size: 7)
+                }
+                Text(text)
+            }
             .font(DMFont.medium(12))
             .foregroundStyle(tone?.foreground ?? DMTheme.textSecondary)
-            .padding(.horizontal, 10)
+            .padding(.leading, 8)
+            .padding(.trailing, 9)
             .padding(.vertical, 3)
-            .background(tone?.background ?? DMTheme.elevated, in: Capsule())
+            .background(WellSurface(shape: Capsule()))
             .fixedSize()
+        } else {
+            Text(text)
+                .font(DMFont.medium(12))
+                .foregroundStyle(tone?.foreground ?? DMTheme.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+                .background(tone?.background ?? DMTheme.elevated, in: Capsule())
+                .fixedSize()
+        }
     }
 }
 
@@ -155,8 +176,7 @@ struct WorkLogCard: View {
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 3)
-        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
+        .card(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var line: some View { Rectangle().fill(DMTheme.divider).frame(height: 1) }

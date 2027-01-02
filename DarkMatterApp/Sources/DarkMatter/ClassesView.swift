@@ -38,8 +38,7 @@ struct NewClassSheetView: View {
                     .font(DMFont.regular(13.5))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DMTheme.borderStrong))
+                    .well(RoundedRectangle(cornerRadius: 8), border: DMTheme.borderStrong)
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -51,8 +50,7 @@ struct NewClassSheetView: View {
                     .font(DMFont.mono(13))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DMTheme.border))
+                    .well(RoundedRectangle(cornerRadius: 8))
             }
 
             HStack(spacing: 10) {
@@ -75,7 +73,7 @@ struct NewClassSheetView: View {
             HStack {
                 Spacer()
                 Button(L10n.cancel) { dismiss() }
-                    .buttonStyle(.bordered)
+                    .borderedKey()
                 Button(L10n.createClass) {
                     if store.createClass(name: name, code: code, colorHex: colorHex) != nil {
                         dismiss()
@@ -87,7 +85,7 @@ struct NewClassSheetView: View {
         }
         .padding(24)
         .frame(width: 400)
-        .background(DMTheme.canvas)
+        .sheetSurface(DMTheme.canvas)
     }
 }
 
@@ -205,21 +203,21 @@ struct ClassWorkspaceView: View {
                         Label(L10n.newFolder, systemImage: "folder.badge.plus")
                             .font(DMFont.medium(12))
                     }
-                    .buttonStyle(.bordered)
+                    .borderedKey()
                     .controlSize(.small)
 
                     Button(action: { store.revealClassFolder(cls, subfolder: currentSubfolder) }) {
                         Label(L10n.openInFinder, systemImage: "folder")
                             .font(DMFont.medium(12))
                     }
-                    .buttonStyle(.bordered)
+                    .borderedKey()
                     .controlSize(.small)
 
                     Button(action: { store.pickFilesForClass(cls.id, subfolder: currentSubfolder) }) {
                         Label(L10n.addClassFiles, systemImage: "doc.badge.plus")
                             .font(DMFont.medium(12))
                     }
-                    .buttonStyle(.bordered)
+                    .borderedKey()
                     .controlSize(.small)
 
                     Button(action: { store.startChatWithClass(cls, subfolder: currentSubfolder) }) {
@@ -251,13 +249,12 @@ struct ClassWorkspaceView: View {
                             newFolderName = ""
                             showNewFolderField = false
                         }
-                        .buttonStyle(.bordered)
+                        .borderedKey()
                         .controlSize(.small)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
-                    .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DMTheme.classColor(cls.colorHex).opacity(0.45)))
+                    .well(RoundedRectangle(cornerRadius: 10, style: .continuous), border: DMTheme.classColor(cls.colorHex).opacity(0.45))
                     .padding(.horizontal, 32)
                     .padding(.bottom, 12)
                 }
@@ -267,6 +264,7 @@ struct ClassWorkspaceView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         StudySection(store: store, study: store.study, cls: cls)
+                            .look { $0.buttonStyle(ReliefButtonStyle()) } classic: { $0 }
 
                         // Subfolders section
                         if !childFolders.isEmpty {
@@ -302,14 +300,14 @@ struct ClassWorkspaceView: View {
                                             }
                                             .padding(.horizontal, 14)
                                             .padding(.vertical, 12)
-                                            .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(DMTheme.border))
+                                            .card(RoundedRectangle(cornerRadius: 11, style: .continuous))
                                             .contentShape(Rectangle())
                                         }
-                                        .buttonStyle(.plain)
+                                        .plainKey()
                                         .contextMenu {
-                                            Button(L10n.revealInFinder) { store.revealClassFolder(cls, subfolder: sf) }
-                                            Button(L10n.deleteFolder, role: .destructive) { store.deleteSubfolder(sf, in: cls.id) }
+                                            Button { store.revealClassFolder(cls, subfolder: sf) } label: { MenuText(L10n.revealInFinder, "folder") }
+                                            if Relief.isOn { Divider() }
+                                            Button(role: .destructive) { store.deleteSubfolder(sf, in: cls.id) } label: { MenuText(L10n.deleteFolder, "trash") }
                                         }
                                     }
                                 }
@@ -330,8 +328,9 @@ struct ClassWorkspaceView: View {
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, (childFiles.isEmpty && childFolders.isEmpty) ? 44 : 18)
+                        .background { if Relief.isOn { WellSurface(shape: RoundedRectangle(cornerRadius: 12, style: .continuous)) } }
                         .background(
-                            isDropTargeted ? DMTheme.classColor(cls.colorHex).opacity(0.08) : DMTheme.surface,
+                            isDropTargeted ? DMTheme.classColor(cls.colorHex).opacity(0.08) : Relief.isOn ? .clear : DMTheme.surface,
                             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                         )
                         .overlay(
@@ -367,8 +366,7 @@ struct ClassWorkspaceView: View {
                                         Rectangle().fill(DMTheme.divider).frame(height: 1)
                                     }
                                 }
-                                .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DMTheme.border))
+                                .card(RoundedRectangle(cornerRadius: 12, style: .continuous))
                             }
                         }
 
@@ -501,16 +499,16 @@ private struct ClassMaterialRow: View {
             HStack(spacing: 6) {
                 Button(L10n.previewText, action: onPreviewText)
                     .font(DMFont.medium(11))
-                    .buttonStyle(.bordered)
+                    .borderedKey()
                     .controlSize(.small)
                 Button(L10n.open, action: onOpen)
                     .font(DMFont.medium(11))
-                    .buttonStyle(.bordered)
+                    .borderedKey()
                     .controlSize(.small)
                 Button(action: onReveal) {
                     Image(systemName: "folder").font(.system(size: 11))
                 }
-                .buttonStyle(.bordered)
+                .borderedKey()
                 .controlSize(.small)
                 .help(L10n.revealInFinder)
                 .accessibilityLabel(L10n.revealInFinder)
@@ -556,7 +554,7 @@ private struct ExtractedTextSheet: View {
                     .controlSize(.small)
             }
             .padding(16)
-            .background(DMTheme.sidebar)
+            .background(Relief.isOn ? Relief.floating : DMTheme.sidebar)
             Rectangle().fill(DMTheme.divider).frame(height: 1)
             ScrollView {
                 Text(text.isEmpty ? "(Empty)" : String(text.prefix(40_000)))

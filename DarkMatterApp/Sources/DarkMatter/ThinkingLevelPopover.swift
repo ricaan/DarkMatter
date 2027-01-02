@@ -62,17 +62,18 @@ struct ThinkingLevelPopoverView: View {
                         store.toggleAutoThinking(!store.autoThinking)
                     }
                 }) {
-                    Text("Auto")
-                        .font(DMFont.demi(13))
-                        .foregroundStyle(store.autoThinking ? DMTheme.thinkingInk : DMTheme.textMuted)
-                        .padding(.horizontal, 14)
-                        .frame(height: 32)
-                        .background(
-                            store.autoThinking ? DMTheme.thinkingOrange : DMTheme.elevated,
-                            in: Capsule()
-                        )
+                    HStack(spacing: 7) {
+                        if Relief.isOn { Lamp(color: store.autoThinking ? Lamp.busy : nil) }
+                        Text("Auto")
+                            .font(DMFont.demi(13))
+                            .foregroundStyle(Relief.isOn ? DMTheme.textPrimary : store.autoThinking ? DMTheme.thinkingInk : DMTheme.textMuted)
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 32)
+                    .key(Capsule(), fill: store.autoThinking ? DMTheme.thinkingOrange : DMTheme.elevated)
                 }
-                .buttonStyle(.plain)
+                .plainKey()
+                .accessibilityAddTraits(store.autoThinking ? .isSelected : [])
                 .help(L10n.t("Automatically scale level up/down per task", "Ajusta el nivel automáticamente según la tarea"))
             }
 
@@ -118,9 +119,9 @@ struct ThinkingLevelPopoverView: View {
                             .foregroundStyle(DMTheme.thinkingInk)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4)
-                            .background(DMTheme.thinkingOrange, in: Capsule())
+                            .key(Capsule(), kind: .thinking, fill: DMTheme.thinkingOrange)
                     }
-                    .buttonStyle(.plain)
+                    .plainKey()
                 } else {
                     Text(L10n.t("Auto-scales on start", "Auto-scales on start"))
                         .font(DMFont.regular(13))
@@ -130,12 +131,24 @@ struct ThinkingLevelPopoverView: View {
         }
         .padding(18)
         .frame(width: 380)
-        .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(DMTheme.border, lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+        .modifier(OwnFrame())
+    }
+
+    /// The classic card inside the popover. In relief the popover itself is the surface.
+    private struct OwnFrame: ViewModifier {
+        @ViewBuilder func body(content: Content) -> some View {
+            if Relief.isOn {
+                content
+            } else {
+                content
+                    .background(DMTheme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(DMTheme.border, lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+            }
+        }
     }
 
     private var tierDescription: String {
@@ -161,7 +174,7 @@ struct ThinkingLevelPopoverView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .background(DMTheme.elevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .well(RoundedRectangle(cornerRadius: 14, style: .continuous), fill: DMTheme.elevated, border: nil)
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(highlight ? DMTheme.thinkingOrange.opacity(0.55) : Color.clear, lineWidth: 1)
@@ -178,8 +191,10 @@ private struct MagneticLevelSlider: View {
 
     private let levels = ReasoningLevel.allCases
     private let labels = ["Off", "Min", "Low", "Med", "High", "Max"]
-    private let thumbSize: CGFloat = 18
-    private let trackHeight: CGFloat = 6
+    private let relief = Relief.isOn
+    private var thumbSize: CGFloat { relief ? 26 : 18 }
+    private var trackHeight: CGFloat { relief ? 8 : 6 }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var activeFraction: CGFloat {
         if let f = visualFraction { return f }
@@ -194,6 +209,9 @@ private struct MagneticLevelSlider: View {
                 let thumbX = thumbSize * 0.5 + activeFraction * usable
 
                 ZStack(alignment: .leading) {
+                    if relief {
+                        groove(thumbX: thumbX, usable: usable, height: geo.size.height)
+                    } else {
                     // Pista base
                     Capsule()
                         .fill(DMTheme.elevated)
@@ -226,6 +244,7 @@ private struct MagneticLevelSlider: View {
                                 .strokeBorder(Color.black.opacity(0.25), lineWidth: 0.5)
                         )
                         .position(x: thumbX, y: geo.size.height * 0.5)
+                    }
                 }
                 .contentShape(Rectangle())
                 .gesture(
@@ -251,7 +270,7 @@ private struct MagneticLevelSlider: View {
                         }
                 )
             }
-            .frame(height: 22)
+            .frame(height: relief ? 34 : 22)
 
             // Etiquetas centradas bajo cada punto
             GeometryReader { geo in
@@ -276,5 +295,36 @@ private struct MagneticLevelSlider: View {
             }
             .frame(height: 18)
         }
+    }
+
+    /// Relief: a groove with its tick marks below and a knob that is picked up while it is dragged.
+    private func groove(thumbX: CGFloat, usable: CGFloat, height: CGFloat) -> some View {
+        let y = thumbSize * 0.5 + 1
+        return ZStack(alignment: .topLeading) {
+            ForEach(levels.indices, id: \.self) { idx in
+                Rectangle()
+                    .fill(DMTheme.textMuted.opacity(idx <= selection.stepIndex ? 0.9 : 0.5))
+                    .frame(width: 1, height: 5)
+                    .position(x: thumbSize * 0.5 + CGFloat(idx) / CGFloat(max(1, levels.count - 1)) * usable, y: height - 2.5)
+            }
+            WellSurface(shape: Capsule())
+                .frame(height: trackHeight)
+                .padding(.horizontal, thumbSize * 0.5 - trackHeight * 0.5)
+                .offset(y: y - trackHeight * 0.5)
+            Capsule()
+                .fill(Relief.vertical(Relief.thinking).shadow(.inner(color: .black.opacity(0.3), radius: 1, y: 1)))
+                .frame(width: max(trackHeight, thumbX - thumbSize * 0.5 + trackHeight), height: trackHeight)
+                .offset(x: thumbSize * 0.5 - trackHeight * 0.5, y: y - trackHeight * 0.5)
+            Circle()
+                .fill(Relief.vertical(Relief.knob).shadow(.drop(color: .black.opacity(0.3), radius: isDragging ? 5 : 2.5, y: isDragging ? 3 : 1.5)))
+                .overlay(Circle().strokeBorder(.black.opacity(0.28), lineWidth: 0.5))
+                .overlay(Circle().fill(Relief.vertical(Relief.thinking)).frame(width: 8, height: 8))
+                .frame(width: thumbSize, height: thumbSize)
+                .position(x: thumbX, y: y)
+        }
+        .accessibilityHidden(true)
+        // It follows the pointer as it is, and glides to its step when it is let go or the level changes by itself.
+        .animation(reduceMotion || isDragging ? nil : .spring(response: 0.3, dampingFraction: 0.8), value: activeFraction)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isDragging)
     }
 }

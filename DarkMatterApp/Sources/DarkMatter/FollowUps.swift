@@ -1,10 +1,33 @@
 import SwiftUI
 
+/// Disk-persisted representation of an unread follow-up message.
+struct SavedFollowUp: Codable, Equatable, Sendable {
+    var id: UUID
+    var text: String
+    var attachmentPaths: [String] = []
+    /// Optional when decoding older files; missing origin is treated as `.remote` (strictest).
+    var origin: ChatActionOrigin? = nil
+
+    var effectiveOrigin: ChatActionOrigin { origin ?? .remote }
+}
+
 /// A message sent while the agent works. It waits until the running step ends and then joins the task.
 struct FollowUp: Identifiable, Equatable {
-    let id = UUID()
+    let id: UUID
     var text: String
     var attachments: [ChatAttachment] = []
+    var origin: ChatActionOrigin = .window
+
+    init(id: UUID = UUID(), text: String, attachments: [ChatAttachment] = [], origin: ChatActionOrigin = .window) {
+        self.id = id
+        self.text = text
+        self.attachments = attachments
+        self.origin = origin
+    }
+
+    var saved: SavedFollowUp {
+        SavedFollowUp(id: id, text: text, attachmentPaths: attachments.map(\.path), origin: origin)
+    }
 
     static func == (a: FollowUp, b: FollowUp) -> Bool { a.id == b.id }
 
@@ -100,9 +123,11 @@ struct JumpToLatestButton: View {
             }
             .foregroundStyle(DMTheme.textPrimary)
             .frame(width: 40, height: 36)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(DMTheme.borderStrong))
-            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+            .look { $0.key(Capsule(), fill: .clear).shadow(color: .black.opacity(0.12), radius: 6, y: 3) } classic: {
+                $0.background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(DMTheme.borderStrong))
+                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+            }
             .contentShape(Capsule())
         }
         .buttonStyle(.motion)
